@@ -38,19 +38,22 @@ Dais separates durable company state and governance from agent execution:
 ## Quickstart
 
 ```sh
-# 1. Initialize a workspace (or run self-contained inside this repo)
-./dais init ~/my-company
+# 1. Install via Homebrew (or clone this repo and run ./dais directly)
+brew install eigensoftware/dais/dais
+
+# 2. Initialize a workspace
+dais init ~/my-company
 mkdir -p ~/.dais && echo "home=$HOME/my-company" > ~/.dais/config
 
-# 2. Scaffold departments for your company
-./dais scaffold product --template coding
-./dais scaffold growth  --template marketing
-./dais scaffold desk    --template support
-./dais scaffold ops     --template ops
-./dais lint
+# 3. Scaffold departments for your company
+dais scaffold product --template coding
+dais scaffold growth  --template marketing
+dais scaffold desk    --template support
+dais scaffold ops     --template ops
+dais lint
 
-# 3. Launch the 3D Dais HQ (with optional 0-token background dispatcher)
-./dais web --dispatch
+# 4. Launch the 3D Dais HQ (with optional 0-token background dispatcher)
+dais web --dispatch
 ```
 
 ### Connecting T3 Code
