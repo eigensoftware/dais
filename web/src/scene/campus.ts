@@ -10,6 +10,7 @@ import { BRASS, fig, hedge, PLASTER, roundTable, sofa, WALNUT, WOOD } from './fu
 import { dust, loungeFurniture, polishedFloor, type Scenery } from './grounds';
 import type { Kit } from './kit';
 import { BRIDGE_WIDTH, HUB_HEIGHT, HUB_RADIUS, PLAZA_RING, pocketZ, polar, TERRACE, type DeckLayout, type Layout } from './layout';
+import { buildMonument, emblemOf, type Monument } from './monuments';
 import { rng } from './textures';
 
 /** Floor level around the decks: a slate plain in one theme, a model board in the other. */
@@ -23,7 +24,7 @@ interface Deck {
   /** Beacon, plaza ring and bridge lights share it, so the whole path tells the status. */
   status: THREE.MeshBasicMaterial;
   halo: THREE.MeshBasicMaterial;
-  beacon: THREE.Group;
+  monument: Monument;
   plate: THREE.Mesh;
   /** Half of the arc that the name covers. */
   plateHalf: number;
@@ -244,7 +245,6 @@ export class Campus implements Scenery {
         for (const s of [-1, 1]) b.box('fabric', '#fbf3e4', 0.06, 0.018, len, { x: s * 0.52, y: 0.0095, z: walk });
       } else for (const s of [-1, 0, 1]) b.box('glow', accent, s ? 0.03 : 0.015, 0.004, len, { x: s * 0.72, y: 0.008, z: walk, gain: s ? 1.1 : 0.6 });
     });
-    this.plaza(b, accent, loft);
     this.garden(b, d, accent, loft);
     g.add(b.build(kit.mats));
 
@@ -261,17 +261,8 @@ export class Campus implements Scenery {
       g.add(spill);
     }
 
-    const beacon = new THREE.Group();
-    beacon.position.y = loft ? 2.62 : 2.75;
-    beacon.add(new THREE.Mesh(loft ? new THREE.SphereGeometry(0.24, 24, 16) : new THREE.OctahedronGeometry(0.3), status));
-    if (!loft) {
-      for (const [r, tilt] of [[0.52, 0.5], [0.68, -0.35]]) {
-        const ring = new THREE.Mesh(new THREE.TorusGeometry(r, 0.014, 6, 48), status);
-        ring.rotation.x = Math.PI / 2 + tilt;
-        beacon.add(ring);
-      }
-    }
-    g.add(beacon);
+    const monument = buildMonument(emblemOf(d.company), kit, accent, status, loft);
+    g.add(monument.group);
     this.bridge(d, status, accent, loft);
 
     // The name rides on the rim and always faces the visitor.
@@ -296,27 +287,7 @@ export class Campus implements Scenery {
     path.add(new THREE.LineCurve3(from, edge));
     path.add(new THREE.LineCurve3(edge, landing));
     path.add(new THREE.LineCurve3(landing, to));
-    return { layout: d, accent, status, halo, beacon, plate, plateHalf: arc / R / 2, path, length: path.getLength(), gates: 0, running: 0, level: 0, hover: 0 };
-  }
-
-  /** The middle of a company deck: two low steps and the mast of the beacon. */
-  private plaza(b: Batch, accent: string, loft: boolean): void {
-    for (const [i, r] of [1.4, 0.95].entries()) {
-      b.cyl('satin', loft ? ['#f3e9d9', '#fffaf0'][i] : ['#1c2738', '#28374e'][i], r - 0.02, r, 0.12, { y: 0.06 + i * 0.12 }, 64);
-      if (loft) b.torus('metal', BRASS, r - 0.01, 0.012, { y: 0.1 + i * 0.12, rx: Math.PI / 2 }, Math.PI * 2, 64);
-    }
-    if (loft) {
-      b.cyl('metal', BRASS, 0.035, 0.06, 2.1, { y: 1.28 }, 14);
-      b.torus('metal', BRASS, 0.3, 0.018, { y: 2.62 }, Math.PI * 2, 32);
-      b.torus('metal', BRASS, 0.3, 0.018, { y: 2.62, ry: Math.PI / 2 }, Math.PI * 2, 32);
-      // A pennant in the company color
-      b.box('satin', accent, 0.8, 0.4, 0.014, { x: 0.45, y: 1.9 });
-      b.add(new THREE.CylinderGeometry(0.2, 0.2, 0.014, 3), 'satin', accent, { x: 0.93, y: 1.9, rx: Math.PI / 2 });
-    } else {
-      b.cyl('metal', '#8c97a8', 0.03, 0.09, 1.9, { y: 1.18 }, 14);
-      b.torus('metal', '#8c97a8', 0.22, 0.02, { y: 2.12, rx: Math.PI / 2 }, Math.PI * 2, 32);
-      for (let i = 0; i < 3; i++) b.torus('glow', accent, 0.1 + i * 0.012, 0.007, { y: 1.8 - i * 0.45, rx: Math.PI / 2, gain: 1.5 }, Math.PI * 2, 24);
-    }
+    return { layout: d, accent, status, halo, monument, plate, plateHalf: arc / R / 2, path, length: path.getLength(), gates: 0, running: 0, level: 0, hover: 0 };
   }
 
   /** The free arc on both sides of the bridge: a pocket lounge, then trees, hedges and benches. */
@@ -462,8 +433,7 @@ export class Campus implements Scenery {
       d.status.color.copy(this.kit.glow(d.accent, (d.running ? 0.75 : 0.4) + d.hover * 0.5)).lerp(amber, d.level);
       d.halo.color.set(d.accent).lerp(new THREE.Color(spec.glow.attention), d.level);
       d.halo.opacity = (loft ? 0.2 : 0.16) + d.level * pulse * 0.34 + d.hover * 0.3;
-      d.beacon.rotation.y = time * 0.5;
-      d.beacon.scale.setScalar(1 + d.level * (pulse - 0.7) * 0.5 + d.hover * 0.15);
+      d.monument.tick(time, d.level, pulse, d.hover);
 
       // Dossiers ride to the founder while a decision waits. Otherwise a small sign of life while work runs.
       const active = d.gates ? Math.min(CARRIERS, 2 + d.gates * 2) : Math.min(2, d.running);

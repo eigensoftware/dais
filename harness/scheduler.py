@@ -638,19 +638,22 @@ def launch_task_chat(root, task_id):
     py_path = os.path.join(pdir, "project.yaml")
     ytext = open(py_path, encoding="utf-8").read() if os.path.isfile(py_path) else ""
     t3_pid = router._yaml_line(ytext, "t3_project_id") or ""
+    ws_path = os.path.join(root, "dais.yaml")
+    wstext = open(ws_path, encoding="utf-8").read() if os.path.isfile(ws_path) else ""
+    founder = router._yaml_line(wstext, "founder") or "The founder"
     repo = B.project_repo_path(root, pj) or ""
     proj_ctx = _read_capped(os.path.join(pdir, "CONTEXT.md"), cap=6000)
     record = format_task_record(db, task_id)
 
     prompt = "\n\n".join(p for p in [
-        f"Jack opened this T3 chat directly from Dais HQ to discuss and work on task **`{task_id}`** in project **`{pj}`**.",
+        f"{founder} opened this T3 chat directly from Dais HQ to discuss and work on task **`{task_id}`** in project **`{pj}`**.",
         f"**Task:** {row['title']}\n**Status:** `{row['status']}` · **Priority:** `{row['priority']}`" + (f"\n**Repo:** `{repo}`" if repo else ""),
         f"## Task Record & Latest Notes\n```\n{record}\n```",
         f"## Project Context\n{proj_ctx}" if proj_ctx else "",
         (
-            "## How to help Jack right now\n"
-            "- Summarize where this task stands in 3–5 concise bullets (including any open decisions or PRs) and ask how Jack wants to proceed.\n"
-            "- You have Dais MCP tools (`dais_task_show`, `dais_task_set`, `dais_fire`, `dais_brief`) if Jack asks you to update notes, approve/revise/merge, or take action on the task."
+            f"## How to help {founder} right now\n"
+            f"- Summarize where this task stands in 3–5 concise bullets (including any open decisions or PRs) and ask how {founder} wants to proceed.\n"
+            f"- You have Dais MCP tools (`dais_task_show`, `dais_task_set`, `dais_fire`, `dais_brief`) if {founder} asks you to update notes, approve/revise/merge, or take action on the task."
         ),
     ] if p)
 
