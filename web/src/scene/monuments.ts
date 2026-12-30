@@ -3,7 +3,7 @@ import { Batch, sector, sectorSlab } from './batch';
 import { BRASS, WALNUT } from './furniture';
 import type { Kit } from './kit';
 
-export type EmblemKind = 'golf' | 'scales' | 'film' | 'music' | 'chart' | 'beacon';
+export type EmblemKind = 'golf' | 'scales' | 'orrery' | 'film' | 'music' | 'chart' | 'beacon';
 
 export interface Monument {
   group: THREE.Group;
@@ -13,12 +13,13 @@ export interface Monument {
 /** Pick a product-evoking centerpiece from an explicit emblem or generic company keywords. */
 export function emblemOf(companyName: string, explicit?: string): EmblemKind {
   const raw = (explicit || '').trim().toLowerCase();
-  if (raw === 'golf' || raw === 'scales' || raw === 'film' || raw === 'music' || raw === 'chart' || raw === 'beacon') {
+  if (raw === 'golf' || raw === 'scales' || raw === 'orrery' || raw === 'film' || raw === 'music' || raw === 'chart' || raw === 'beacon') {
     return raw;
   }
   const s = companyName.toLowerCase();
   if (/putt|golf|green|fairway|tee/.test(s)) return 'golf';
   if (/legal|counsel|law|lex|court|jur/.test(s)) return 'scales';
+  if (/dais|orchestr|agent|swarm|nexus|studio|\bhq\b|\bos\b/.test(s)) return 'orrery';
   if (/film|video|cinema|cut|edit|reel|show/.test(s)) return 'film';
   if (/music|guitar|fret|audio|sound|chord|synth/.test(s)) return 'music';
   if (/stock|stonk|trade|quant|finan|market|fund|capital/.test(s)) return 'chart';
@@ -38,6 +39,8 @@ export function buildMonument(
       return buildGolfMonument(kit, accent, status, loft);
     case 'scales':
       return buildScalesMonument(kit, accent, status, loft);
+    case 'orrery':
+      return buildOrreryMonument(kit, accent, status, loft);
     case 'film':
       return buildFilmMonument(kit, accent, status, loft);
     case 'music':
@@ -274,6 +277,94 @@ function buildScalesMonument(kit: Kit, accent: string, status: THREE.MeshBasicMa
       seal.rotation.y = time * 0.55;
       seal.position.y = 2.94 + Math.sin(time * 1.6) * 0.035;
       seal.scale.setScalar(1 + level * (pulse - 0.7) * 0.45 + hover * 0.14);
+    },
+  };
+}
+
+// ------------------------------------------------------------------ orrery (Sculptural Armillary / Autonomous Company Orrery)
+function buildOrreryMonument(kit: Kit, accent: string, status: THREE.MeshBasicMaterial, loft: boolean): Monument {
+  const group = new THREE.Group();
+  const metalCol = loft ? BRASS : '#d4b36a';
+  const metalCool = loft ? '#9a7e45' : '#8d9cb5';
+
+  const b = new Batch();
+  addBaseSteps(b, loft, true);
+
+  // Miniature stepped dais pedestal with radial meridian lines + central spire support
+  b.cyl('satin', loft ? '#f5ead6' : '#1b2638', 0.64, 0.72, 0.12, { y: 0.3 }, 48);
+  b.torus('metal', metalCol, 0.66, 0.018, { y: 0.36, rx: Math.PI / 2 }, Math.PI * 2, 48);
+  if (!loft) {
+    b.add(sector(0.76, 0.81, 0, Math.PI * 2, 48), 'glow', '#ffbe55', { y: 0.245, gain: 1.3 });
+  }
+  // Curved meridian cradle supporting the armillary sphere
+  b.cyl('metal', metalCol, 0.06, 0.12, 0.68, { y: 0.68 }, 20);
+  b.torus('metal', metalCol, 0.86, 0.032, { y: 1.88, rz: Math.PI }, Math.PI, 48);
+  b.torus('metal', metalCool, 0.86, 0.016, { y: 1.88, ry: Math.PI / 2, rz: Math.PI }, Math.PI, 48);
+  // Subtle compass tick finials on the cradle horizon
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2;
+    b.ball('metal', metalCol, 0.045, { x: Math.sin(a) * 0.86, y: 1.88, z: Math.cos(a) * 0.86 }, 12);
+  }
+  group.add(b.build(kit.mats));
+
+  // Animated 3-ring armillary orrery centered at y = 1.88
+  const center = new THREE.Group();
+  center.position.y = 1.88;
+
+  // Outer brass gimbal ring + orbiting agent satellite
+  const outerGimbal = new THREE.Group();
+  const ob = new Batch();
+  ob.torus('metal', metalCol, 0.74, 0.022, { rx: Math.PI / 2 }, Math.PI * 2, 56);
+  ob.torus('glow', accent, 0.74, 0.008, { rx: Math.PI / 2, y: 0.026, gain: loft ? 1 : 1.3 }, Math.PI * 2, 48);
+  outerGimbal.add(ob.build(kit.mats));
+  const sat1 = new THREE.Mesh(new THREE.SphereGeometry(0.068, 16, 12), status);
+  sat1.position.set(0.74, 0, 0);
+  outerGimbal.add(sat1);
+  outerGimbal.rotation.z = 0.42;
+  center.add(outerGimbal);
+
+  // Middle tilted status ring + second orbiting satellite
+  const midGimbal = new THREE.Group();
+  const midRing = new THREE.Mesh(new THREE.TorusGeometry(0.56, 0.017, 10, 48), status);
+  midRing.rotation.x = Math.PI / 2;
+  const sat2 = new THREE.Mesh(new THREE.SphereGeometry(0.056, 14, 10), kit.mats.metal);
+  sat2.position.set(-0.56, 0, 0);
+  midGimbal.add(midRing, sat2);
+  midGimbal.rotation.set(0.58, 0.4, -0.35);
+  center.add(midGimbal);
+
+  // Inner fast precision ring + third orbiting satellite
+  const innerGimbal = new THREE.Group();
+  const ib = new Batch();
+  ib.torus('metal', metalCool, 0.39, 0.014, { rx: Math.PI / 2 }, Math.PI * 2, 42);
+  innerGimbal.add(ib.build(kit.mats));
+  const sat3 = new THREE.Mesh(new THREE.SphereGeometry(0.048, 14, 10), status);
+  sat3.position.set(0, 0, 0.39);
+  innerGimbal.add(sat3);
+  innerGimbal.rotation.set(-0.62, 0, 0.52);
+  center.add(innerGimbal);
+
+  // Glowing golden Founder core at the center of the orrery
+  const core = new THREE.Group();
+  const coreOrb = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 1), status);
+  const coreHalo = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.012, 8, 32), kit.mats.metal);
+  coreHalo.rotation.x = Math.PI / 2;
+  core.add(coreOrb, coreHalo);
+  center.add(core);
+
+  group.add(center);
+
+  return {
+    group,
+    tick(time, level, pulse, hover) {
+      const speed = 1 + level * 0.45;
+      outerGimbal.rotation.y = time * 0.35 * speed;
+      midGimbal.rotation.y = -time * 0.58 * speed;
+      midGimbal.rotation.x = 0.58 + Math.sin(time * 0.5) * 0.14;
+      innerGimbal.rotation.y = time * 0.92 * speed;
+      innerGimbal.rotation.z = 0.52 + Math.cos(time * 0.65) * 0.16;
+      core.rotation.y = -time * 0.7;
+      core.scale.setScalar(1 + level * (pulse - 0.7) * 0.45 + hover * 0.16);
     },
   };
 }
