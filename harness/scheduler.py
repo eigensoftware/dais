@@ -259,7 +259,7 @@ def build_prompt(root, project, role, task_id=None, run_id=None, conn=None):
             f"- State machine states: `{states_csv}`\n"
             f"- Your role's (`{role}`) fireable edges:\n{edges_block}\n"
             "- NEVER invent or poke raw statuses. Advance tasks ONLY via `dais_fire(task_id, verb, actor=\""
-            + role + "\", ...)`.\n"
+            + role + "\", run_id=<your run_id>, ...)`.\n"
             "- Use `dais_task_set` for metadata/PR URLs/notes (notes append; be concrete, list what was verified).\n"
             "- Use `dais_learn` for durable discoveries (queued for founder review).\n"
             f"- Live telemetry: {run_hint}\n"

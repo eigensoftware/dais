@@ -1,6 +1,6 @@
 import type { GateStat, Machine, MachineEdge, MetricItem, RoleConfig, RunDetail, RunItem, RunStep, TaskItem } from '../types';
 
-/** The demo portfolio: three companies, six departments, thirteen roles. All of it is invented. */
+/** The demo portfolio: three fictional companies, six departments, thirteen roles. */
 
 const min = 60_000;
 export const stamp = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
@@ -11,31 +11,37 @@ export const codingMachine: Machine = {
   name: 'coding',
   states: {
     proposed: { initial: true }, note: { initial: true }, proposal_review: {}, ready: {}, design: {}, doing: {}, qa_review: {},
-    blocked: {}, escalated: {}, approved: { band: 'WAITING' }, release_review: {}, releasing: {},
-    deferred: { band: 'WAITING', history: true }, done: { terminal: true }, cancelled: { terminal: true },
+    blocked: {}, escalated: {}, approved: { band: 'WAITING' }, release_open: { initial: true }, release_review: {}, releasing: {},
+    release_failed: {}, deferred: { band: 'WAITING', history: true }, done: { terminal: true }, cancelled: { terminal: true },
   },
-  checks: ['ci_green'],
+  checks: ['tests_pass'],
   edges: [
     E('proposed', 'proposal_review', 'lead', 'submit'),
     E('proposed', 'ready', 'lead', 'promote'),
     E('note', 'done', 'founder', 'acknowledge'),
     E('proposal_review', 'done', 'founder', 'approve', { guards: ['confirm'], yolo: true, effect: { spawn: { template: 'impl', initial: 'ready', by: 'engineer' } } }),
-    E('proposal_review', 'proposed', 'founder', 'request_changes', { guards: ['note'] }),
-    E('proposal_review', 'deferred', 'founder', 'defer'),
+    E('proposal_review', 'proposed', 'founder', 'request_changes'),
+    E('proposed', 'cancelled', 'founder', 'reject', { guards: ['confirm'] }),
+    E('proposed', 'deferred', 'founder', 'defer'),
     E('ready', 'doing', 'engineer', 'claim'),
     E('ready', 'design', 'engineer', 'needs_design'),
+    E('ready', 'deferred', 'founder', 'defer'),
     E('ready', 'cancelled', 'founder', 'cancel', { guards: ['confirm'] }),
     E('design', 'ready', 'designer', 'design_done'),
+    E('design', 'ready', 'founder', 'skip_design'),
     E('doing', 'qa_review', 'engineer', 'complete'),
     E('qa_review', 'approved', 'qa', 'pass', { guards: ['verify:tests_pass'] }),
     E('qa_review', 'blocked', 'qa', 'fail'),
     E('blocked', 'qa_review', 'system', 'unblocked', { guards: ['unblocked'] }),
     E('escalated', 'ready', 'founder', 'resume', { guards: ['note'] }),
+    E('escalated', 'cancelled', 'founder', 'cancel', { guards: ['confirm'] }),
     E('approved', 'done', 'system', 'released'),
-    E('approved', 'release_review', 'engineer', 'assemble'),
-    E('release_review', 'releasing', 'founder', 'greenlight', { guards: ['typed_confirm', 'attest:migration_reviewed'] }),
+    E('release_open', 'release_review', 'engineer', 'assemble'),
+    E('release_review', 'releasing', 'founder', 'greenlight', { guards: ['typed_confirm', 'attest:migration_reviewed when task:touches_migrations'] }),
     E('release_review', 'cancelled', 'founder', 'abort', { guards: ['confirm'] }),
     E('releasing', 'done', 'engineer', 'shipped'),
+    E('release_failed', 'release_open', 'founder', 'retry'),
+    E('release_failed', 'cancelled', 'founder', 'give_up', { guards: ['confirm'] }),
     E('deferred', 'proposed', 'founder', 'undefer'),
   ],
 };
@@ -49,9 +55,9 @@ export const marketingMachine: Machine = {
   checks: ['brand_ok'],
   edges: [
     E('proposed', 'brief_review', 'strategist', 'submit'),
-    E('proposed', 'writing', 'strategist', 'promote'),
     E('brief_review', 'done', 'founder', 'approve', { guards: ['confirm'], effect: { spawn: { template: 'content', initial: 'writing', by: 'writer' } } }),
-    E('brief_review', 'proposed', 'founder', 'request_changes', { guards: ['note'] }),
+    E('brief_review', 'proposed', 'founder', 'request_changes'),
+    E('proposed', 'cancelled', 'founder', 'reject', { guards: ['confirm'] }),
     E('writing', 'brand_review', 'writer', 'submit_draft'),
     E('brand_review', 'awaiting_publish', 'editor', 'approve', { guards: ['verify:brand_ok'] }),
     E('brand_review', 'writing', 'editor', 'request_changes'),
@@ -64,56 +70,74 @@ export const marketingMachine: Machine = {
 export const supportMachine: Machine = {
   name: 'support',
   states: {
-    inbox: { initial: true }, drafting: {}, reply_review: {}, analysis: {}, refund_review: {},
+    incoming: { initial: true }, triaging: {}, reply_review: {}, escalated: {}, waiting_fix: { band: 'WAITING' }, sending: {},
     done: { terminal: true }, cancelled: { terminal: true },
   },
   checks: [],
   edges: [
-    E('inbox', 'drafting', 'support', 'triage'),
-    E('drafting', 'done', 'support', 'reply'),
-    E('drafting', 'refund_review', 'support', 'escalate_refund'),
-    E('refund_review', 'done', 'founder', 'approve', { guards: ['confirm'] }),
-    E('refund_review', 'drafting', 'founder', 'answer', { guards: ['note'] }),
-    E('analysis', 'done', 'support', 'publish_report'),
+    E('incoming', 'triaging', 'support', 'claim'),
+    E('incoming', 'cancelled', 'founder', 'spam', { guards: ['confirm'] }),
+    E('triaging', 'reply_review', 'support', 'draft_reply', { guards: ['note'] }),
+    E('triaging', 'escalated', 'support', 'escalate', { guards: ['note'] }),
+    E('triaging', 'waiting_fix', 'support', 'needs_fix', { guards: ['note'] }),
+    E('waiting_fix', 'triaging', 'system', 'unblocked', { guards: ['unblocked'] }),
+    E('waiting_fix', 'triaging', 'founder', 'reopen'),
+    E('reply_review', 'sending', 'founder', 'approve_send', { guards: ['confirm'], yolo: true }),
+    E('reply_review', 'triaging', 'founder', 'revise', { guards: ['note'] }),
+    E('reply_review', 'cancelled', 'founder', 'drop', { guards: ['confirm'] }),
+    E('escalated', 'sending', 'founder', 'resolve', { guards: ['typed_confirm', 'note'] }),
+    E('escalated', 'triaging', 'founder', 'return', { guards: ['note'] }),
+    E('escalated', 'cancelled', 'founder', 'close', { guards: ['confirm'] }),
+    E('sending', 'done', 'support', 'sent'),
   ],
 };
 
 export const opsMachine: Machine = {
   name: 'ops',
   states: {
-    watch: { initial: true }, remediating: {}, verify: {}, change_review: {}, tuning: {},
+    alert: { initial: true }, investigating: {}, action_review: {}, mitigating: {}, postmortem: {},
     done: { terminal: true }, cancelled: { terminal: true },
   },
-  checks: ['slo_ok'],
+  checks: [],
   edges: [
-    E('watch', 'remediating', 'ops', 'pick_up'),
-    E('remediating', 'verify', 'ops', 'mitigate'),
-    E('verify', 'done', 'ops', 'confirm_healthy'),
-    E('tuning', 'change_review', 'ops', 'propose_change'),
-    E('change_review', 'remediating', 'founder', 'approve', { guards: ['confirm', 'attest:rollback_plan_read'] }),
-    E('change_review', 'cancelled', 'founder', 'reject', { guards: ['confirm'] }),
+    E('alert', 'investigating', 'ops', 'claim'),
+    E('alert', 'cancelled', 'founder', 'dismiss', { guards: ['confirm'] }),
+    E('investigating', 'action_review', 'ops', 'propose_fix', { guards: ['note'] }),
+    E('investigating', 'postmortem', 'ops', 'self_healed', { guards: ['note'] }),
+    E('action_review', 'mitigating', 'founder', 'authorize', { guards: ['typed_confirm'] }),
+    E('action_review', 'investigating', 'founder', 'rethink', { guards: ['note'] }),
+    E('action_review', 'cancelled', 'founder', 'abort', { guards: ['confirm'] }),
+    E('mitigating', 'postmortem', 'ops', 'mitigated'),
+    E('mitigating', 'action_review', 'ops', 'escalate', { guards: ['note'] }),
+    E('postmortem', 'done', 'founder', 'close', { guards: ['confirm'], yolo: true }),
   ],
 };
 
 export const advisoryMachine: Machine = {
   name: 'advisory',
   states: {
-    question: { initial: true }, researching: {}, memo_review: {}, monitoring: {},
+    raised: { initial: true }, analyzing: {}, needs_you: {}, recommended: {}, deferred: { band: 'WAITING', history: true },
     done: { terminal: true }, cancelled: { terminal: true },
   },
   checks: [],
   edges: [
-    E('question', 'researching', 'analyst', 'pick_up'),
-    E('researching', 'done', 'analyst', 'file_memo'),
-    E('researching', 'memo_review', 'analyst', 'ask_founder'),
-    E('monitoring', 'done', 'analyst', 'report'),
-    E('memo_review', 'done', 'founder', 'accept', { guards: ['confirm'] }),
-    E('memo_review', 'researching', 'founder', 'ask_more', { guards: ['note'] }),
+    E('raised', 'analyzing', 'analyst', 'claim'),
+    E('analyzing', 'recommended', 'analyst', 'recommend'),
+    E('analyzing', 'needs_you', 'analyst', 'need_input'),
+    E('needs_you', 'analyzing', 'founder', 'answer'),
+    E('recommended', 'done', 'founder', 'accept'),
+    E('recommended', 'analyzing', 'founder', 'dig_deeper'),
+    E('raised', 'cancelled', 'founder', 'cancel', { guards: ['confirm'] }),
+    E('raised', 'deferred', 'founder', 'defer'),
+    E('recommended', 'deferred', 'founder', 'defer'),
+    E('deferred', 'raised', 'founder', 'undefer'),
+    E('deferred', 'cancelled', 'founder', 'cancel', { guards: ['confirm'] }),
   ],
 };
 
-const opus: RoleConfig = { provider: 'claude', model: 'claude-opus-5-6', effort: 'high' };
-const sonnet: RoleConfig = { provider: 'claude', model: 'claude-sonnet-5-6', effort: 'medium' };
+const opus: RoleConfig = { provider: 'claudeAgent', model: 'claude-opus-5-6', effort: 'high' };
+const sonnet: RoleConfig = { provider: 'claudeAgent', model: 'claude-sonnet-5-6', effort: 'medium' };
+const neon: RoleConfig = { provider: 'antigravity', model: 'gemini-4-neon', effort: 'high' };
 const codex: RoleConfig = { provider: 'codex', model: 'gpt-5-codex', effort: 'high' };
 
 export interface DemoProject {
@@ -135,11 +159,11 @@ export function buildProjects(now: number): DemoProject[] {
     id, title, status, priority, assignee: null, pr_url: null, notes: null, blocked: false,
     updated_at: stamp(now - ageMin * min), state_entered_at: stamp(now - ageMin * min), ...extra,
   });
-  const pr = (n: number) => `https://github.com/nimbus-labs/nimbus-app/pull/${n}`;
+  const pr = (n: number) => `https://github.com/sundial-studio-example/sundial-app/pull/${n}`;
   return [
     {
-      name: 'nimbus-app',
-      company: 'Nimbus',
+      name: 'sundial-app',
+      company: 'Sundial Studio',
       stage_goal: 'Ship offline sync 2.0 to every paid workspace',
       metrics: [M('active_users', 'Active Users', '1,284', '+8%', 'up', true), M('crash_free', 'Crash-Free', '99.8%')],
       machine: codingMachine,
@@ -147,24 +171,24 @@ export function buildProjects(now: number): DemoProject[] {
         lead: { ...opus, access: 'draft', trigger: 'proposed' },
         engineer: { ...codex, access: 'edit', trigger: 'ready' },
         designer: { ...sonnet, access: 'edit', trigger: 'design' },
-        qa: { ...sonnet, access: 'review', trigger: 'qa_review' },
+        qa: { ...neon, access: 'review', trigger: 'qa_review' },
       },
       tasks: [
-        T('nimbus-app-r14', 'Release 2.4: offline sync, conflict banner, faster cold start', 'release_review', 'critical', 47, {
+        T('sundial-app-r14', 'Release 2.4: offline sync, conflict banner, faster cold start', 'release_review', 'critical', 47, {
           pr_url: pr(418),
           verdict: '{"decision":"pass","risk":"medium","summary":"All 1,284 tests pass. One additive migration on sync_cursor."}',
           check_results: '{"ci_green":true,"tests_pass":true,"bundle_budget":true}',
           notes: 'Encompasses 3 approved tasks. Migration 0042 adds one nullable column and one index.',
         }),
-        T('nimbus-app-112', 'Resolve write conflicts when two devices reconnect', 'doing', 'high', 18, { assignee: 'engineer', pr_url: pr(421) }),
-        T('nimbus-app-109', 'Rate-limit the presence socket per workspace', 'qa_review', 'high', 9, { assignee: 'qa', pr_url: pr(419) }),
-        T('nimbus-app-115', 'Empty state for the shared library', 'design', 'medium', 140),
-        T('nimbus-app-116', 'Move search indexing off the request path', 'ready', 'high', 65),
-        T('nimbus-app-117', 'Cut cold start below 900 ms on Android', 'ready', 'medium', 220),
-        T('nimbus-app-104', 'Offline queue survives an app restart', 'approved', 'high', 300, { pr_url: pr(409) }),
-        T('nimbus-app-106', 'Banner that explains a sync conflict', 'approved', 'medium', 420, { pr_url: pr(412) }),
-        T('nimbus-app-101', 'Export a workspace as Markdown', 'done', 'medium', 1500, { pr_url: pr(401) }),
-        T('nimbus-app-099', 'Fix a duplicate row after paste', 'done', 'low', 2100, { pr_url: pr(398) }),
+        T('sundial-app-112', 'Resolve write conflicts when two devices reconnect', 'doing', 'high', 18, { assignee: 'engineer', pr_url: pr(421) }),
+        T('sundial-app-109', 'Rate-limit the presence socket per workspace', 'qa_review', 'high', 9, { assignee: 'qa', pr_url: pr(419) }),
+        T('sundial-app-115', 'Empty state for the shared library', 'design', 'medium', 140),
+        T('sundial-app-116', 'Move search indexing off the request path', 'ready', 'high', 65),
+        T('sundial-app-117', 'Cut cold start below 900 ms on Android', 'ready', 'medium', 220),
+        T('sundial-app-104', 'Offline queue survives an app restart', 'approved', 'high', 300, { pr_url: pr(409) }),
+        T('sundial-app-106', 'Banner that explains a sync conflict', 'approved', 'medium', 420, { pr_url: pr(412) }),
+        T('sundial-app-101', 'Export a workspace as Markdown', 'done', 'medium', 1500, { pr_url: pr(401) }),
+        T('sundial-app-099', 'Fix a duplicate row after paste', 'done', 'low', 2100, { pr_url: pr(398) }),
       ],
       backlog: [
         { status: 'proposed', title: 'Batch the avatar requests on the team page', priority: 'medium' },
@@ -175,9 +199,9 @@ export function buildProjects(now: number): DemoProject[] {
       ],
     },
     {
-      name: 'nimbus-growth',
-      company: 'Nimbus',
-      stage_goal: 'Fill the 2.4 launch week with content that earns trials',
+      name: 'sundial-growth',
+      company: 'Sundial Studio',
+      stage_goal: 'Fill the 2.4 launch week with clear product guides',
       metrics: [M('mrr', 'MRR', '$6,420', '+14%', 'up', true), M('trial_to_pro', 'Trial→Pro', '7.4%', '+0.6%', 'up')],
       machine: marketingMachine,
       roles: {
@@ -186,15 +210,15 @@ export function buildProjects(now: number): DemoProject[] {
         editor: { ...opus, access: 'review', trigger: 'brand_review' },
       },
       tasks: [
-        T('nimbus-growth-31', 'Launch week campaign: “Work from anywhere, really”', 'awaiting_publish', 'high', 132, {
+        T('sundial-growth-31', 'Launch week campaign: “Work offline, sync cleanly”', 'awaiting_publish', 'high', 132, {
           verdict: '{"decision":"pass","summary":"On brand. Two claims were softened to match the benchmark."}',
           check_results: '{"brand_ok":true,"links_ok":true}',
           notes: 'Five emails, one landing page, three posts. Audience: 18,400 opted-in trial users.',
         }),
-        T('nimbus-growth-33', 'Case study: how a survey crew syncs from a canyon', 'writing', 'high', 24, { assignee: 'writer' }),
-        T('nimbus-growth-34', 'Comparison page for teams that leave spreadsheets', 'proposed', 'medium', 80),
-        T('nimbus-growth-35', 'Changelog post for conflict handling', 'writing', 'medium', 190),
-        T('nimbus-growth-28', 'Onboarding email rewrite', 'done', 'medium', 2800),
+        T('sundial-growth-33', 'Case study: how a survey crew syncs from a canyon', 'writing', 'high', 24, { assignee: 'writer' }),
+        T('sundial-growth-34', 'Comparison page for teams leaving spreadsheets', 'proposed', 'medium', 80),
+        T('sundial-growth-35', 'Changelog post for conflict handling', 'writing', 'medium', 190),
+        T('sundial-growth-28', 'Onboarding email rewrite', 'done', 'medium', 2800),
       ],
       backlog: [
         { status: 'writing', title: 'Short demo script for the sync video', priority: 'medium' },
@@ -203,50 +227,49 @@ export function buildProjects(now: number): DemoProject[] {
       ],
     },
     {
-      name: 'nimbus-care',
-      company: 'Nimbus',
+      name: 'sundial-care',
+      company: 'Sundial Studio',
       stage_goal: 'Answer every customer in under two hours',
       metrics: [M('open_tickets', 'Open Tickets', '3', '-4', 'down', true), M('median_reply', 'Median Reply', '18m')],
       machine: supportMachine,
       roles: {
-        support: { ...sonnet, access: 'draft', trigger: 'inbox' },
+        support: { ...sonnet, access: 'draft', trigger: 'incoming' },
       },
       tasks: [
-        T('nimbus-care-208', 'Refund request: annual plan charged twice ($468)', 'refund_review', 'high', 21, {
-          notes: 'Stripe shows two captures 40 seconds apart. The second one is a duplicate.',
+        T('sundial-care-208', 'Refund request: annual plan charged twice ($468)', 'escalated', 'high', 21, {
+          notes: 'Billing shows two captures 40 seconds apart. The second charge is a duplicate.',
         }),
-        T('nimbus-care-211', 'Sync stuck at 99% on a shared iPad', 'drafting', 'high', 6, { assignee: 'support' }),
-        T('nimbus-care-212', 'How do I transfer workspace ownership?', 'inbox', 'medium', 14),
-        T('nimbus-care-213', 'SSO login loops after a domain change', 'inbox', 'high', 11),
-        T('nimbus-care-205', 'Weekly themes: what customers asked for', 'analysis', 'medium', 95),
-        T('nimbus-care-201', 'Invoice needs a VAT number', 'done', 'low', 400),
+        T('sundial-care-211', 'Sync stuck at 99% on a shared iPad', 'triaging', 'high', 6, { assignee: 'support' }),
+        T('sundial-care-212', 'How do I transfer workspace ownership?', 'incoming', 'medium', 14),
+        T('sundial-care-213', 'SSO login loops after a domain change', 'incoming', 'high', 11),
+        T('sundial-care-205', 'Export job times out on large workspaces', 'waiting_fix', 'medium', 95),
+        T('sundial-care-201', 'Invoice needs a VAT number', 'done', 'low', 400),
       ],
       backlog: [
-        { status: 'inbox', title: 'Can I restore a deleted folder?', priority: 'medium' },
-        { status: 'inbox', title: 'The API returns 429 during import', priority: 'high' },
-        { status: 'analysis', title: 'Reasons for downgrades this month', priority: 'medium' },
-        { status: 'inbox', title: 'Seat count does not match the invoice', priority: 'medium' },
+        { status: 'incoming', title: 'Can I restore a deleted folder?', priority: 'medium' },
+        { status: 'incoming', title: 'The API returns 429 during import', priority: 'high' },
+        { status: 'incoming', title: 'Seat count does not match the invoice', priority: 'medium' },
       ],
     },
     {
-      name: 'pulsepay-core',
-      company: 'PulsePay',
-      stage_goal: 'Bill usage to the cent, with no manual invoices',
+      name: 'meridian-core',
+      company: 'Meridian Capital',
+      stage_goal: 'Reconcile usage billing with zero manual invoices',
       metrics: [M('volume_24h', 'Volume 24h', '$42.8k', '+19%', 'up', true), M('api_p95', 'API p95', '84ms')],
       machine: codingMachine,
       roles: {
         lead: { ...opus, access: 'draft', trigger: 'proposed' },
         engineer: { ...codex, access: 'edit', trigger: 'ready' },
-        qa: { ...sonnet, access: 'review', trigger: 'qa_review' },
+        qa: { ...neon, access: 'review', trigger: 'qa_review' },
       },
       tasks: [
-        T('pulsepay-core-58', 'Proposal: prorate seats by the minute, not by the day', 'proposal_review', 'high', 34, {
-          notes: 'Daily proration overcharged 212 customers last quarter, by $3.10 on average. Per-minute maths removes the rounding.',
+        T('meridian-core-58', 'Proposal: prorate seats by the minute instead of the day', 'proposal_review', 'high', 34, {
+          notes: 'Daily proration overcharged 212 customers last quarter, by $3.10 on average. Per-minute rounding removes the drift.',
         }),
-        T('pulsepay-core-55', 'Idempotency keys on every capture', 'doing', 'critical', 13, { assignee: 'engineer', pr_url: 'https://github.com/pulsepay-hq/core/pull/187' }),
-        T('pulsepay-core-56', 'Dunning emails respect the customer time zone', 'ready', 'medium', 150),
-        T('pulsepay-core-57', 'Webhook retries keep their order', 'qa_review', 'high', 44, { pr_url: 'https://github.com/pulsepay-hq/core/pull/185' }),
-        T('pulsepay-core-51', 'Tax lines on credit notes', 'done', 'medium', 1900, { pr_url: 'https://github.com/pulsepay-hq/core/pull/171' }),
+        T('meridian-core-55', 'Idempotency keys on every settlement capture', 'doing', 'critical', 13, { assignee: 'engineer', pr_url: 'https://github.com/meridian-example/core/pull/187' }),
+        T('meridian-core-56', 'Dunning emails respect the customer time zone', 'ready', 'medium', 150),
+        T('meridian-core-57', 'Webhook retries preserve event order', 'qa_review', 'high', 44, { pr_url: 'https://github.com/meridian-example/core/pull/185' }),
+        T('meridian-core-51', 'Tax lines on credit notes', 'done', 'medium', 1900, { pr_url: 'https://github.com/meridian-example/core/pull/171' }),
       ],
       backlog: [
         { status: 'ready', title: 'Show the next invoice amount before a plan change', priority: 'medium' },
@@ -255,44 +278,43 @@ export function buildProjects(now: number): DemoProject[] {
       ],
     },
     {
-      name: 'pulsepay-ops',
-      company: 'PulsePay',
-      stage_goal: 'Hold 99.99% uptime on the payment path',
+      name: 'meridian-ops',
+      company: 'Meridian Capital',
+      stage_goal: 'Hold 99.99% uptime on the settlement path',
       metrics: [M('uptime_30d', 'Uptime 30d', '99.98%', null, null, true), M('active_alerts', 'Active Alerts', '1')],
       machine: opsMachine,
       roles: {
-        ops: { ...codex, access: 'edit', trigger: 'watch' },
+        ops: { ...codex, access: 'edit', trigger: 'alert' },
       },
       tasks: [
-        T('pulsepay-ops-77', 'Ledger replica lag above 8 s in eu-west', 'remediating', 'critical', 12, { assignee: 'ops' }),
-        T('pulsepay-ops-79', 'Certificate for the status page expires in 9 days', 'watch', 'medium', 260),
-        T('pulsepay-ops-80', 'Size the worker pool for month-end invoices', 'tuning', 'high', 170, { blocked_on: 'pulsepay-ops-77', blocked: true, blocked_status: 'remediating' }),
-        T('pulsepay-ops-74', 'Rotate the object storage keys', 'done', 'high', 1300),
+        T('meridian-ops-77', 'Ledger replica lag above 8 s in eu-west', 'investigating', 'critical', 12, { assignee: 'ops' }),
+        T('meridian-ops-79', 'Certificate for the status page expires in 9 days', 'alert', 'medium', 260),
+        T('meridian-ops-80', 'Size the worker pool for month-end invoices', 'alert', 'high', 170, { blocked_on: 'meridian-ops-77', blocked: true, blocked_status: 'investigating' }),
+        T('meridian-ops-74', 'Rotate the object storage keys', 'done', 'high', 1300),
       ],
       backlog: [
-        { status: 'watch', title: 'Queue depth alert on the webhook worker', priority: 'high' },
-        { status: 'verify', title: 'Confirm that nightly backups restore', priority: 'medium' },
-        { status: 'watch', title: 'Disk at 81% on the metrics node', priority: 'medium' },
+        { status: 'alert', title: 'Queue depth alert on the webhook worker', priority: 'high' },
+        { status: 'alert', title: 'Disk at 81% on the metrics node', priority: 'medium' },
       ],
     },
     {
-      name: 'eigen-advisory',
-      company: 'Eigen HQ',
-      stage_goal: 'One clear answer a day for the whole portfolio',
+      name: 'harbor-advisory',
+      company: 'Harbor Counsel',
+      stage_goal: 'Decision briefs for the portfolio with no automatic actions',
       metrics: [M('portfolio_mrr', 'Portfolio MRR', '$11.9k', '+16%', 'up', true), M('runway', 'Runway', '28 mo', null, null, true)],
       machine: advisoryMachine,
       roles: {
-        analyst: { ...opus, access: 'review', trigger: 'question' },
+        analyst: { ...opus, access: 'draft', trigger: 'raised' },
       },
       tasks: [
-        T('eigen-advisory-12', 'Can PulsePay replace the Stripe plan inside Nimbus?', 'researching', 'high', 9, { assignee: 'analyst' }),
-        T('eigen-advisory-13', 'Runway if Nimbus grows 8% a month', 'question', 'medium', 200),
-        T('eigen-advisory-10', 'Which product earns the next hire?', 'done', 'medium', 1700),
+        T('harbor-advisory-12', 'Should Sundial Studio bundle annual billing discounts?', 'analyzing', 'high', 9, { assignee: 'analyst' }),
+        T('harbor-advisory-13', 'Runway if Sundial grows 8% a month', 'raised', 'medium', 200),
+        T('harbor-advisory-10', 'Which product needs the next engineer?', 'done', 'medium', 1700),
       ],
       backlog: [
-        { status: 'question', title: 'Compare token spend with revenue for each company', priority: 'medium' },
-        { status: 'monitoring', title: 'Watch three competitors for price changes', priority: 'low' },
-        { status: 'question', title: 'Where do the two customer lists overlap?', priority: 'medium' },
+        { status: 'raised', title: 'Compare token spend with revenue for each company', priority: 'medium' },
+        { status: 'raised', title: 'Review vendor contract renewals for Q3', priority: 'low' },
+        { status: 'raised', title: 'Where do the two customer lists overlap?', priority: 'medium' },
       ],
     },
   ];
@@ -320,25 +342,24 @@ export const summaries: Record<string, string> = {
   strategist: 'Wrote a brief with audience, claim and channel.',
   writer: 'Finished a draft and passed it to the editor.',
   editor: 'Reviewed the draft against the brand guide.',
-  support: 'Answered the customer and linked the right guide.',
+  support: 'Drafted a customer reply and linked the relevant guide.',
   analyst: 'Filed a one-page memo with a clear recommendation.',
-  ops: 'Mitigated the incident and wrote the note.',
+  ops: 'Investigated the alert and drafted a mitigation plan.',
 };
 
 /** Work that is in progress when the demo starts. */
 export const openingRuns: { project: string; role: string; task: string; startedMin: number }[] = [
-  { project: 'nimbus-app', role: 'engineer', task: 'nimbus-app-112', startedMin: 18 },
-  { project: 'nimbus-app', role: 'qa', task: 'nimbus-app-109', startedMin: 5 },
-  { project: 'nimbus-growth', role: 'writer', task: 'nimbus-growth-33', startedMin: 11 },
-  { project: 'pulsepay-core', role: 'engineer', task: 'pulsepay-core-55', startedMin: 13 },
-  { project: 'pulsepay-ops', role: 'ops', task: 'pulsepay-ops-77', startedMin: 8 },
-  { project: 'eigen-advisory', role: 'analyst', task: 'eigen-advisory-12', startedMin: 9 },
+  { project: 'sundial-app', role: 'engineer', task: 'sundial-app-112', startedMin: 18 },
+  { project: 'sundial-app', role: 'qa', task: 'sundial-app-109', startedMin: 5 },
+  { project: 'sundial-growth', role: 'writer', task: 'sundial-growth-33', startedMin: 11 },
+  { project: 'meridian-core', role: 'engineer', task: 'meridian-core-55', startedMin: 13 },
+  { project: 'meridian-ops', role: 'ops', task: 'meridian-ops-77', startedMin: 8 },
+  { project: 'harbor-advisory', role: 'analyst', task: 'harbor-advisory-12', startedMin: 9 },
 ];
 
 export function buildHistory(projects: DemoProject[], now: number, rnd: () => number): RunItem[] {
   const runs: RunItem[] = [];
   const cast = projects.flatMap((p) => Object.entries(p.roles).map(([role, cfg]) => ({ p, role, cfg })))
-    // The busiest roles run more often, as the daily history shows.
     .flatMap((c) => Array.from({ length: { engineer: 6, qa: 3, writer: 3 }[c.role] ?? 1 }, () => c));
   let t = now - 23.5 * 60 * min;
   let id = 1800;
@@ -353,7 +374,7 @@ export function buildHistory(projects: DemoProject[], now: number, rnd: () => nu
         id: id++, started_at: stamp(t), agent: role, status: roll < 0.88 ? 'succeeded' : roll < 0.95 ? 'failed' : 'capped',
         summary: roll < 0.88 ? summaries[role] : roll < 0.95 ? 'Stopped: a check failed twice.' : 'Provider limit reached. The run will resume.',
         dur_min: dur, project: p.name, model: cfg.model, provider: cfg.provider, task_id: task.id, task_ids: [task.id],
-        input_tokens: tokens, cost_usd: cfg.provider === 'claude' ? Math.round(tokens * 0.0042) / 1000 : null,
+        input_tokens: tokens, cost_usd: cfg.provider === 'claudeAgent' ? Math.round(tokens * 0.0042) / 1000 : null,
       });
     }
     t += (8 + rnd() * 34) * min;
@@ -370,13 +391,13 @@ export const spendHistory: Record<string, number[]> = {
 };
 
 export const gateStats: GateStat[] = [
-  { project: 'nimbus-app', state: 'proposal_review', n: 34, pct: 94, wait_median_s: 2700, candidate: true },
-  { project: 'nimbus-app', state: 'release_review', n: 11, pct: 82, wait_median_s: 5400, candidate: false },
-  { project: 'nimbus-growth', state: 'brief_review', n: 19, pct: 74, wait_median_s: 7900, candidate: false },
-  { project: 'nimbus-growth', state: 'awaiting_publish', n: 16, pct: 88, wait_median_s: 10800, candidate: false },
-  { project: 'nimbus-care', state: 'refund_review', n: 27, pct: 96, wait_median_s: 1500, candidate: true },
-  { project: 'pulsepay-core', state: 'proposal_review', n: 21, pct: 90, wait_median_s: 3300, candidate: false },
-  { project: 'pulsepay-ops', state: 'change_review', n: 8, pct: 100, wait_median_s: 1260, candidate: false },
+  { project: 'sundial-app', state: 'proposal_review', n: 34, pct: 94, wait_median_s: 2700, candidate: true },
+  { project: 'sundial-app', state: 'release_review', n: 11, pct: 82, wait_median_s: 5400, candidate: false },
+  { project: 'sundial-growth', state: 'brief_review', n: 19, pct: 74, wait_median_s: 7900, candidate: false },
+  { project: 'sundial-growth', state: 'awaiting_publish', n: 16, pct: 88, wait_median_s: 10800, candidate: false },
+  { project: 'sundial-care', state: 'reply_review', n: 27, pct: 96, wait_median_s: 1500, candidate: true },
+  { project: 'meridian-core', state: 'proposal_review', n: 21, pct: 90, wait_median_s: 3300, candidate: false },
+  { project: 'meridian-ops', state: 'action_review', n: 8, pct: 100, wait_median_s: 1260, candidate: false },
 ];
 
 /** Steps spread over a run, as the hook log records them. */
@@ -398,8 +419,8 @@ export function historicDetail(run: RunItem, project: DemoProject): RunDetail {
   const task = project.tasks.find((t) => t.id === run.task_id);
   const edges = project.machine.edges.filter((e) => e.by === run.agent);
   const ok = run.status === 'succeeded';
-  const done = edges.find((e) => !['claim', 'triage', 'pick_up'].includes(e.verb)) ?? edges[0];
-  const claim = edges.find((e) => ['claim', 'triage', 'pick_up'].includes(e.verb) && e.to === done?.from);
+  const done = edges.find((e) => e.verb !== 'claim') ?? edges[0];
+  const claim = edges.find((e) => e.verb === 'claim' && e.to === done?.from);
   const events = stepsFor(run.agent, task?.title ?? run.task_id ?? 'a task', from, to, id);
   const transitions: RunDetail['transitions'] = [];
   const fire = (e: MachineEdge | undefined, at: number) => {

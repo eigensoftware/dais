@@ -103,16 +103,24 @@ class TestMcpServer(unittest.TestCase):
         added = MCP.call_tool("dais_task_add", {"project": "app", "title": "New initiative", "status": "proposal_review"},
                               root=self.root)
         tid = added["id"]
+        # Omitting actor must fail (no implicit founder default)
+        no_actor = MCP.handle_message({
+            "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+            "params": {"name": "dais_fire", "arguments": {"task_id": tid, "verb": "approve", "confirm": True}},
+        }, root=self.root)
+        self.assertTrue(no_actor["result"]["isError"])
+        self.assertIn("actor", no_actor["result"]["content"][0]["text"])
+
         # Missing --confirm must fail
         resp = MCP.handle_message({
             "jsonrpc": "2.0", "id": 7, "method": "tools/call",
-            "params": {"name": "dais_fire", "arguments": {"task_id": tid, "verb": "approve"}},
+            "params": {"name": "dais_fire", "arguments": {"task_id": tid, "verb": "approve", "actor": "founder"}},
         }, root=self.root)
         self.assertTrue(resp["result"]["isError"])
         self.assertIn("confirm", resp["result"]["content"][0]["text"])
 
         # With confirm=True succeeds and spawns implementation task
-        res = MCP.call_tool("dais_fire", {"task_id": tid, "verb": "approve", "confirm": True}, root=self.root)
+        res = MCP.call_tool("dais_fire", {"task_id": tid, "verb": "approve", "actor": "founder", "confirm": True}, root=self.root)
         self.assertTrue(res["ok"])
         self.assertTrue(res["result"]["spawned"])
 
@@ -121,7 +129,7 @@ class TestMcpServer(unittest.TestCase):
                             root=self.root)
         r_id = rel["id"]
         res = MCP.call_tool("dais_fire", {
-            "task_id": r_id, "verb": "greenlight",
+            "task_id": r_id, "verb": "greenlight", "actor": "founder",
             "typed": r_id, "attest": ["migration_reviewed"],
         }, root=self.root)
         self.assertTrue(res["ok"])
@@ -135,6 +143,20 @@ class TestMcpServer(unittest.TestCase):
         }, root=self.root)
         self.assertTrue(res["ok"])
         self.assertEqual(res["result"]["to"], "approved")
+
+        # QA bounce limit escalates on 3rd fail via MCP even without run_id
+        flaky = MCP.call_tool("dais_task_add", {"project": "app", "title": "Flaky test", "status": "qa_review"},
+                              root=self.root)
+        fid = flaky["id"]
+        for _ in (1, 2):
+            f_res = MCP.call_tool("dais_fire", {"task_id": fid, "verb": "fail", "actor": "qa"}, root=self.root)
+            self.assertEqual(f_res["result"]["to"], "blocked")
+            fix_id = f_res["result"]["spawned"][0]["id"]
+            MCP.call_tool("dais_fire", {"task_id": fix_id, "verb": "cancel", "actor": "founder", "confirm": True}, root=self.root)
+            MCP.call_tool("dais_dispatch_plan", {"project": "app", "include_prompts": False}, root=self.root)
+        esc = MCP.call_tool("dais_fire", {"task_id": fid, "verb": "fail", "actor": "qa"}, root=self.root)
+        self.assertEqual(esc["result"]["to"], "escalated")
+        self.assertEqual(esc["result"]["spawned"], [])
 
 
 class TestSchedulerWebhook(unittest.TestCase):

@@ -1069,13 +1069,21 @@ def _append_note(conn, tid, actor, text):
 
 
 def _fires_of(conn, tid, verb):
-    """How many times `verb` has already been fired on this task (run_tasks, the attributed
-    trail agents write under a run). A db without run_tasks counts 0 — no limit enforced."""
-    try:
-        return conn.execute("SELECT COUNT(*) FROM run_tasks WHERE task_id=? AND verb=?",
-                            (tid, verb)).fetchone()[0]
-    except sqlite3.Error:
-        return 0
+    """How many times `verb` has already been fired on this task. Counts task_events
+    (every transition, whether CLI, MCP, or dispatched run) and falls back to run_tasks
+    on pre-0014 databases that only have run_tasks."""
+    counts = [0]
+    for tbl in ("task_events", "run_tasks"):
+        try:
+            counts.append(
+                conn.execute(
+                    f"SELECT COUNT(*) FROM {tbl} WHERE task_id=? AND verb=?",
+                    (tid, verb),
+                ).fetchone()[0]
+            )
+        except sqlite3.Error:
+            pass
+    return max(counts)
 
 
 def _link_run(conn, tid, verb):

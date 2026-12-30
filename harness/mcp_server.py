@@ -151,13 +151,13 @@ TOOLS = [
     },
     {
         "name": "dais_fire",
-        "description": "Fire a state-machine transition on a task. Enforces every machine guard identically to the CLI (confirm, typed_confirm, attest, verify, note). Only supply typed_confirm / attest when the human explicitly confirmed/attested.",
+        "description": "Fire a state-machine transition on a task. Enforces every machine guard identically to the CLI (confirm, typed_confirm, attest, verify, note). Always pass your explicit actor role; only supply typed_confirm / attest when the human explicitly confirmed or attested.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "task_id": {"type": "string"},
                 "verb": {"type": "string"},
-                "actor": {"type": "string", "default": "founder"},
+                "actor": {"type": "string", "description": "Actor firing the edge (e.g. 'founder', 'engineer', 'qa', 'lead'). Required."},
                 "confirm": {"type": "boolean"},
                 "typed": {"type": "string", "description": "Must match task_id for typed_confirm guards (human confirmation only)."},
                 "attest": {"type": "array", "items": {"type": "string"}, "description": "Attested fact names (human attestation only)."},
@@ -166,7 +166,7 @@ TOOLS = [
                 "verdict": {"type": "object", "description": "Structured review verdict JSON, e.g. {verdict, summary, checks, risks}."},
                 "run_id": {"type": "integer"},
             },
-            "required": ["task_id", "verb"],
+            "required": ["task_id", "verb", "actor"],
         },
     },
     {
@@ -437,7 +437,9 @@ def call_tool(name, args, root=None):
     if name == "dais_fire":
         tid = args["task_id"]
         verb = args["verb"]
-        actor = args.get("actor") or "founder"
+        actor = str(args.get("actor") or "").strip()
+        if not actor:
+            raise ValueError("dais_fire requires an explicit 'actor' (e.g. 'founder', 'engineer', 'qa')")
         task = MC.task_row(conn, tid)
         if not task:
             raise ValueError(f"no task: {tid}")
@@ -456,16 +458,28 @@ def call_tool(name, args, root=None):
         }
         if args.get("verdict") is not None:
             ctx["verdict"] = json.dumps(args["verdict"]) if isinstance(args["verdict"], dict) else str(args["verdict"])
+        eff_rid = args.get("run_id")
+        if eff_rid is None and actor not in ("founder", "system"):
+            try:
+                row = conn.execute(
+                    "SELECT id FROM runs WHERE status='running' AND agent=? AND (task_id=? OR project=?) "
+                    "ORDER BY CASE WHEN task_id=? THEN 0 ELSE 1 END, id DESC LIMIT 1",
+                    (actor, tid, task["project"], tid),
+                ).fetchone()
+                if row:
+                    eff_rid = row["id"]
+            except sqlite3.Error:
+                pass
         prev_rid = os.environ.get("DAIS_RUN_ID")
-        if args.get("run_id") is not None:
-            os.environ["DAIS_RUN_ID"] = str(args["run_id"])
+        if eff_rid is not None:
+            os.environ["DAIS_RUN_ID"] = str(eff_rid)
         try:
             res = MC.fire(conn, m, tid, verb, actor, ctx=ctx)
-            if args.get("run_id") is not None:
-                _log_run_event(conn, args["run_id"], "fire", f"{tid}: {res['from']} --{verb}--> {res['to']}")
+            if eff_rid is not None:
+                _log_run_event(conn, eff_rid, "fire", f"{tid}: {res['from']} --{verb}--> {res['to']}")
                 conn.commit()
         finally:
-            if args.get("run_id") is not None:
+            if eff_rid is not None:
                 if prev_rid is None:
                     os.environ.pop("DAIS_RUN_ID", None)
                 else:

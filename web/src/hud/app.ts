@@ -36,7 +36,11 @@ export class App {
   private source: DataSource | null = null;
   private company: Company | null = null;
   private theme: ThemeName = document.documentElement.dataset.theme === 'loft' ? 'loft' : 'obsidian';
-  private choice: ModeChoice = (store.get('mode') as ModeChoice) || 'auto';
+  private readonly demoOnly =
+    new URLSearchParams(location.search).has('demo') ||
+    document.querySelector('meta[name="dais-demo-only"]')?.getAttribute('content') === '1';
+  private readonly homeUrl = document.querySelector('meta[name="dais-home-url"]')?.getAttribute('content') || '';
+  private choice: ModeChoice = this.demoOnly ? 'demo' : ((store.get('mode') as ModeChoice) || 'auto');
   private selection: Selection | null = null;
   private connected = true;
   private epoch = 0;
@@ -307,9 +311,12 @@ export class App {
   // ------------------------------------------------------------------ HUD
   private buildHud(): void {
     const hud = document.getElementById('hud')!;
+    const backLink = this.homeUrl
+      ? h('a', { class: 'workspace', href: this.homeUrl, style: 'text-decoration:none;color:var(--accent);font-weight:600' }, '← dais.sh')
+      : null;
     hud.append(
       h('header', { class: 'bar' },
-        h('div', { class: 'glass group brand' }, h('span', { class: 'mark', 'aria-hidden': 'true' }), h('h1', {}, 'DAIS HQ'), this.ws, this.opsBtn),
+        h('div', { class: 'glass group brand' }, h('span', { class: 'mark', 'aria-hidden': 'true' }), h('h1', {}, 'DAIS HQ'), backLink, this.ws, this.opsBtn),
         h('div', { class: 'glass group counters' },
           h('button', { class: 'counter run', type: 'button', title: 'Show the whole floor', onclick: () => this.view('overview') }, h('i', { class: 'dot running' }), this.running, h('span', {}, 'running')),
           this.gatesBtn, this.spend, h('span', { class: 'rule' }), this.loopState, this.loopBtn, this.tickBtn),
@@ -327,15 +334,18 @@ export class App {
 
   private paintSegs(): void {
     const btn = (label: string, on: boolean, act: () => void, ic?: string) => h('button', { type: 'button', 'aria-pressed': on ? 'true' : 'false', onclick: act, title: label }, ic && icon(ic, 14), h('span', {}, label));
-    this.themeSeg.replaceChildren(btn('Command HQ', this.theme === 'obsidian', () => this.setTheme('obsidian'), 'moon'), btn('Sunlit Studio', this.theme === 'loft', () => this.setTheme('loft'), 'sun'));
+    this.themeSeg.replaceChildren(btn('Obsidian', this.theme === 'obsidian', () => this.setTheme('obsidian'), 'moon'), btn('Loft', this.theme === 'loft', () => this.setTheme('loft'), 'sun'));
     // A narrow bar shows only the active mode. A press on it goes to the next one.
     this.overlaySeg.replaceChildren(...OVERLAYS.map(([m, label, what]) => {
       const b = btn(label, m === this.overlay, () => (m === this.overlay ? this.cycleOverlay() : this.setOverlay(m)), 'layers');
       b.title = `${label}: ${what} (H)`;
       return b;
     }));
-    const kind = this.source?.kind;
-    this.modeSeg.replaceChildren(btn('Live', kind === 'live', () => this.setMode('live')), btn('Demo', kind === 'demo', () => this.setMode('demo')));
+    this.modeSeg.hidden = this.demoOnly;
+    if (!this.demoOnly) {
+      const kind = this.source?.kind;
+      this.modeSeg.replaceChildren(btn('Live', kind === 'live', () => this.setMode('live')), btn('Demo', kind === 'demo', () => this.setMode('demo')));
+    }
   }
 
   private paintBar(): void {

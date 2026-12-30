@@ -1,17 +1,17 @@
 # Dais
 
-**T3-native operating system for an autonomous company: authored state machines, un-forgeable founder gates, a T3 Code MCP + webhook bridge, and a dual-theme 3D Headquarters.**
+**T3-native governance layer for an agent-run company: authored state machines, explicit founder gates, a T3 Code MCP and webhook bridge, and a dual-theme 3D Headquarters.**
 
-Dais separates **durable company state & governance** from **agent execution**:
-- **T3 Code** is the runtime & cockpit — every provider and model you have signed into in T3 (`claudeAgent`, `antigravity`, `codex`, `opencode`, `cursor`, `githubCopilot`, …), plus worktrees, live steering, diffs, and previews.
-- **Dais** is the operating system underneath — SQLite task DAG, authored per-department state machines, strong-human guards (`typed_confirm`, `attest:`, `verify:`), 0-token background scheduling, budgets, telemetry, and **Dais HQ** (a live 3D visual interface with switchable **Command HQ** and **Sunlit Studio** aesthetics).
+Dais separates durable company state and governance from agent execution:
+- **T3 Code** runs the agents across whichever providers and models you have signed into (`claudeAgent`, `antigravity`, `codex`, `opencode`, `cursor`, `githubCopilot`, and others), handling worktrees, live steering, diffs, and previews.
+- **Dais** holds the board underneath: a SQLite task DAG, authored per-department state machines, founder guards (`confirm`, `typed_confirm`, `attest:`, `verify:`, `note`), a zero-token Python scheduler, budgets, telemetry, and **Dais HQ** (a live 3D visual interface with switchable **Obsidian** and **Loft** themes).
 
 ---
 
 ## Architecture
 
 ```
-  You (T3 Code chat or 3D Dais HQ)    /    External events (Stripe, GitHub, Email, Sentry)
+  You (T3 Code chat or 3D Dais HQ)    /    External events (filed via CLI or MCP)
                                       │
                                       ▼
                     ┌───────────────────────────────────┐
@@ -19,7 +19,7 @@ Dais separates **durable company state & governance** from **agent execution**:
                     │  • Authored state machines         │
                     │  • Human guards & honest yolo      │
                     │  • 0-token Python scheduler        │
-                    │  • MCP server (`dais mcp`)         │
+                    │  • MCP server (`dais mcp`, 18 tools)│
                     │  • 3D HQ server (`dais web`)       │
                     └──────────┬──────────────▲─────────┘
          Signed webhook push   │              │  MCP tools (dais_run_start,
@@ -108,7 +108,7 @@ Non-code departments (`marketing`, `support`, `ops`, `advisory`) require no `rep
 ## 3D Dais HQ (`web/`)
 
 Built with Three.js + TypeScript + Vite (`web/dist/` served directly by `dais web`):
-- **Two live-switchable 3D aesthetics:** **Command HQ** (sleek obsidian architectural studio with glowing accents & bloom) and **Sunlit Studio** (warm stylized sunlit isometric startup loft).
+- **Two live-switchable 3D themes:** **Obsidian** (dark architectural studio with bloom and glowing accents) and **Loft** (warm sunlit isometric studio).
 - **Live character floor:** stylized 3D role characters at department workstations, live activity pills, animated task handoff packets, and glowing Founder's Dais gate beacons.
 - **Glassmorphic HUD:** live stats & charts drawer, interactive state machine diagram, decision briefs, guarded gate approval modals, direct links to live T3 threads, and a built-in **Demo Mode** showcase.
 

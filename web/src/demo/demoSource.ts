@@ -15,7 +15,7 @@ const words = (s: string) => s.replace(/_/g, ' ');
 const BANDS = ['NEEDS YOU', 'QUEUED', 'WAITING', 'ARCHIVE'];
 const MAX_RUNNING = 6;
 const MAX_GATES = 6;
-const CLAIMS = ['claim', 'triage', 'pick_up'];
+const CLAIMS = ['claim'];
 const TICK_MS = 2000;
 const PRIORITY = ['critical', 'high', 'medium', 'low'];
 
@@ -71,8 +71,8 @@ function promptsFor(guards: string[]): EdgePrompt[] {
   return guards.flatMap((g): EdgePrompt[] => {
     if (g === 'typed_confirm') return [{ kind: 'typed' }];
     if (g === 'confirm' || g === 'note') return [{ kind: g }];
-    if (g.startsWith('attest:')) return [{ kind: 'attest', fact: g.slice(7) }];
-    if (g.startsWith('verify:')) return [{ kind: 'verify', check: g.slice(7), declared: true }];
+    if (g.startsWith('attest:')) return [{ kind: 'attest', fact: g.slice(7).split(' ')[0] }];
+    if (g.startsWith('verify:')) return [{ kind: 'verify', check: g.slice(7).split(' ')[0], declared: true }];
     return [];
   });
 }
@@ -193,7 +193,7 @@ export class DemoSource implements DataSource {
     const run: RunItem = {
       id: r.id, started_at: stamp(r.startedAt), agent: r.role, status: 'succeeded', summary: summaries[r.role],
       dur_min: Math.max(1, Math.round((now - r.startedAt) / 60_000)), project: r.project.name, model: cfg.model, provider: cfg.provider,
-      task_id: r.task.id, task_ids: [r.task.id], input_tokens: tokens, cost_usd: cfg.provider === 'claude' ? tokens * 4.2e-6 : null,
+      task_id: r.task.id, task_ids: [r.task.id], input_tokens: tokens, cost_usd: cfg.provider === 'claudeAgent' ? tokens * 4.2e-6 : null,
     };
     this.history.unshift(run);
     this.details.set(r.id, { run, events: r.events, tasks: [{ task_id: r.task.id, verb: edge?.verb ?? null }], transitions: r.transitions });
@@ -315,12 +315,12 @@ export class DemoSource implements DataSource {
         }),
         tasks_by_status: by, bands: bandsOf(p.machine), machine: p.machine,
         recent_runs: this.history.filter((r) => r.project === p.name).slice(0, 12),
-        last_tick: this.live.some((r) => r.project === p) ? null : { ts: stamp(now), text: this.idleReason(p), age_min: 0 }, pending_learnings: p.name === 'nimbus-app' ? 2 : 0,
+        last_tick: this.live.some((r) => r.project === p) ? null : { ts: stamp(now), text: this.idleReason(p), age_min: 0 }, pending_learnings: p.name === 'sundial-app' ? 2 : 0,
         yolo: null, metrics: { updated_at: this.metricsAt, items: p.metrics }, stats_today: this.statsToday(p),
       };
     });
     return {
-      ts: stamp(now), workspace: 'eigen-portfolio', founder: { name: 'Ada Moreau' }, recent_feed: this.log.slice(0, 30), mode: 'demo', t3_connected: true, projects,
+      ts: stamp(now), workspace: 'demo-portfolio', founder: { name: 'You' }, recent_feed: this.log.slice(0, 30), mode: 'demo', t3_connected: true, projects,
       recent_runs: this.history.slice(0, 30), links: [], gates: this.gateCount(), cooling: [],
       budget: { limit: 14_000_000, unit: 'tokens', spent, over: false },
       last_tick: null, watch: { state: this.paused ? 'paused' : 'running', interval: 60, parallel: MAX_RUNNING }, over_budget: [],
@@ -356,7 +356,7 @@ export class DemoSource implements DataSource {
       lines.push('  what goes out', '   5 emails to 18,400 opted-in trial users', '   1 landing page and 3 posts', '',
         '  the claim', '   “Your work syncs the moment you reconnect.”', '   Backed by the 2.4 benchmark: median 1.8 s', '',
         '  editor verdict', '   On brand. Two claims were softened.', '');
-    } else if (t.status === 'refund_review') {
+    } else if (t.status === 'escalated') {
       lines.push('  the customer', '   Annual plan since 2023, 14 seats', '', '  what happened', '   Two captures 40 seconds apart', '   The second charge is a duplicate', '',
         '  proposed reply', '   “You were charged twice and that is our mistake.', '    The refund of $468 reaches your card in 5 days.”', '');
     }
@@ -402,9 +402,13 @@ export class DemoSource implements DataSource {
 
   async settings(): Promise<Settings> {
     return {
-      workspace: { name: 'eigen-portfolio', parallel: String(MAX_RUNNING), notify: true, daily_budget: '14M tokens', quiet_hours: '23:00-07:00' },
-      accounts: [{ name: 'claude', provider: 'claude', kind: 'subscription' }, { name: 'codex', provider: 'codex', kind: 'subscription' }],
-      pools: [], packs: ['claude', 'codex'],
+      workspace: { name: 'demo-portfolio', parallel: String(MAX_RUNNING), notify: true, daily_budget: '14M tokens', quiet_hours: '23:00-07:00' },
+      accounts: [
+        { name: 'claudeAgent', provider: 'claudeAgent', kind: 't3' },
+        { name: 'antigravity', provider: 'antigravity', kind: 't3' },
+        { name: 'codex', provider: 'codex', kind: 't3' },
+      ],
+      pools: [], packs: ['claudeAgent', 'antigravity', 'codex'],
       projects: this.projects.map((p) => ({ name: p.name, roles: p.roles as Record<string, Record<string, any>>, machine: `${p.machine.name}.machine.json` })),
     };
   }
@@ -439,8 +443,14 @@ export class DemoSource implements DataSource {
       if (g === 'confirm' && !body.confirm) throw new Error('This action needs a confirmation.');
       if (g === 'typed_confirm' && body.typed !== t.id) throw new Error(`Type the task id ${t.id} exactly.`);
       if (g === 'note' && !body.notes?.trim()) throw new Error('This action needs a note.');
-      if (g.startsWith('attest:') && !body.attest?.includes(g.slice(7))) throw new Error(`Attest that ${g.slice(7).replace(/_/g, ' ')}.`);
-      if (g.startsWith('verify:') && !body.verify?.includes(g.slice(7))) throw new Error(`The check ${g.slice(7)} must pass.`);
+      if (g.startsWith('attest:')) {
+        const fact = g.slice(7).split(' ')[0];
+        if (!body.attest?.includes(fact)) throw new Error(`Attest that ${fact.replace(/_/g, ' ')}.`);
+      }
+      if (g.startsWith('verify:')) {
+        const chk = g.slice(7).split(' ')[0];
+        if (!body.verify?.includes(chk)) throw new Error(`The check ${chk} must pass.`);
+      }
     }
     const spawn = e.effect?.spawn;
     if (body.notes) t.notes = [t.notes, `founder: ${body.notes}`].filter(Boolean).join('\n');

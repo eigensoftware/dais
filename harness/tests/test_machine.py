@@ -446,6 +446,29 @@ class TestAssigneeStamp(unittest.TestCase):
         self.assertEqual(M.band_of(m, "escalated"), "NEEDS YOU")
         self.assertEqual(M.fire(c, m, t, "resume", "founder", {"notes": "try X"})["to"], "ready")
 
+    def test_bounce_limit_escalates_without_run_id_via_task_events(self):
+        # CLI and MCP fires without DAIS_RUN_ID still log to task_events (migration 0014) and
+        # must trip the bounce limit identically to dispatched runs.
+        m = M.load(CODING)
+        c = _db()
+        c.executescript(
+            "ALTER TABLE tasks ADD COLUMN notes TEXT;"
+            "CREATE TABLE task_events(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, project TEXT,"
+            " verb TEXT, from_state TEXT, to_state TEXT, actor TEXT, at TEXT DEFAULT (datetime('now')));"
+        )
+        old = os.environ.pop("DAIS_RUN_ID", None)
+        self.addCleanup(lambda: os.environ.__setitem__("DAIS_RUN_ID", old) if old else None)
+        t = M.create_task(c, m, "proj", "flaky cli", "qa_review")
+        for _ in (1, 2):
+            r = M.fire(c, m, t, "fail", "qa")
+            self.assertEqual((r["to"], len(r["spawned"])), ("blocked", 1))
+            fix = r["spawned"][0]["id"]
+            c.execute("UPDATE tasks SET status='done' WHERE id=?", (fix,)); c.commit()
+            M.advance_unblocked(c, m, "proj")
+        r = M.fire(c, m, t, "fail", "qa")
+        self.assertEqual((r["to"], r["spawned"]), ("escalated", []))
+        self.assertEqual(_status(c, t), "escalated")
+
     def test_bounce_lint(self):
         m = M.load(CODING)
         self.assertEqual(M.lint(m)[0], [])
