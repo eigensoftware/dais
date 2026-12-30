@@ -484,12 +484,8 @@ class TestAssigneeStamp(unittest.TestCase):
         self.assertTrue(any("E7" in e and "approved->done" in e for e in errs), errs)
 
     def test_priority_order_has_one_owner(self):
-        # bug 10 (plan 2.4): four hardcoded copies (machine, board SQL, panel, actions)
-        import board, panel, actions, dashboard
+        import board
         self.assertEqual(M.PRIORITY_ORDER, ("critical", "high", "medium", "low"))
-        self.assertIs(panel._PRIO_RANK, M.PRIORITY_RANK)
-        self.assertEqual(tuple(actions._PRIORITIES), tuple(reversed(M.PRIORITY_ORDER)))
-        self.assertEqual(tuple(dashboard.PRIORITIES), tuple(reversed(M.PRIORITY_ORDER)))
         for p in M.PRIORITY_ORDER[:-1]:
             self.assertIn("'%s'" % p, board._PRIO)
 

@@ -1,10 +1,7 @@
 project: __PROJECT__
-repo: __PROJECT__
-model: claude-opus-4-8
+provider: claudeAgent
+model: claude-opus-5-6
 effort: high
-# budget caps per run (unset = unbounded). max_minutes binds both providers (a wall-clock
-# watchdog); max_turns / max_budget_usd are claude flags. `dais cost` shows the distribution.
-# max_minutes: 30
-# max_turns: 60
-# max_budget_usd: 5
-stage_goal: Describe the current campaign/content milestone for __PROJECT__ here.
+playbook: content
+isolation: scratch
+stage_goal: Grow awareness, traffic, and conversions for __PROJECT__.

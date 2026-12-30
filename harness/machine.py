@@ -393,10 +393,11 @@ _PRIORITY_RANK = PRIORITY_RANK
 
 
 def _dep_open(conn, tid):
-    """True if the task waits on a tasks.blocked_on predecessor that isn't done/cancelled. A dangling
-    ref (deleted predecessor) or a pre-migration DB with no blocked_on column counts as unblocked, so
-    work is never stranded. (This is the cross-task dependency; the `blocked` STATE + blocks_parent
-    links are separate and handled by dispatch_role/_blockers_open.)"""
+    """True if the task waits on a tasks.blocked_on predecessor that hasn't reached 'done'.
+    A cancelled predecessor keeps the downstream task blocked (rejected prerequisite ≠ satisfied),
+    while a dangling ref (deleted predecessor) or a pre-migration DB with no blocked_on column
+    counts as unblocked, so work is never stranded. (This is the cross-task dependency; the
+    `blocked` STATE + blocks_parent links are separate and handled by dispatch_role/_blockers_open.)"""
     try:
         row = conn.execute("SELECT blocked_on FROM tasks WHERE id=?", (tid,)).fetchone()
     except sqlite3.Error:
@@ -405,7 +406,7 @@ def _dep_open(conn, tid):
     if not dep:
         return False
     pred = conn.execute("SELECT status FROM tasks WHERE id=?", (dep,)).fetchone()
-    return bool(pred) and pred[0] not in ("done", "cancelled")
+    return bool(pred) and pred[0] != "done"
 
 
 def _live_pins(conn, project):

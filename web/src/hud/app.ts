@@ -1,0 +1,572 @@
+import { fetchSnapshot, isEmptySnapshot, LiveSource } from '../api/live';
+import { DemoSource } from '../demo/demoSource';
+import { allTasks, buildCompany, companyOfProject, diffTransitions, findTask, type Company, type Transition } from '../model/company';
+import { compact, money, parseTs, roleName, words } from '../model/format';
+import { companyColor } from '../scene/themes';
+import { sameTarget, World, type Selection } from '../scene/world';
+import type { DataSource, OverlayMode, Snapshot, ThemeName } from '../types';
+import { openAddTask } from './actions';
+import { fadeEnds, h, icon, setText, toast } from './dom';
+import { FeedLog } from './feed';
+import { Inspector } from './inspector';
+import { counts, OpsDrawer } from './ops';
+import { Peek } from './peek';
+import { StatsDrawer } from './stats';
+
+type ModeChoice = 'auto' | 'live' | 'demo';
+/** Below this width only one side panel is open at a time. Below the second one, panels are bottom sheets. */
+const ONE_PANEL = 1150;
+const SHEET = 700;
+const EDGE = 14;
+const NOTICE = 48;
+const OVERLAYS: [OverlayMode, string, string][] = [
+  ['auto', 'Auto', 'Companies from far, departments and people from near'],
+  ['all', 'All', 'The stats of every section'],
+  ['clean', 'Clean', 'Only the floor'],
+];
+
+const store = {
+  get(key: string): string | null { try { return localStorage.getItem(`dais.${key}`); } catch { return null; } },
+  set(key: string, value: string): void { try { localStorage.setItem(`dais.${key}`, value); } catch { /* private window */ } },
+};
+
+/** Wires the data source, the 3D world and the HUD together. */
+export class App {
+  private world: World | null = null;
+  private source: DataSource | null = null;
+  private company: Company | null = null;
+  private theme: ThemeName = document.documentElement.dataset.theme === 'loft' ? 'loft' : 'obsidian';
+  private choice: ModeChoice = (store.get('mode') as ModeChoice) || 'auto';
+  private selection: Selection | null = null;
+  private connected = true;
+  private epoch = 0;
+  private retry = 0;
+  private cost: number | null = null;
+  private events: { text: string; at: number; target: Selection | null }[] = [];
+  private log = new FeedLog();
+  private ops: OpsDrawer;
+  /** What the founder asked for. A narrow window can still hide the drawer behind the inspector. */
+  private opsWanted = (store.get('ops') ?? (innerWidth >= 1360 ? 'open' : 'closed')) === 'open';
+  private inspector: Inspector;
+  private stats: StatsDrawer;
+  private peek: Peek;
+  private overlay: OverlayMode = OVERLAYS.find(([m]) => m === store.get('overlay'))?.[0] ?? 'auto';
+  /** What `L` brings back. */
+  private lastOverlay: OverlayMode = this.overlay === 'clean' ? 'auto' : this.overlay;
+
+  // HUD nodes that change
+  private ws = h('span', { class: 'workspace' });
+  private running = h('b', {}, '0');
+  private gates = h('b', {}, '0');
+  private gatesBtn = h('button', { class: 'counter gates', type: 'button', title: 'Open your inbox (I)', onclick: () => this.pick({ type: 'dais' }) }, icon('gate', 13), this.gates, h('span', {}, 'need you'));
+  private spend = h('button', { class: 'counter spend', type: 'button', title: 'Open the analytics (S)', onclick: () => this.stats.toggle() });
+  private loopState = h('span', { class: 'loop-state' });
+  private loopBtn = h('button', { class: 'icon-btn', type: 'button' });
+  private tickBtn = h('button', { class: 'icon-btn', type: 'button', title: 'Run one tick now', 'aria-label': 'Run one tick now', onclick: () => this.loop('tick') }, icon('tick'));
+  private themeSeg = h('div', { class: 'seg theme-seg', role: 'group', 'aria-label': 'Theme' });
+  private overlaySeg = h('div', { class: 'seg overlay-seg', role: 'group', 'aria-label': 'Overlay on the map' });
+  private modeSeg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Data' });
+  private notice = h('div', { class: 'notice', role: 'status', hidden: true });
+  private dock = h('nav', { class: 'dock', 'aria-label': 'Camera' });
+  private ticker = h('button', { class: 'ticker', type: 'button', hidden: true });
+  private dockKey = '';
+  private switcher = h('nav', { class: 'switcher', 'aria-label': 'Companies', hidden: true });
+  private switcherKey = '';
+  private opsBtn = h('button', { class: 'ops-btn', type: 'button', title: 'Live ops (F)', onclick: () => this.toggleOps() }, icon('ops'), h('span', {}, 'Live ops'));
+
+  constructor() {
+    const host = {
+      source: () => this.source!, company: () => this.company, select: (s: Selection | null) => this.pick(s),
+      addTask: (project: string | null) => this.addTask(project), closed: () => document.body.classList.remove('stats-open'),
+      log: this.log, companyColor: (name?: string) => companyColor(this.theme, this.company?.companies.find((g) => g.name === name)?.index ?? 0),
+    };
+    this.ops = new OpsDrawer({ company: host.company, selection: () => this.selection, theme: () => this.theme, log: this.log, select: (s) => this.pick(s), close: () => this.toggleOps(false) });
+    this.inspector = new Inspector(host);
+    this.stats = new StatsDrawer({ ...host, closed: host.closed });
+    this.peek = new Peek({ company: host.company, companyColor: host.companyColor, blocked: () => this.stats.open || !!document.querySelector('dialog[open]') });
+  }
+
+  start(): void {
+    this.buildHud();
+    try {
+      this.world = new World(document.getElementById('stage')!, document.getElementById('labels')!, this.theme, {
+        onPick: (s) => { this.peek.dismiss(); this.pick(s); }, 
+        // The inspector already tells more about the open section than a peek can.
+        onHover: (s) => this.peek.hover(sameTarget(s, this.selection) ? null : s),
+      });
+      this.world.setOverlay(this.overlay);
+      // The signs and wall displays are drawn on canvas, so draw them again when the typeface arrives.
+      document.fonts.load("700 40px 'Archivo Variable'").then(() => this.world?.redrawText());
+      if (import.meta.env.DEV || location.search.includes('debug')) (window as any).dais = this;
+    } catch (err) {
+      console.error(err);
+      document.getElementById('stage')!.append(h('p', { class: 'no-gl' }, 'This browser cannot draw the 3D floor. Turn on WebGL 2, then reload. The panels still work.'));
+    }
+    this.bindKeys();
+    addEventListener('resize', () => this.arrange());
+    this.arrange();
+    void this.connect();
+    setInterval(() => this.paintTicker(), 5000);
+  }
+
+  // ------------------------------------------------------------------ data
+  private async connect(): Promise<void> {
+    const epoch = ++this.epoch;
+    clearInterval(this.retry);
+    if (this.choice === 'demo') return this.use(new DemoSource(), epoch);
+    let snap: Snapshot | null = null;
+    try {
+      snap = await fetchSnapshot();
+      if (!Array.isArray(snap.projects)) snap = null;
+    } catch { /* no server: handled below */ }
+    if (epoch !== this.epoch) return;
+    if (this.choice === 'live') {
+      this.showNotice(!snap ? 'offline' : isEmptySnapshot(snap) ? 'empty' : null);
+      return this.use(new LiveSource(), epoch, snap);
+    }
+    if (snap && !isEmptySnapshot(snap)) {
+      this.showNotice(null);
+      return this.use(new LiveSource(), epoch, snap);
+    }
+    // Nothing to show yet: preview the demo company, and switch when real work appears.
+    this.use(new DemoSource(), epoch);
+    this.showNotice(snap ? 'preview-empty' : 'preview-offline');
+    this.retry = window.setInterval(async () => {
+      try {
+        const s = await fetchSnapshot();
+        if (epoch === this.epoch && Array.isArray(s.projects) && !isEmptySnapshot(s)) {
+          toast('Your workspace has work. The floor now shows live data.');
+          void this.connect();
+        }
+      } catch { /* still offline */ }
+    }, 15_000);
+  }
+
+  private use(source: DataSource, epoch: number, first: Snapshot | null = null): void {
+    this.source?.stop();
+    this.source = source;
+    this.company = null;
+    this.events = [];
+    this.cost = null;
+    this.log.clear();
+    this.ops.reset();
+    this.pick(null);
+    this.world?.setAmbient(source.kind === 'demo');
+    document.body.dataset.mode = source.kind;
+    this.paintSegs();
+    if (first) this.receive(first);
+    source.start((s) => { if (epoch === this.epoch) this.receive(s); }, (ok) => {
+      if (epoch !== this.epoch || ok === this.connected) return;
+      this.connected = ok;
+      document.body.classList.toggle('offline', !ok);
+      if (source.kind === 'live') this.showNotice(ok ? null : 'offline');
+    });
+    this.stats.reload();
+    // The snapshot has the last few events. Ask once for the longer story; an older server has none.
+    source.feed(120).then((list) => { if (epoch === this.epoch) { this.log.add(list.map((e) => ({ ...e, company: (this.company && companyOfProject(this.company, e.project)?.name) ?? e.company }))); this.ops.refresh(true); } }, () => {});
+    const pullCost = () => { if (epoch === this.epoch) source.series(1).then((d) => { this.cost = d.tiles.cost_today; this.tokens = d.tiles.tokens_today; this.paintBar(); }, () => {}); };
+    pullCost();
+    const t = setInterval(() => (epoch === this.epoch ? pullCost() : clearInterval(t)), 30_000);
+  }
+  private tokens: number | null = null;
+
+  private receive(s: Snapshot): void {
+    const next = buildCompany(s);
+    const moves = this.company ? diffTransitions(this.company, next) : [];
+    if (this.company) this.logEvents(this.company, next, moves);
+    else this.seedEvents(next);
+    this.company = next;
+    this.log.receive(next);
+    document.body.classList.toggle('campus', next.campus);
+    if (this.source?.kind === 'live' && this.connected) this.showNotice(isEmptySnapshot(s) ? 'empty' : null);
+    this.world?.setCompany(next, moves);
+    this.paintBar();
+    this.paintDock();
+    this.paintSwitcher();
+    this.paintTicker();
+    this.inspector.refresh();
+    this.ops.refresh();
+    this.peek.refresh();
+    this.stats.onSnapshot();
+  }
+
+  // ------------------------------------------------------------------ selection
+  private pick(s: Selection | null): void {
+    this.selection = s;
+    this.world?.select(s);
+    this.inspector.show(s);
+    this.arrange();
+    if (s) this.world?.focus(s);
+    this.paintDock();
+    this.paintSwitcher();
+    this.ops.refresh();
+  }
+
+  private toggleOps(on = !this.ops.open): void {
+    this.opsWanted = on;
+    store.set('ops', on ? 'open' : 'closed');
+    if (on && this.selection && innerWidth < ONE_PANEL) this.pick(null);
+    else this.arrange();
+  }
+
+  /** Decide which panels are open, and give the camera the part of the window that stays free. */
+  private arrange(): void {
+    const sheet = innerWidth <= SHEET;
+    const right = !!this.selection;
+    const left = this.opsWanted && !(right && innerWidth < ONE_PANEL);
+    this.ops.toggle(left);
+    this.opsBtn.setAttribute('aria-pressed', left ? 'true' : 'false');
+    const width = (on: boolean, el: HTMLElement) => (on && !sheet ? el.offsetWidth + EDGE : 0);
+    const [l, r] = [width(left, this.ops.el), width(right, this.inspector.el)];
+    document.body.classList.toggle('inspecting', right);
+    document.body.classList.toggle('ops-open', left);
+    document.body.style.setProperty('--pad-l', `${l}px`);
+    document.body.style.setProperty('--pad-r', `${r}px`);
+    this.world?.rig.setInsets(l, r);
+  }
+
+  /** The department in view, so that a new task starts in the right place. */
+  private get currentProject(): string | null {
+    const [c, s] = [this.company, this.selection];
+    if (s?.type === 'wing') return s.project;
+    if (s?.type === 'agent') return c?.agents.get(s.key)?.project ?? null;
+    return c?.companies.find((g) => g.name === this.activeCompany)?.wings[0]?.name ?? null;
+  }
+
+  /** The company that the current view belongs to. */
+  private get activeCompany(): string | null {
+    const [c, s] = [this.company, this.selection];
+    if (!c?.campus || !s || s.type === 'dais') return null;
+    if (s.type === 'company') return s.company;
+    const project = s.type === 'wing' ? s.project : s.type === 'agent' ? c.agents.get(s.key)?.project : findTask(c, s.task)?.wing.name;
+    return project ? companyOfProject(c, project)?.name ?? null : null;
+  }
+
+  private view(s: 'overview' | Selection): void {
+    if (s === 'overview') {
+      this.pick(null);
+      this.world?.focus('overview');
+    } else this.pick(s);
+  }
+
+  // ------------------------------------------------------------------ actions
+  private async loop(action: 'pause' | 'resume' | 'tick'): Promise<void> {
+    try {
+      await this.source!.loop(action);
+      toast(action === 'pause' ? 'Auto-loop paused. Runs in progress continue.' : action === 'resume' ? 'Auto-loop started (checks every 30s).' : 'One tick started.');
+    } catch (e) {
+      toast((e as Error).message, 'bad');
+    }
+  }
+
+  private addTask(project: string | null): void {
+    if (!this.company?.wings.length) return toast('Add a project first: run `dais new` in a terminal.', 'bad');
+    openAddTask(this.source!, this.company, project, () => this.inspector.refresh());
+  }
+
+  private setTheme(t: ThemeName): void {
+    if (t === this.theme) return;
+    this.theme = t;
+    store.set('theme', t);
+    const veil = document.getElementById('veil')!;
+    veil.classList.add('on');
+    // The veil hides the one long frame in which the floor is rebuilt.
+    setTimeout(() => {
+      document.documentElement.dataset.theme = t;
+      this.world?.setTheme(t);
+      this.paintSegs();
+      this.paintSwitcher();
+      this.ops.refresh(true);
+      requestAnimationFrame(() => requestAnimationFrame(() => veil.classList.remove('on')));
+    }, 170);
+  }
+
+  private setOverlay(m: OverlayMode): void {
+    this.overlay = m;
+    if (m !== 'clean') this.lastOverlay = m;
+    store.set('overlay', m);
+    this.world?.setOverlay(m);
+    this.paintSegs();
+  }
+
+  /** The key says what changed, because the button can be far from the eye. */
+  private cycleOverlay(): void {
+    const [mode, label, what] = OVERLAYS[(OVERLAYS.findIndex(([m]) => m === this.overlay) + 1) % OVERLAYS.length];
+    this.setOverlay(mode);
+    toast(`${label}: ${what.charAt(0).toLowerCase()}${what.slice(1)}.`);
+  }
+
+  private setMode(m: 'live' | 'demo'): void {
+    if (this.choice === m && this.source?.kind === m) return;
+    this.choice = m;
+    store.set('mode', m);
+    this.showNotice(null);
+    void this.connect();
+  }
+
+  // ------------------------------------------------------------------ HUD
+  private buildHud(): void {
+    const hud = document.getElementById('hud')!;
+    hud.append(
+      h('header', { class: 'bar' },
+        h('div', { class: 'glass group brand' }, h('span', { class: 'mark', 'aria-hidden': 'true' }), h('h1', {}, 'DAIS HQ'), this.ws, this.opsBtn),
+        h('div', { class: 'glass group counters' },
+          h('button', { class: 'counter run', type: 'button', title: 'Show the whole floor', onclick: () => this.view('overview') }, h('i', { class: 'dot running' }), this.running, h('span', {}, 'running')),
+          this.gatesBtn, this.spend, h('span', { class: 'rule' }), this.loopState, this.loopBtn, this.tickBtn),
+        h('div', { class: 'glass group tools' }, this.overlaySeg, this.themeSeg, this.modeSeg,
+          h('button', { class: 'icon-btn', type: 'button', title: 'Add a task (N)', 'aria-label': 'Add a task', onclick: () => this.addTask(this.currentProject) }, icon('plus')),
+          h('button', { class: 'icon-btn', type: 'button', title: 'Analytics (S)', 'aria-label': 'Analytics', onclick: () => this.stats.toggle() }, icon('chart')))),
+      this.switcher, this.notice,
+      h('div', { class: 'foot' }, this.ticker, this.dock),
+      this.ops.el, this.inspector.el, this.stats.el, this.peek.el);
+    fadeEnds(this.switcher);
+    fadeEnds(this.dock);
+    this.loopBtn.addEventListener('click', () => void this.loop(this.company?.snapshot.watch.state === 'running' ? 'pause' : 'resume'));
+    this.paintSegs();
+  }
+
+  private paintSegs(): void {
+    const btn = (label: string, on: boolean, act: () => void, ic?: string) => h('button', { type: 'button', 'aria-pressed': on ? 'true' : 'false', onclick: act, title: label }, ic && icon(ic, 14), h('span', {}, label));
+    this.themeSeg.replaceChildren(btn('Command HQ', this.theme === 'obsidian', () => this.setTheme('obsidian'), 'moon'), btn('Sunlit Studio', this.theme === 'loft', () => this.setTheme('loft'), 'sun'));
+    // A narrow bar shows only the active mode. A press on it goes to the next one.
+    this.overlaySeg.replaceChildren(...OVERLAYS.map(([m, label, what]) => {
+      const b = btn(label, m === this.overlay, () => (m === this.overlay ? this.cycleOverlay() : this.setOverlay(m)), 'layers');
+      b.title = `${label}: ${what} (H)`;
+      return b;
+    }));
+    const kind = this.source?.kind;
+    this.modeSeg.replaceChildren(btn('Live', kind === 'live', () => this.setMode('live')), btn('Demo', kind === 'demo', () => this.setMode('demo')));
+  }
+
+  private paintBar(): void {
+    const c = this.company;
+    if (!c) return;
+    const s = c.snapshot;
+    setText(this.ws, s.workspace ?? 'workspace');
+    setText(this.running, String(c.running));
+    this.running.parentElement?.classList.toggle('none', !c.running);
+    const gates = Math.max(s.gates ?? 0, c.gates.length) + c.approvals.length;
+    setText(this.gates, String(gates));
+    this.gatesBtn.classList.toggle('on', gates > 0);
+    document.title = gates ? `(${gates}) Dais HQ` : 'Dais HQ';
+
+    const b = s.budget;
+    const t3u = s.t3_usage?.available ? s.t3_usage : null;
+    const parts: (Node | string)[] = [];
+    if (t3u && t3u.totals?.today) {
+      const w5 = t3u.totals.w5h;
+      const td = t3u.totals.today;
+      const fmtEta = (sec: number | null | undefined): string => {
+        if (sec == null || sec <= 0) return '';
+        const d = Math.floor(sec / 86400), hr = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
+        return d > 0 ? `${d}d ${hr}h` : hr > 0 ? `${hr}h ${m}m` : `${Math.max(1, m)}m`;
+      };
+      const quotaProvs = t3u.providers.filter((p) => p.quota && p.quota.buckets.length > 0);
+      const tightestQuota = quotaProvs.slice().sort((a, z) => (a.quota!.min_remaining_pct - z.quota!.min_remaining_pct))[0] ?? null;
+      const tightestBudget = [
+        td.budget,
+        ...t3u.providers.flatMap((p) => [p.w5h.budget, p.today.budget]),
+      ].filter((x): x is NonNullable<typeof x> => !!x).sort((a, z) => z.pct - a.pct)[0] ?? null;
+
+      if ((t3u.active_turns ?? 0) > 0) {
+        parts.push(h('i', { class: 'dot running', title: `${t3u.active_turns} active T3 turn(s)` }));
+      }
+      if (tightestQuota?.quota) {
+        for (const qp of quotaProvs.slice(0, 2)) {
+          const q = qp.quota!;
+          const b5 = q.buckets.find((bk) => bk.window === '5h');
+          const b7 = q.buckets.find((bk) => bk.window === 'weekly' || bk.window.startsWith('weekly'));
+          const p5 = b5 ? Math.max(0, Math.min(100, b5.remaining_pct)) : null;
+          const p7 = b7 ? Math.max(0, Math.min(100, b7.remaining_pct)) : null;
+          const short = qp.id === 'antigravity' ? 'AGY' : qp.id === 'claudeAgent' ? 'Claude' : qp.label;
+          const clsOf = (st?: string) => (st === 'over' ? 'over' : st === 'near' || st === 'warn' ? 'near' : '');
+          const qcls = clsOf(q.status);
+          const bar = p5 !== null && p7 !== null
+            ? h('span', { class: 'meter-dual' },
+                h('span', { class: `meter mini quota ${clsOf(b5?.status)}` }, h('i', { style: { width: `${p5}%` } })),
+                h('span', { class: `meter mini quota ${clsOf(b7?.status)}` }, h('i', { style: { width: `${p7}%` } })),
+              )
+            : h('span', { class: `meter mini quota ${qcls}` }, h('i', { style: { width: `${Math.round(q.min_remaining_pct)}%` } }));
+          const nums = p5 !== null && p7 !== null
+            ? h('span', { class: 'spend-dual' },
+                h('b', { class: `spend-q ${b5?.status ?? 'ok'}` }, `${Math.round(p5)}`),
+                h('em', { class: 'spend-slash' }, '/'),
+                h('b', { class: `spend-q sub ${b7?.status ?? 'ok'}` }, `${Math.round(p7)}%`),
+              )
+            : h('b', { class: `spend-q ${q.status}` }, `${Math.round(q.min_remaining_pct)}%`);
+          parts.push(
+            h('span', { class: `spend-prov ${qcls}` },
+              h('span', { class: 'spend-plabel' }, short),
+              bar,
+              nums,
+            ),
+          );
+        }
+        parts.push(
+          h('span', { class: 'spend-totals' },
+            '· ', compact(td.total_tokens),
+            td.cost_usd !== null ? ` ${money(td.cost_usd)}` : '',
+          ),
+        );
+      } else if (tightestBudget) {
+        const pct = Math.min(100, tightestBudget.pct);
+        parts.push(h('span', { class: `meter ${tightestBudget.over ? 'over' : pct >= 80 ? 'near' : ''}` }, h('i', { style: { width: `${pct}%` } })), h('b', {}, compact(td.total_tokens)), h('span', { class: 'spend-totals' }, td.cost_usd !== null ? money(td.cost_usd) : 'T3 today'));
+      } else if (b) {
+        const pct = Math.min(100, (b.spent / Math.max(1, b.limit)) * 100);
+        parts.push(h('span', { class: `meter ${b.over ? 'over' : pct > 80 ? 'near' : ''}` }, h('i', { style: { width: `${pct}%` } })), h('b', {}, compact(td.total_tokens)), h('span', { class: 'spend-totals' }, td.cost_usd !== null ? money(td.cost_usd) : 'T3 today'));
+      } else {
+        parts.push(h('b', {}, compact(td.total_tokens)), h('span', { class: 'spend-totals' }, td.cost_usd !== null ? money(td.cost_usd) : 'T3 today'));
+      }
+      const tipLines = [
+        `T3 Live Usage & Quotas (S)`,
+        ...quotaProvs.map((p) => {
+          const bs = p.quota!.buckets.map((bk) => `${bk.label} ${Math.round(bk.remaining_pct)}% left${bk.reset_in_s ? ` (resets ${fmtEta(bk.reset_in_s)})` : ''}`).join(' · ');
+          return `${p.label} quota: ${bs}`;
+        }),
+        `5h window: ${compact(w5?.total_tokens ?? 0)} (${w5?.cost_usd != null ? money(w5.cost_usd) : '—'}) · ${w5?.cache_hit_pct ?? 0}% cache`,
+        `Today: ${compact(td.total_tokens)} (${td.cost_usd != null ? money(td.cost_usd) : '—'}) · ${td.turns} turns`,
+        ...t3u.providers.map((p) => `${p.label}: 5h ${compact(p.w5h.total_tokens)} · today ${compact(p.today.total_tokens)}${p.today.cost_usd != null ? ` (${money(p.today.cost_usd)})` : ''}`),
+      ];
+      this.spend.title = tipLines.join('\n');
+      const worst = t3u.providers.some((p) => p.status === 'over') || td.budget?.over ? 'over'
+        : t3u.providers.some((p) => p.status === 'near' || p.status === 'warn') || (td.budget && td.budget.pct >= 75) ? 'near' : '';
+      this.spend.dataset.health = worst;
+    } else {
+      if (b) {
+        const pct = Math.min(100, (b.spent / Math.max(1, b.limit)) * 100);
+        const usd = /usd|\$|dollar/i.test(b.unit);
+        parts.push(h('span', { class: `meter ${b.over ? 'over' : pct > 80 ? 'near' : ''}`, title: `${Math.round(pct)}% of the daily budget` }, h('i', { style: { width: `${pct}%` } })), h('b', {}, usd ? money(b.spent) : compact(b.spent)), h('span', {}, `of ${usd ? money(b.limit) : compact(b.limit)} today`));
+      } else if (this.tokens !== null) parts.push(h('b', {}, compact(this.tokens)), h('span', {}, 'tokens today'));
+      if (this.cost !== null && !/usd|\$/i.test(b?.unit ?? '')) parts.push(h('span', {}, money(this.cost)));
+      this.spend.title = 'Open the analytics (S)';
+      this.spend.dataset.health = '';
+    }
+    this.spend.replaceChildren(...(parts.length ? parts : [h('span', {}, 'Analytics')]));
+
+    const st = s.watch?.state ?? 'stopped';
+    setText(this.loopState, st === 'running' ? 'Loop on' : st === 'paused' ? 'Loop paused' : 'Loop off');
+    this.loopState.dataset.state = st;
+    this.loopState.title = s.last_tick ? `Last tick: ${s.last_tick.text}` : st === 'running' ? 'Auto-dispatching every 30s' : 'Click Play to start auto-loop';
+    const isRunning = st === 'running';
+    const label = isRunning ? 'Pause auto-loop' : 'Start auto-loop';
+    if (this.loopBtn.title !== label) {
+      this.loopBtn.title = label;
+      this.loopBtn.setAttribute('aria-label', label);
+      this.loopBtn.replaceChildren(icon(isRunning ? 'pause' : 'play'));
+    }
+  }
+
+  private paintDock(): void {
+    const c = this.company;
+    if (!c) return;
+    const s = this.selection;
+    const wing = s?.type === 'wing' ? s.project : s?.type === 'agent' ? c.agents.get(s.key)?.project ?? null : null;
+    // On a campus the dock lists the departments of one company. The switcher above picks the company.
+    const active = this.activeCompany;
+    const wings = c.campus ? c.companies.find((g) => g.name === active)?.wings ?? [] : c.wings;
+    const totalGates = c.gates.length + c.approvals.length;
+    const key = JSON.stringify([wing, s?.type, c.campus, wings.map((w) => [w.name, w.gates.length, w.project.running.length]), totalGates]);
+    if (key === this.dockKey) return;
+    this.dockKey = key;
+    const btn = (label: string, title: string, on: boolean, act: () => void, extra: (Node | false)[] = []) => h('button', { type: 'button', title, 'aria-pressed': on ? 'true' : 'false', onclick: act }, label, ...extra);
+    this.dock.replaceChildren(
+      btn(c.campus ? 'Campus' : 'Overview', 'Overview (0)', !s, () => this.view('overview')),
+      btn('Founder gate', 'Your inbox (I)', s?.type === 'dais' || s?.type === 'task', () => this.view({ type: 'dais' }), [totalGates > 0 && h('em', { class: 'gate' }, totalGates)]),
+      ...(wings.length ? [h('span', { class: 'rule' })] : []),
+      ...wings.map((w, i) => btn(w.name, c.campus ? `Shift+${i + 1}` : `${i + 1}`, wing === w.name, () => this.view({ type: 'wing', project: w.name }), [w.project.running.length > 0 && h('i', { class: 'dot running', title: `${w.project.running.length} running` })])));
+    this.dock.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  private paintSwitcher(): void {
+    const c = this.company;
+    this.switcher.hidden = !c?.campus;
+    if (!c?.campus) return;
+    const active = this.activeCompany;
+    const key = JSON.stringify([this.theme, active, !this.selection, c.companies.map((g) => [g.name, g.running, g.gates.length])]);
+    if (key === this.switcherKey) return;
+    this.switcherKey = key;
+    this.switcher.replaceChildren(
+      h('button', { type: 'button', title: 'Campus overview (0)', 'aria-pressed': this.selection ? 'false' : 'true', onclick: () => this.view('overview') }, 'All'),
+      ...c.companies.map((g, i) => h('button', { type: 'button', title: `${g.name}: ${g.kindSummary} (${i + 1})`, 'aria-pressed': active === g.name ? 'true' : 'false', style: { '--co': companyColor(this.theme, g.index) }, onclick: () => this.view({ type: 'company', company: g.name }) },
+        h('i', { class: 'swatch' }), g.name, counts(g))));
+    this.switcher.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  private showNotice(kind: 'offline' | 'empty' | 'preview-empty' | 'preview-offline' | null): void {
+    if (this.notice.dataset.kind === (kind ?? '')) return;
+    this.notice.dataset.kind = kind ?? '';
+    this.notice.hidden = !kind;
+    if (this.world) this.world.headroom = kind ? NOTICE : 0;
+    if (!kind) return;
+    const text = {
+      offline: 'No connection to the Dais server. Trying again.',
+      empty: 'This workspace has no tasks yet.',
+      'preview-empty': 'Your workspace is empty, so this is a demo company.',
+      'preview-offline': 'No Dais server here, so this is a demo company.',
+    }[kind];
+    const toDemo = kind === 'offline' || kind === 'empty';
+    this.notice.replaceChildren(h('span', {}, text), h('button', { type: 'button', onclick: () => this.setMode(toDemo ? 'demo' : 'live') }, toDemo ? 'See the demo' : 'Go to live'),
+      h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Dismiss', onclick: () => { this.notice.hidden = true; if (this.world) this.world.headroom = 0; } }, icon('close', 13)));
+  }
+
+  // ------------------------------------------------------------------ event ticker
+  private seedEvents(c: Company): void {
+    this.events = (c.snapshot.recent_runs ?? []).slice(0, 5).map((r) => ({
+      text: `${roleName(r.agent)} in ${r.project ?? 'the workspace'}: ${r.summary || words(r.status)}`, at: parseTs(r.started_at) ?? Date.now(), target: r.project ? { type: 'agent' as const, key: `${r.project}/${r.agent}` } : null,
+    }));
+  }
+
+  private logEvents(prev: Company, next: Company, moves: Transition[]): void {
+    const now = Date.now();
+    const add = (text: string, target: Selection | null) => this.events.unshift({ text, at: now, target });
+    for (const m of moves) add(m.fromState ? `${m.task.id} moved to ${words(m.toState)}` : `New task in ${m.project}: ${m.task.title}`, { type: 'task', task: m.task.id });
+    for (const [key, a] of next.agents) {
+      const was = prev.agents.get(key);
+      if (a.status === 'running' && was?.status !== 'running') {
+        const t = allTasks(next.wings.find((w) => w.name === a.project)!.project).find((x) => x.id === a.taskId);
+        add(`${roleName(a.role)} started ${t ? `“${t.title}”` : 'a run'}`, { type: 'agent', key });
+      }
+    }
+    this.events.length = Math.min(this.events.length, 20);
+  }
+
+  private paintTicker(): void {
+    const e = this.events[0];
+    this.ticker.hidden = !e;
+    if (!e || this.ticker.dataset.text === e.text) return;
+    this.ticker.dataset.text = e.text;
+    this.ticker.replaceChildren(h('span', { class: 'swap' }, e.text));
+    this.ticker.onclick = () => { if (e.target) this.pick(e.target); };
+  }
+
+  private bindKeys(): void {
+    addEventListener('keydown', (e) => {
+      const t = e.target as HTMLElement;
+      if (e.metaKey || e.ctrlKey || e.altKey || document.querySelector('dialog[open]') || /INPUT|TEXTAREA|SELECT/.test(t.tagName)) return;
+      // Shift changes the character, so read the key itself.
+      const n = /^Digit[1-9]$/.test(e.code) ? Number(e.code.slice(5)) : 0;
+      if (e.key === 'Escape') {
+        if (this.stats.open) this.stats.toggle(false);
+        else if (this.selection) this.pick(null);
+      } else if (e.key === '0' || e.key === 'o') this.view('overview');
+      else if (e.key === 'i') this.view({ type: 'dais' });
+      else if (e.key === 's') this.stats.toggle();
+      else if (e.key === 'n') { e.preventDefault(); this.addTask(this.currentProject); }
+      else if (e.key === 't') this.setTheme(this.theme === 'loft' ? 'obsidian' : 'loft');
+      else if (e.key === 'f') this.toggleOps();
+      else if (e.key === 'h') this.cycleOverlay();
+      else if (e.key === 'l') {
+        const on = this.overlay === 'clean';
+        this.setOverlay(on ? this.lastOverlay : 'clean');
+        toast(on ? 'Labels are on.' : 'Labels are off.');
+      }
+      else if (e.key === '/') { e.preventDefault(); this.toggleOps(true); this.ops.search(); }
+      else if (n && this.company) {
+        const c = this.company;
+        const wings = c.campus ? c.companies.find((g) => g.name === this.activeCompany)?.wings ?? c.wings : c.wings;
+        if (c.campus && !e.shiftKey) { if (c.companies[n - 1]) this.view({ type: 'company', company: c.companies[n - 1].name }); }
+        else if (wings[n - 1]) this.view({ type: 'wing', project: wings[n - 1].name });
+      }
+    });
+  }
+}

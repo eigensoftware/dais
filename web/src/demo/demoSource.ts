@@ -1,0 +1,476 @@
+import type {
+  ActionResult, AddTaskBody, DataSource, Edge, EdgePrompt, EdgesResponse, FeedEvent, FireBody, Machine, MachineResponse, ProjectSnapshot,
+  ProjectStatsToday, RunDetail, RunItem, RunStep, Series, Settings, Snapshot, TaskItem,
+} from '../types';
+import { activities, buildHistory, buildProjects, gateStats, historicDetail, openingRuns, spendHistory, stamp, stepsFor, summaries, type DemoProject } from './demoData';
+
+/**
+ * A small state machine engine for Demo mode. It follows the same rules as harness/machine.py:
+ * tasks move only along edges, founder edges need their guards, and roles pick up the states
+ * that dispatch to them. Nothing here reaches the network.
+ */
+
+const words = (s: string) => s.replace(/_/g, ' ');
+
+const BANDS = ['NEEDS YOU', 'QUEUED', 'WAITING', 'ARCHIVE'];
+const MAX_RUNNING = 6;
+const MAX_GATES = 6;
+const CLAIMS = ['claim', 'triage', 'pick_up'];
+const TICK_MS = 2000;
+const PRIORITY = ['critical', 'high', 'medium', 'low'];
+
+interface LiveRun {
+  id: number;
+  project: DemoProject;
+  role: string;
+  task: TaskItem;
+  startedAt: number;
+  endsAt: number;
+  step: number;
+  nextStepAt: number;
+  events: RunStep[];
+  transitions: RunDetail['transitions'];
+}
+
+/** The demo day starts at midnight on the clock of the viewer. */
+const midnight = () => new Date().setHours(0, 0, 0, 0);
+const localDay = (ms: number) => stamp(ms - new Date(ms).getTimezoneOffset() * 60_000).slice(0, 10);
+
+function seeded(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export function dispatchRole(m: Machine, state: string): string | null {
+  return m.edges.find((e) => e.from === state && e.by !== 'founder' && e.by !== 'system')?.by ?? null;
+}
+
+function bandOf(m: Machine, state: string): string {
+  const meta = m.states[state] ?? {};
+  if (meta.band) return meta.band;
+  if (meta.terminal) return 'ARCHIVE';
+  if (dispatchRole(m, state)) return 'QUEUED';
+  return m.edges.some((e) => e.from === state && e.by === 'founder') ? 'NEEDS YOU' : 'WAITING';
+}
+
+function bandsOf(m: Machine): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const b of BANDS) {
+    const states = Object.keys(m.states).filter((s) => bandOf(m, s) === b);
+    if (states.length) out[b] = states;
+  }
+  return out;
+}
+
+function promptsFor(guards: string[]): EdgePrompt[] {
+  return guards.flatMap((g): EdgePrompt[] => {
+    if (g === 'typed_confirm') return [{ kind: 'typed' }];
+    if (g === 'confirm' || g === 'note') return [{ kind: g }];
+    if (g.startsWith('attest:')) return [{ kind: 'attest', fact: g.slice(7) }];
+    if (g.startsWith('verify:')) return [{ kind: 'verify', check: g.slice(7), declared: true }];
+    return [];
+  });
+}
+
+export class DemoSource implements DataSource {
+  readonly kind = 'demo' as const;
+  private rnd = seeded(20260909);
+  private projects: DemoProject[];
+  private history: RunItem[];
+  private live: LiveRun[] = [];
+  private paused = false;
+  private metricsAt = stamp(Date.now() - 12 * 60_000);
+  private nextRunId = 1900;
+  private nextTask = 300;
+  private nextEvent = 5000;
+  /** Newest first. */
+  private log: FeedEvent[] = [];
+  private details = new Map<number, RunDetail>();
+  private timer = 0;
+  private emit: (s: Snapshot) => void = () => {};
+
+  constructor() {
+    const now = Date.now();
+    this.projects = buildProjects(now);
+    this.history = buildHistory(this.projects, now, this.rnd);
+    openingRuns.forEach((o, i) => {
+      const project = this.projects.find((p) => p.name === o.project)!;
+      const task = project.tasks.find((t) => t.id === o.task)!;
+      const startedAt = now - o.startedMin * 60_000;
+      this.live.push({
+        id: this.nextRunId++, project, role: o.role, task, startedAt, transitions: [],
+        endsAt: now + 18_000 + i * 9000, step: i + 9, nextStepAt: now + 3000 + i * 900, events: stepsFor(o.role, task.title, startedAt, now - 20_000 - i * 7000, i),
+      });
+    });
+    this.log = this.openingLog();
+  }
+
+  start(onSnapshot: (s: Snapshot) => void, onStatus: (ok: boolean) => void): void {
+    this.emit = onSnapshot;
+    onStatus(true);
+    onSnapshot(this.snapshot());
+    this.timer = window.setInterval(() => {
+      this.step();
+      this.emit(this.snapshot());
+    }, TICK_MS);
+  }
+
+  stop(): void {
+    clearInterval(this.timer);
+    this.emit = () => {};
+  }
+
+  /** The feed starts with the real steps of the open runs and of the last finished ones. */
+  private openingLog(): FeedEvent[] {
+    const out: FeedEvent[] = [];
+    const add = (p: DemoProject, agent: string, run_id: number, task_id: string | null, steps: RunStep[]) => {
+      for (const e of steps) out.push({ ts: e.ts, kind: e.kind as FeedEvent['kind'], project: p.name, company: p.company, agent, run_id, task_id, message: e.message });
+    };
+    for (const r of this.live) add(r.project, r.role, r.id, r.task.id, r.events);
+    for (const r of this.history.slice(0, 5)) {
+      const p = this.projects.find((x) => x.name === r.project)!;
+      add(p, r.agent, r.id!, r.task_id ?? null, historicDetail(r, p).events);
+    }
+    out.sort((a, b) => a.ts.localeCompare(b.ts)).forEach((e) => { e.id = this.nextEvent++; });
+    return out.reverse();
+  }
+
+  private record(p: DemoProject, agent: string, kind: FeedEvent['kind'], message: string, now: number, task: TaskItem | null, run: LiveRun | null = null): void {
+    const e: FeedEvent = { id: this.nextEvent++, ts: stamp(now), kind, project: p.name, company: p.company, agent, run_id: run?.id ?? null, task_id: task?.id ?? null, message };
+    this.log.unshift(e);
+    this.log.length = Math.min(this.log.length, 240);
+    run?.events.push({ id: e.id, ts: e.ts, kind, message });
+  }
+
+  /** Move a task along an edge and write it to the log, as `dais fire` does. */
+  private transition(p: DemoProject, task: TaskItem, e: { verb: string; to: string }, actor: string, now: number, run: LiveRun | null = null): void {
+    const from = task.status;
+    this.move(task, e.to, now);
+    run?.transitions.push({ ts: stamp(now), task_id: task.id, verb: e.verb, from_state: from, to_state: e.to, actor });
+    this.record(p, actor, actor === 'founder' ? 'transition' : 'fire', `${words(e.verb)}: ${words(from)} → ${words(e.to)}`, now, task, run);
+  }
+
+  // ------------------------------------------------------------------ simulation
+  private step(): void {
+    const now = Date.now();
+    for (const r of [...this.live]) {
+      if (now >= r.nextStepAt) {
+        r.step++;
+        const acts = activities[r.role] ?? ['Working'];
+        this.record(r.project, r.role, 'activity', acts[r.step % acts.length], now, r.task, r);
+        r.nextStepAt = now + 3500 + this.rnd() * 4500;
+      }
+      if (now >= r.endsAt) this.finish(r, now);
+    }
+    if (!this.paused) this.dispatch(now);
+  }
+
+  private move(task: TaskItem, to: string, now = Date.now()): void {
+    task.status = to;
+    task.updated_at = task.state_entered_at = stamp(now);
+    task.assignee = null;
+  }
+
+  private finish(r: LiveRun, now: number): void {
+    this.live = this.live.filter((x) => x !== r);
+    const m = r.project.machine;
+    const options = m.edges.filter((e) => e.from === r.task.status && e.by === r.role);
+    const gates = this.gateCount();
+    // Prefer the first (forward) edge. Hold back new gates when the founder already has enough.
+    const allowed = options.filter((e) => bandOf(m, e.to) !== 'NEEDS YOU' || gates < MAX_GATES);
+    const edge = allowed.length > 1 && this.rnd() < 0.16 ? allowed[1] : allowed[0];
+    if (edge) this.transition(r.project, r.task, edge, r.role, now, r);
+    // A failed QA pass returns to the queue once its fix lands; the demo shortens that loop.
+    if (r.task.status === 'blocked') this.move(r.task, 'ready', now);
+    const tokens = Math.round((50 + this.rnd() * 190) * 1000);
+    const cfg = r.project.roles[r.role];
+    this.record(r.project, r.role, 'end', summaries[r.role], now, r.task, r);
+    const run: RunItem = {
+      id: r.id, started_at: stamp(r.startedAt), agent: r.role, status: 'succeeded', summary: summaries[r.role],
+      dur_min: Math.max(1, Math.round((now - r.startedAt) / 60_000)), project: r.project.name, model: cfg.model, provider: cfg.provider,
+      task_id: r.task.id, task_ids: [r.task.id], input_tokens: tokens, cost_usd: cfg.provider === 'claude' ? tokens * 4.2e-6 : null,
+    };
+    this.history.unshift(run);
+    this.details.set(r.id, { run, events: r.events, tasks: [{ task_id: r.task.id, verb: edge?.verb ?? null }], transitions: r.transitions });
+    this.unblock();
+  }
+
+  private unblock(): void {
+    for (const p of this.projects) {
+      for (const t of p.tasks) {
+        if (!t.blocked_on) continue;
+        const dep = p.tasks.find((x) => x.id === t.blocked_on);
+        const open = !!dep && !['done', 'cancelled'].includes(dep.status);
+        t.blocked = open;
+        t.blocked_status = open ? dep!.status : null;
+        if (!open) t.blocked_on = null;
+      }
+    }
+  }
+
+  private dispatch(now: number): void {
+    if (this.live.length >= MAX_RUNNING) return;
+    const ready: { p: DemoProject; t: TaskItem; role: string; score: number }[] = [];
+    for (const p of this.projects) {
+      const busy = this.live.filter((r) => r.project === p);
+      for (const t of p.tasks) {
+        const role = dispatchRole(p.machine, t.status);
+        if (!role || t.blocked || t.status === 'approved' || busy.some((r) => r.role === role || r.task === t)) continue;
+        ready.push({ p, t, role, score: busy.length * 3 + PRIORITY.indexOf(t.priority) + this.rnd() * 2 });
+      }
+    }
+    if (ready.length < 4) this.seedWork(now);
+    const pick = ready.sort((a, b) => a.score - b.score)[0];
+    if (!pick) return;
+    pick.t.assignee = pick.role;
+    const run: LiveRun = {
+      id: this.nextRunId++, project: pick.p, role: pick.role, task: pick.t, startedAt: now, events: [], transitions: [],
+      endsAt: now + 26_000 + this.rnd() * 34_000, step: Math.floor(this.rnd() * 3), nextStepAt: now + 3000,
+    };
+    this.live.push(run);
+    this.record(pick.p, pick.role, 'start', `Picked up “${pick.t.title}”`, now, pick.t, run);
+    // Claiming a queued task moves it to its working state, as `claim` does in the real engine.
+    const claim = pick.p.machine.edges.find((e) => e.from === pick.t.status && CLAIMS.includes(e.verb));
+    if (claim) { this.transition(pick.p, pick.t, claim, pick.role, now, run); pick.t.assignee = pick.role; }
+  }
+
+  private seedWork(now: number): void {
+    const p = [...this.projects].sort((a, b) => this.openCount(a) - this.openCount(b))[0];
+    const item = p.backlog.shift();
+    if (!item) return;
+    p.backlog.push(item);
+    this.create(p, item.title, item.status, item.priority, now);
+    const old = p.tasks.filter((t) => ['done', 'cancelled'].includes(t.status));
+    if (old.length > 12) p.tasks.splice(p.tasks.indexOf(old[0]), 1);
+  }
+
+  private openCount(p: DemoProject): number {
+    return p.tasks.filter((t) => !p.machine.states[t.status]?.terminal).length;
+  }
+
+  private create(p: DemoProject, title: string, status: string, priority: string, now = Date.now(), notes: string | null = null): TaskItem {
+    const t: TaskItem = {
+      id: `${p.name}-${this.nextTask++}`, title, status, priority, notes, assignee: null, pr_url: null,
+      updated_at: stamp(now), state_entered_at: stamp(now), blocked: false,
+    };
+    p.tasks.push(t);
+    return t;
+  }
+
+  private gateCount(): number {
+    return this.projects.reduce((n, p) => n + p.tasks.filter((t) => bandOf(p.machine, t.status) === 'NEEDS YOU').length, 0);
+  }
+
+  // ------------------------------------------------------------------ the read API
+  private todayTokens(): { tokens: number; cost: number; runs: number } {
+    const from = stamp(midnight());
+    const runs = this.history.filter((r) => r.started_at >= from);
+    return {
+      tokens: runs.reduce((n, r) => n + (r.input_tokens ?? 0), 0),
+      cost: runs.reduce((n, r) => n + (r.cost_usd ?? 0), 0),
+      runs: runs.length + this.live.length,
+    };
+  }
+
+  /** The same rules as the server: open runs count as runs, but they have no tokens and no result yet. */
+  private statsToday(p: DemoProject): ProjectStatsToday {
+    const from = stamp(midnight());
+    const runs = this.history.filter((r) => r.project === p.name && r.started_at >= from);
+    const costs = runs.map((r) => r.cost_usd).filter((c) => c != null);
+    return {
+      runs: runs.length + this.live.filter((r) => r.project === p).length,
+      tokens: runs.reduce((n, r) => n + (r.input_tokens ?? 0), 0),
+      cost_usd: costs.length ? costs.reduce((n, c) => n + c, 0) : null,
+      succeeded: runs.filter((r) => r.status === 'succeeded').length,
+      failed: runs.filter((r) => r.status !== 'succeeded').length,
+    };
+  }
+
+  /** Why a department has no run now. */
+  private idleReason(p: DemoProject): string {
+    if (this.paused) return 'The loop is paused';
+    if (this.live.length >= MAX_RUNNING) return `All ${MAX_RUNNING} parallel runs are in use`;
+    return this.openCount(p) ? 'The next task waits for its turn' : 'Nothing to do';
+  }
+
+  snapshot(): Snapshot {
+    const now = Date.now();
+    const spent = this.todayTokens().tokens;
+    const projects = this.projects.map((p): ProjectSnapshot => {
+      const by: Record<string, TaskItem[]> = {};
+      for (const t of p.tasks) (by[t.status] ??= []).push({ ...t });
+      return {
+        name: p.name, company: p.company, stage_goal: p.stage_goal, machine_name: p.machine.name!, roles: p.roles,
+        running: this.live.filter((r) => r.project === p).map((r) => {
+          return {
+            agent: r.role, since: stamp(r.startedAt), run_id: r.id, task_id: r.task.id, model: p.roles[r.role].model,
+            provider: p.roles[r.role].provider, thread_id: null, thread_link: null,
+            activity: [...r.events].reverse().find((e) => e.kind === 'activity')?.message ?? 'Reading the brief', heartbeat_at: stamp(now), events: r.events.slice(-14),
+          };
+        }),
+        tasks_by_status: by, bands: bandsOf(p.machine), machine: p.machine,
+        recent_runs: this.history.filter((r) => r.project === p.name).slice(0, 12),
+        last_tick: this.live.some((r) => r.project === p) ? null : { ts: stamp(now), text: this.idleReason(p), age_min: 0 }, pending_learnings: p.name === 'nimbus-app' ? 2 : 0,
+        yolo: null, metrics: { updated_at: this.metricsAt, items: p.metrics }, stats_today: this.statsToday(p),
+      };
+    });
+    return {
+      ts: stamp(now), workspace: 'eigen-portfolio', founder: { name: 'Ada Moreau' }, recent_feed: this.log.slice(0, 30), mode: 'demo', t3_connected: true, projects,
+      recent_runs: this.history.slice(0, 30), links: [], gates: this.gateCount(), cooling: [],
+      budget: { limit: 14_000_000, unit: 'tokens', spent, over: false },
+      last_tick: null, watch: { state: this.paused ? 'paused' : 'running', interval: 60, parallel: MAX_RUNNING }, over_budget: [],
+    };
+  }
+
+  private find(id: string): { p: DemoProject; t: TaskItem } {
+    for (const p of this.projects) {
+      const t = p.tasks.find((x) => x.id === id);
+      if (t) return { p, t };
+    }
+    throw new Error(`No task ${id} on the demo board.`);
+  }
+
+  async edges(id: string): Promise<EdgesResponse> {
+    const { p, t } = this.find(id);
+    const edges = p.machine.edges
+      .filter((e) => e.from === t.status && e.by !== 'system')
+      .map((e): Edge => ({ verb: e.verb, to: e.to, by: e.by, guards: e.guards ?? [], human: e.by === 'founder', prompts: promptsFor(e.guards ?? []), effects: e.effect ?? {} }))
+      .sort((a, b) => Number(b.human) - Number(a.human));
+    return { task: id, state: t.status, project: p.name, dispatch: dispatchRole(p.machine, t.status), edges };
+  }
+
+  async brief(id: string): Promise<string> {
+    const { p, t } = this.find(id);
+    const lines = [`▌ ${t.id} — ${t.title}`, `  ${t.status.replace(/_/g, ' ')} in ${p.name}`, `  priority ${t.priority}`, ''];
+    if (t.status === 'release_review') {
+      const kids = p.tasks.filter((x) => x.status === 'approved');
+      lines.push(`  encompasses ${kids.length} tasks:`, ...kids.map((k) => `   • ${k.id}  ${k.title}`), '',
+        '  migration', '   0042_sync_cursor.sql adds one nullable column and one index', '   Rollback: drop the index, then the column', '',
+        '  checks', '   ✓ ci green      1,284 tests', '   ✓ bundle budget 212 KB of 240 KB', '   ✓ staging soak  6 h, 0 sync errors', '');
+    } else if (t.status === 'awaiting_publish') {
+      lines.push('  what goes out', '   5 emails to 18,400 opted-in trial users', '   1 landing page and 3 posts', '',
+        '  the claim', '   “Your work syncs the moment you reconnect.”', '   Backed by the 2.4 benchmark: median 1.8 s', '',
+        '  editor verdict', '   On brand. Two claims were softened.', '');
+    } else if (t.status === 'refund_review') {
+      lines.push('  the customer', '   Annual plan since 2023, 14 seats', '', '  what happened', '   Two captures 40 seconds apart', '   The second charge is a duplicate', '',
+        '  proposed reply', '   “You were charged twice and that is our mistake.', '    The refund of $468 reaches your card in 5 days.”', '');
+    }
+    if (t.notes) lines.push('  notes', ...t.notes.split('\n').map((n) => `   ${n}`));
+    return lines.join('\n');
+  }
+
+  async machine(name: string): Promise<MachineResponse> {
+    const p = this.projects.find((x) => x.name === name);
+    if (!p) throw new Error(`No project ${name}.`);
+    const counts: Record<string, number> = {};
+    for (const t of p.tasks) counts[t.status] = (counts[t.status] ?? 0) + 1;
+    return { ...p.machine, counts, bands: bandsOf(p.machine), roles: p.roles };
+  }
+
+  async series(days: number): Promise<Series> {
+    const now = Date.now();
+    const dates = Array.from({ length: 14 }, (_, i) => localDay(now - (13 - i) * 86_400_000));
+    const today = dates[13];
+    const from = stamp(midnight());
+    const todayBy = (match: (role: string) => boolean) =>
+      this.history.filter((r) => r.started_at >= from && match(r.agent)).reduce((n, r) => n + (r.input_tokens ?? 0), 0);
+    const named = Object.keys(spendHistory).filter((k) => k !== 'other');
+    const spend: Record<string, number[]> = {};
+    for (const [role, hist] of Object.entries(spendHistory)) {
+      const last = role === 'other' ? todayBy((a) => !named.includes(a)) : todayBy((a) => a === role);
+      spend[role] = [...hist.map((v) => v * 1000), last].slice(-days);
+    }
+    const t = this.todayTokens();
+    const cutoff = stamp(now - 86_400_000);
+    const runs = this.history.filter((r) => r.started_at > cutoff).map((r) => ({
+      id: r.id!, project: r.project!, agent: r.agent, status: r.status, started_at: r.started_at,
+      ended_at: stamp(Date.parse(r.started_at.replace(' ', 'T') + 'Z') + (r.dur_min ?? 1) * 60_000), input_tokens: r.input_tokens ?? null,
+    }));
+    for (const r of this.live) {
+      runs.push({ id: r.id, project: r.project.name, agent: r.role, status: 'running', started_at: stamp(r.startedAt), ended_at: null as unknown as string, input_tokens: null });
+    }
+    return {
+      days: dates.slice(-days), today, spend_by_role: spend, runs, gates: gateStats,
+      tiles: { tokens_today: t.tokens, cost_today: t.cost, runs_today: t.runs, gates_waiting: this.gateCount(), median_wait_s: 2700 },
+    };
+  }
+
+  async settings(): Promise<Settings> {
+    return {
+      workspace: { name: 'eigen-portfolio', parallel: String(MAX_RUNNING), notify: true, daily_budget: '14M tokens', quiet_hours: '23:00-07:00' },
+      accounts: [{ name: 'claude', provider: 'claude', kind: 'subscription' }, { name: 'codex', provider: 'codex', kind: 'subscription' }],
+      pools: [], packs: ['claude', 'codex'],
+      projects: this.projects.map((p) => ({ name: p.name, roles: p.roles as Record<string, Record<string, any>>, machine: `${p.machine.name}.machine.json` })),
+    };
+  }
+
+  async getRunDetail(runId: number): Promise<RunDetail> {
+    const kept = this.details.get(runId);
+    if (kept) return kept;
+    const live = this.live.find((r) => r.id === runId);
+    if (live) {
+      const cfg = live.project.roles[live.role];
+      return {
+        run: { id: live.id, started_at: stamp(live.startedAt), agent: live.role, status: 'running', project: live.project.name, model: cfg.model, provider: cfg.provider, task_id: live.task.id },
+        events: live.events, tasks: [{ task_id: live.task.id, verb: null }], transitions: live.transitions,
+      };
+    }
+    const run = this.history.find((r) => r.id === runId);
+    const project = this.projects.find((p) => p.name === run?.project);
+    if (!run || !project) throw new Error(`No run ${runId} in the demo log.`);
+    return historicDetail(run, project);
+  }
+
+  async feed(limit: number): Promise<FeedEvent[]> {
+    return this.log.slice(0, limit);
+  }
+
+  // ------------------------------------------------------------------ the write API
+  async fire(body: FireBody): Promise<ActionResult> {
+    const { p, t } = this.find(body.task);
+    const e = p.machine.edges.find((x) => x.from === t.status && x.verb === body.verb && x.by !== 'system');
+    if (!e) throw new Error(`No edge ${body.verb} from ${t.status}.`);
+    for (const g of e.guards ?? []) {
+      if (g === 'confirm' && !body.confirm) throw new Error('This action needs a confirmation.');
+      if (g === 'typed_confirm' && body.typed !== t.id) throw new Error(`Type the task id ${t.id} exactly.`);
+      if (g === 'note' && !body.notes?.trim()) throw new Error('This action needs a note.');
+      if (g.startsWith('attest:') && !body.attest?.includes(g.slice(7))) throw new Error(`Attest that ${g.slice(7).replace(/_/g, ' ')}.`);
+      if (g.startsWith('verify:') && !body.verify?.includes(g.slice(7))) throw new Error(`The check ${g.slice(7)} must pass.`);
+    }
+    const spawn = e.effect?.spawn;
+    if (body.notes) t.notes = [t.notes, `founder: ${body.notes}`].filter(Boolean).join('\n');
+    this.live = this.live.filter((r) => r.task !== t);
+    this.transition(p, t, e, 'founder', Date.now());
+    if (spawn) this.create(p, t.title, spawn.initial, t.priority);
+    if (e.verb === 'greenlight') for (const x of p.tasks) if (x.status === 'approved') this.move(x, 'done');
+    this.emit(this.snapshot());
+    return { ok: true, output: `${t.id}: ${e.from} to ${e.to}` };
+  }
+
+  async addTask(body: AddTaskBody): Promise<ActionResult> {
+    const p = this.projects.find((x) => x.name === body.project);
+    if (!p) throw new Error(`No project ${body.project}.`);
+    if (!body.title.trim()) throw new Error('A task needs a title.');
+    const entry = Object.keys(p.machine.states).find((s) => p.machine.states[s].initial)!;
+    const t = this.create(p, body.title.trim(), entry, body.priority, Date.now(), body.notes || null);
+    this.record(p, 'founder', 'transition', `Added “${t.title}”`, Date.now(), t);
+    this.emit(this.snapshot());
+    return { ok: true, output: `Added ${t.id}` };
+  }
+
+  async chatTask(task: string): Promise<ActionResult> {
+    return { ok: true, output: `Demo mode: would open a T3 chat for ${task}.` };
+  }
+
+  async loop(action: 'pause' | 'resume' | 'tick'): Promise<ActionResult> {
+    if (action === 'tick') this.dispatch(Date.now());
+    else this.paused = action === 'pause';
+    this.emit(this.snapshot());
+    return { ok: true };
+  }
+}

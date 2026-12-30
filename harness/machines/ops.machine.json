@@ -1,0 +1,31 @@
+{
+  "name": "ops",
+  "entry": "alert",
+  "roles": {
+    "founder": {"human": true},
+    "ops":     {"access": "edit"}
+  },
+  "states": {
+    "alert":         {"initial": true},
+    "investigating": {},
+    "action_review": {},
+    "mitigating":    {},
+    "postmortem":    {},
+    "done":          {"terminal": true},
+    "cancelled":     {"terminal": true}
+  },
+  "edges": [
+    {"from": "alert",         "to": "investigating", "by": "ops",     "verb": "claim"},
+    {"from": "alert",         "to": "cancelled",     "by": "founder", "verb": "dismiss", "guards": ["confirm"]},
+    {"from": "investigating", "to": "action_review", "by": "ops",     "verb": "propose_fix", "guards": ["note"]},
+    {"from": "investigating", "to": "postmortem",    "by": "ops",     "verb": "self_healed", "guards": ["note"]},
+    {"from": "investigating", "to": "alert",         "by": "system",  "verb": "interrupt"},
+    {"from": "action_review", "to": "mitigating",    "by": "founder", "verb": "authorize", "guards": ["typed_confirm"]},
+    {"from": "action_review", "to": "investigating", "by": "founder", "verb": "rethink", "guards": ["note"]},
+    {"from": "action_review", "to": "cancelled",     "by": "founder", "verb": "abort", "guards": ["confirm"]},
+    {"from": "mitigating",    "to": "postmortem",    "by": "ops",     "verb": "mitigated",
+       "effect": {"script": {"name": "ops_mitigate", "outward": true}}},
+    {"from": "mitigating",    "to": "action_review", "by": "ops",     "verb": "escalate", "guards": ["note"]},
+    {"from": "postmortem",    "to": "done",          "by": "founder", "verb": "close", "guards": ["confirm"], "yolo": true}
+  ]
+}

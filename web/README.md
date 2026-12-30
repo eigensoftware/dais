@@ -1,0 +1,50 @@
+# Dais HQ
+
+The 3D front end for `dais web`. It uses Vite, TypeScript and three.js. All models and textures are procedural.
+
+```sh
+npm install
+npm run build                                          # type check, then dist/
+DAIS_URL=http://127.0.0.1:8791/<token> npm run dev     # dev server with the live API
+```
+
+`dist/` uses relative paths only, so it works below any `/<token>/` prefix.
+
+| Folder | Content |
+|---|---|
+| `src/model` | Pure functions: snapshot to company, agents, transitions |
+| `src/api`, `src/demo` | The two data sources. Both implement `DataSource` |
+| `src/scene` | The 3D world. `themes.ts` holds both looks and `layout.ts` holds the floorplan |
+| `src/scene/campus.ts` | The founder hub, the company decks and the bridges |
+| `src/scene/grounds.ts` | The floor of a workspace with one company |
+| `src/scene/labels.ts`, `plates.ts` | The labels over the map: free places, pins and stat plates |
+| `src/hud` | Top bar, Live ops drawer, inspector, guarded actions, charts |
+
+The founder stands at the lectern on the central dais. The snapshot field `founder.name` sets the name.
+
+A project can name its `company`. Without one, it belongs to the workspace. One company gets one deck around the dais. Two or more companies make a campus: each company has its own deck, and a bridge connects it to the founder.
+
+A project can report business numbers in `metrics.items`. The entries with `headline: true` come first on the map. The delta is green for good news and amber for bad news: `src/model/metrics.ts` also reads the label, because fewer open tickets is good. The field `stats_today` has the runs, tokens and cost of the day. An older server sends neither, and the views leave them out.
+
+The overlay on the map has three modes. `Auto` shows company cards from far, and department plates with agent labels from near. `All` shows every section. `Clean` shows only the floor. In any mode, point at a section to see the quick peek. The section that the inspector shows has no peek.
+
+The step-by-step views read `running[].events`, `recent_feed`, `GET api/run/<id>` and `GET api/feed?limit=<n>`. An older server without them still works, with less detail.
+
+Query flags: `?quality=low` turns off reflections and anti-aliasing. `?debug` exposes `window.dais`.
+
+| Key | Action |
+|---|---|
+| `0` or `O` | Overview |
+| `1` to `9` | Company on a campus, or else department |
+| `Shift`+`1` to `9` | Department of the company in view |
+| `F` | Live ops drawer |
+| `/` | Filter the roster and the feed |
+| `H` | Overlay: Auto, All, Clean |
+| `L` | Show or hide all labels |
+| `I` | Founder inbox |
+| `S` | Analytics |
+| `N` | New task |
+| `T` | Theme |
+| `Esc` | Close |
+
+Below 1150 px one side panel is open at a time. Below 700 px the panels become a bottom sheet.

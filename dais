@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# dais — control panel for the Eigen Software agent company.
-# Same interface for you (the founder) and the agents. State lives in dais.db.
+# dais — T3-native autonomous company operating system.
+# Core state machines + SQLite board + MCP bridge for T3 Code + 3D HQ web interface.
 set -uo pipefail
-# resolve through symlinks so a PATH symlink (~/.local/bin/dais -> repo/dais) finds the real code
+
 __src="$0"
 while [ -h "$__src" ]; do
   __dir="$(cd "$(dirname "$__src")" && pwd)"
@@ -13,55 +13,45 @@ DAIS_ROOT="$(cd "$(dirname "$__src")" && pwd)"
 source "$DAIS_ROOT/harness/lib.sh"
 
 usage(){ cat <<'U'
-dais — your agent company control panel
+dais — T3-native autonomous company control plane
 
-  dais status                         everything at a glance (tasks + recent runs)
-  dais top [secs]                     live control panel — act on tasks, fire guarded edges (default 2s refresh)
-  dais web [port]                     the same board in your browser (localhost + token): briefs, the machine diagram, runs, cost, retro; fire gates with the same guards
-  dais project <name>                 a project's setup: cast + models, machine dispatch map, config
+  dais web [port] [--dispatch] [--no-token]   launch the 3D Dais HQ (+ optional 0-token T3 dispatcher)
+  dais mcp                                    run the Dais MCP server over stdio (for T3 Code)
+  dais t3 status | connect <url> | disconnect connect Dais's 0-token scheduler to a T3 webhook trigger
+  dais status                                 workspace board at a glance
+  dais project <name>                         project cast (T3 providers/models) + machine dispatch map
   dais tasks <project> [--assignee A] [--status S]
-  dais task add <project> "title" [--id X] [--priority P] [--status S] [--assignee A] [--notes "..."] [--touches-migrations true|false]
-  dais task show <id>                 the full record: fields + links + the notes log
-  dais task set <id> [--status S] [--assignee A] [--pr URL] [--priority P] [--title T] [--notes "..."(appends)] [--replace-notes "..."] [--touches-migrations true|false] [--budget-lift]
-  dais tick [project] [--dry-run]     check the list once: run the most valuable pending task
-  dais watch [seconds] [N] [--budget 2M|$20]   keep checking on an interval (default 900s), N agents wide, under today's budget; Ctrl-C to stop
-  dais schedule install|uninstall|status   run the interval in the background (cross-platform)
-  dais pause | resume                 park/un-park the loop (honored by watch + schedule)
-  dais yolo <project> [on|off] [--for 48h] [--veto 30m]  auto-approve the machine's yolo-tagged founder gates (confirm-only; never attest/typed)
-  dais cancel <project>               stop the project's in-flight agent (marks it interrupted)
-  dais archive <project>              hide a finished project from the board + dispatch (data stays in the db)
-  dais unarchive <project>            restore an archived project to the board
-  dais start <id>                      run the role the machine dispatches for this task's state, now
-  dais run <project> <agent>          run a specific agent now (headless claude)
-  dais fire <task-id> <verb>          advance a task by firing a machine edge (guards: --confirm/--typed/--attest/--verify; --notes and --verdict '{json}' ride along)
-  dais edges <task-id>                the fireable edges from a task's current state
-  dais brief <task-id>                the decision packet for a gate: what it encompasses (PRs, verdicts, checks), migrations, spend, notes, what you can fire
-  dais check <task-id> [<check>] [--branch B]   run the machine's declared check in a worktree of the task's PR branch; record it (verify: honors it)
-  dais logs <project> [N]             recent runs (+ tokens · cost once the ledger is on)
-  dais cost [project] [--since 7d] [--by project|role|task|account]   the run ledger: tokens (and dollars where reported) per project, role, task, or account
-  dais retro [--since 30d]            your loop, measured: gate decisions + how long they waited on you, QA pass/fail, bounces, throughput, yolo candidates
-  dais learn <project> "note"         record a durable decision/gotcha into the project's CONTEXT.md (an agent's lands in a review queue)
-  dais learn <project> --review | --accept N|all | --drop N   review what agents learned before it reaches every prompt
-  dais doctor                         preflight: provider CLIs + logins, accounts, API keys, pending migrations, repos, markers
-  dais account list|login <n>|clear <n>   the founder's accounts (~/.dais/accounts.yaml): cap state per account; log one in; drop a cap marker
-  dais notify test "message"          try the workspace's `notify:` command (dais.yaml); the loop uses it when work newly waits on you
-  dais lint [project]                 validate a project (roles + project.yaml + required files)
-  dais init [path]                    bootstrap a workspace (dais.yaml + CONTEXT.md + projects/ + board) at path or cwd
-  dais migrate [--config <project>]     apply DB migrations | convert a project to frontmatter config
-  dais scaffold <project> [--template coding|lean|advisory|marketing]  bootstrap a project (agents/ + machine) from a workflow template
-  dais role new <project> [--desc "..."] [--yes]  Claude designs a new role (persona + routing); you confirm
-  dais version                        which build this machine runs (git tag/commit of the tool checkout)
+  dais task add <project> "title" [--id X] [--priority P] [--status S] [--assignee A] [--notes "..."] [--depends-on ID]
+  dais task show <id>                         full task record: fields + links + notes
+  dais task set <id> [--priority P] [--pr URL] [--title T] [--notes "..."] [--touches-migrations true|false] [--budget-lift]
+  dais edges <task-id>                        fireable edges + guards from the task's state
+  dais fire <task-id> <verb>                  advance a task via its state machine (--confirm/--typed/--attest/--verify/--notes/--verdict)
+  dais brief <task-id>                        founder decision packet for a gate or release
+  dais check <task-id> [<check>] [--branch B] run a machine's declared check in a throwaway worktree
+  dais tick [project] [--dry-run] [--json]    run one 0-token scheduling tick -> T3 webhook
+  dais plan [project]                         print ready T3 dispatch assignments as JSON
+  dais watch [seconds]                        continuous 0-token scheduler loop -> T3 webhook
+  dais pause | resume                         park / un-park automatic dispatch
+  dais yolo <project> [on|off] [--for 48h] [--veto 30m]   honest confirm-only gate autopilot
+  dais archive | unarchive <project>          hide / restore a project
+  dais learn <project> "note" | --review | --accept N|all | --drop N
+  dais scaffold <project> [--template coding|lean|marketing|support|ops|advisory]
+  dais lint [project]                         validate project configs + machine coherence
+  dais cost [project] [--since 7d] [--by project|role|task]
+  dais retro [--since 30d]                    gate waits, QA bounce rates, yolo candidates
+  dais logs [project] [N]                     recent T3 runs + tokens/cost
+  dais notify test "message"                  test workspace notify: command
+  dais doctor                                 preflight checks (DB, migrations, T3 bridge, 3D HQ build)
+  dais init [path]                            bootstrap a workspace
+  dais migrate                                apply pending SQLite migrations
+  dais version                                build & workspace info
 U
 }
 
-# valid_status <project> <status> -> exit 0 if <status> is a state in the project's machine. The
-# machine is the single source of truth for the status vocabulary (there is no fixed canonical set).
 valid_status(){
   local mp; mp="$(machine_path "$1")"; [ -n "$mp" ] || return 1
   python3 -c "import sys;sys.path.insert(0,'$DAIS_ROOT/harness');import machine as M;m=M.load('$mp');sys.exit(0 if '$2' in m.get('states',{}) else 1)" 2>/dev/null
 }
-# machine_path lives in lib.sh (shared with dispatch.sh + run-agent.sh).
-# status_help <project> -> the project's machine states, for error messages
 status_help(){
   local mp; mp="$(machine_path "$1")"; [ -n "$mp" ] || return 0
   python3 -c "import sys;sys.path.insert(0,'$DAIS_ROOT/harness');import machine as M;print(' '.join(M.load('$mp').get('states',{})))" 2>/dev/null
@@ -71,87 +61,79 @@ cmd="${1:-status}"; shift 2>/dev/null || true
 case "$cmd" in
   init)
     target="${1:-$PWD}"
-    case "$target" in /*) ;; *) target="$PWD/$target" ;; esac      # absolutize
+    case "$target" in /*) ;; *) target="$PWD/$target" ;; esac
     mkdir -p "$target/projects"
     if [ ! -f "$target/dais.yaml" ]; then
       cat > "$target/dais.yaml" <<YAML
 workspace: $(basename "$target")
-agent_repos: $(dirname "$target")          # base dir for projects' relative repo: paths
-# north_star: "one line on what this workspace is for"
+agent_repos: $(dirname "$target")
+parallel: 3
+# daily_budget: 5M
+# quiet_hours: 23-7
+# t3_webhook_url: https://...
 YAML
     fi
     if [ ! -f "$target/CONTEXT.md" ]; then
       cat > "$target/CONTEXT.md" <<'MD'
 # Workspace context
 
-> Read first by the founder, every agent run, and dais. Keep it TIGHT — a dozen durable
-> lines (it is injected into every agent run). Project specifics live in
-> projects/<name>/CONTEXT.md.
+> Keep this tight — injected into every T3 agent run dispatched by Dais.
 
 ## North star
-(what this workspace is for)
+(what this autonomous company is building and selling)
 
-## Operating rules (apply to every project)
-- The founder gates everything outward: publishing, merging, deploying, spending.
-
-## Founder decisions / gotchas
-(durable decisions agents must honor)
+## Operating rules
+- The founder gates everything outward: publishing, merging, deploying, refunds, spending.
 MD
     fi
     [ -f "$target/.gitignore" ] || printf 'dais.db\n*.log\n__pycache__/\n.env\n' > "$target/.gitignore"
-    grep -q '^\.env$' "$target/.gitignore" 2>/dev/null || echo '.env' >> "$target/.gitignore"
     DAIS_HOME="$target"; DB="$target/dais.db"; db_init
     echo "initialized dais workspace at $target"
-    echo "  edit dais.yaml + CONTEXT.md, then: dais scaffold <project>" ;;
+    echo "  next: dais scaffold <project> --template coding|marketing|support|ops" ;;
 
   migrate)
-    if [ "${1:-}" = "--config" ]; then
-      proj="${2:?usage: dais migrate --config <project>}"
-      exec python3 "$DAIS_ROOT/harness/migrate_config.py" "$DAIS_HOME" "$proj"
-    fi
-    db_init; echo "migrations applied (recorded in schema_version). tip: run with 'dais watch' paused." ;;
+    db_init; echo "migrations applied (recorded in schema_version)." ;;
 
   version|--version|-V)
-    # who is running what: the tool checkout's tag/commit (+ -dirty if locally modified),
-    # so two machines can compare builds at a glance. The workspace is stated too, since
-    # one tool can drive many workspaces.
-    # a packaged install (Homebrew/tarball) has no .git — a baked VERSION file wins; a source
-    # checkout falls back to the live git describe.
     if [ -f "$DAIS_ROOT/VERSION" ]; then
-      desc="$(cat "$DAIS_ROOT/VERSION")"; when=""   # packaged install: no .git of ours, so no date
-    else                                            # (bare `git` would walk up to an unrelated repo)
+      desc="$(cat "$DAIS_ROOT/VERSION")"; when=""
+    else
       desc="$(git -C "$DAIS_ROOT" describe --tags --always --dirty 2>/dev/null || echo unknown)"
       when="$(git -C "$DAIS_ROOT" log -1 --format=%cd --date=short 2>/dev/null || true)"
     fi
-    echo "dais $desc${when:+ ($when)}"
+    echo "dais $desc${when:+ ($when)} [t3-native]"
     echo "  tool:      $DAIS_ROOT"
     echo "  workspace: $DAIS_HOME" ;;
 
-  status)
-    # one-shot dashboard — data layer + renderer live in harness/dashboard.py,
-    # shared with `dais top` (the live TUI) so the queries have a single home.
-    # auto-init so a fresh workspace (new DAIS_HOME) renders an empty board, not a crash.
+  mcp)
     [ -f "$DB" ] || db_init >/dev/null 2>&1
-    python3 "$DAIS_ROOT/harness/dashboard.py" ;;
+    exec python3 -u "$DAIS_ROOT/harness/mcp_server.py" ;;
+
+  web|hq)
+    [ -f "$DB" ] || db_init >/dev/null 2>&1
+    exec python3 "$DAIS_ROOT/harness/web.py" "$@" ;;
+
+  t3)
+    sub="${1:-status}"; shift 2>/dev/null || true
+    case "$sub" in
+      status)     exec python3 "$DAIS_ROOT/harness/scheduler.py" t3-status ;;
+      connect)    exec python3 "$DAIS_ROOT/harness/scheduler.py" t3-connect "$@" ;;
+      disconnect) exec python3 "$DAIS_ROOT/harness/scheduler.py" t3-disconnect ;;
+      *) echo "usage: dais t3 status | connect <webhook-url> [--secret <secret>] | disconnect"; exit 1 ;;
+    esac ;;
+
+  status)
+    [ -f "$DB" ] || db_init >/dev/null 2>&1
+    exec python3 "$DAIS_ROOT/harness/dashboard.py" ;;
 
   project)
-    # one project's SETUP on a page — cast (resolved model/effort), machine dispatch map,
-    # config header. The files' view; tasks live in `dais status` / `dais top`.
-    name="${1:-}"; [ -n "$name" ] || { echo "usage: dais project <name>"; exit 1; }
-    python3 "$DAIS_ROOT/harness/dashboard.py" --project "$name" ;;
+    name="${1:?usage: dais project <name>}"
+    exec python3 "$DAIS_ROOT/harness/dashboard.py" --project "$name" ;;
 
   top)
-    # the multi-pane control panel: dashboard.py --tui instantiates panel.PanelApp
-    secs="${1:-2}"
-    case "$secs" in ''|*[!0-9.]*) echo "top: secs must be a number"; exit 1;; esac
-    [ -f "$DB" ] || db_init >/dev/null 2>&1
-    python3 "$DAIS_ROOT/harness/dashboard.py" --tui --interval "$secs" ;;
-
-  backlog)
-    # REMOVED: it grouped by hardcoded legacy statuses. The board derives from the machine now.
-    echo "✋ 'dais backlog' was removed — the board derives from each project's machine."
-    echo "   dais status              the whole board, grouped by machine phase"
-    echo "   dais tasks ${1:-<project>}     one project's tasks"
+    echo "dais top (curses TUI) was retired in favor of the 3D Dais HQ and T3 Code."
+    echo "  open 3D HQ:  dais web"
+    echo "  CLI status:  dais status"
     exit 1 ;;
 
   tasks)
@@ -160,7 +142,7 @@ MD
     while [ $# -gt 0 ]; do case "$1" in
       --assignee) where="$where AND assignee='$(sqlesc "$2")'"; shift 2;;
       --status)   where="$where AND status='$(sqlesc "$2")'"; shift 2;;
-      *) echo "tasks: unknown arg: $1 (a typo'd filter would list EVERYTHING)"; exit 1;; esac; done
+      *) echo "tasks: unknown arg: $1"; exit 1;; esac; done
     if has_blocked_on; then
       db -separator ' | ' "SELECT t.id, t.status, t.priority, COALESCE(t.assignee,'-'),
         CASE WHEN t.blocked_on IS NOT NULL AND t.blocked_on<>'' AND EXISTS(
@@ -172,26 +154,14 @@ MD
     fi ;;
 
   task)
-    sub="${1:?task add|set}"; shift 2>/dev/null || true
+    sub="${1:?task show|add|set}"; shift 2>/dev/null || true
     case "$sub" in
       show)
-        # the FULL record in one command — fields, links, the notes log — so agents never
-        # spelunk dais.db with find/.schema (a third of QA tool calls before this existed).
         id="${1:?usage: dais task show <id>}"
         [ -n "$(db "SELECT 1 FROM tasks WHERE id='$(sqlesc "$id")';")" ] || { echo "no task: $id"; exit 1; }
-        cols="id, project, title, status, priority, assignee, pr_url, created_at, updated_at"
-        has_blocked_on && cols="$cols, blocked_on"
-        [ -n "$(db "SELECT 1 FROM pragma_table_info('tasks') WHERE name='touches_migrations';" 2>/dev/null)" ] && cols="$cols, touches_migrations"
-        [ -n "$(db "SELECT 1 FROM pragma_table_info('tasks') WHERE name='budget_lifted_at';" 2>/dev/null)" ] && cols="$cols, budget_lifted_at"
-        [ -n "$(db "SELECT 1 FROM pragma_table_info('tasks') WHERE name='check_results';" 2>/dev/null)" ] && cols="$cols, check_results"
-        [ -n "$(db "SELECT 1 FROM pragma_table_info('tasks') WHERE name='verdict';" 2>/dev/null)" ] && cols="$cols, verdict"
-        db -line "SELECT $cols FROM tasks WHERE id='$(sqlesc "$id")';"
-        links="$(db "SELECT rel || ' -> ' || child_id FROM task_links WHERE parent_id='$(sqlesc "$id")'
-                     UNION ALL SELECT rel || ' <- ' || parent_id FROM task_links WHERE child_id='$(sqlesc "$id")';" 2>/dev/null)"
-        [ -n "$links" ] && { echo; echo "links:"; printf '%s\n' "$links" | sed 's/^/  /'; }
-        echo; echo "notes:"; db "SELECT COALESCE(NULLIF(notes,''),'(none)') FROM tasks WHERE id='$(sqlesc "$id")';" ;;
+        python3 -c "import sys;sys.path.insert(0,'$DAIS_ROOT/harness');import machine as M, scheduler as S;print(S.format_task_record(M.open_db('$DB'), '$id'))" ;;
       add)
-        proj="${1:?usage: dais task add <project> \"title\" [--id X] [--priority P] [--status S] [--assignee A] [--notes \"...\"] [--depends-on ID] [--touches-migrations true|false]}"; shift
+        proj="${1:?usage: dais task add <project> \"title\" [...]}"; shift
         id=""; title=""; pri="medium"; st=""; asg=""; notes=""; dep=""; tm=""
         while [ $# -gt 0 ]; do case "$1" in
           --id)         id="$2"; shift 2;;
@@ -200,19 +170,16 @@ MD
           --assignee)   asg="$2"; shift 2;;
           --notes)      notes="$2"; shift 2;;
           --depends-on) dep="$2"; shift 2;;
-          --touches-migrations)  # release fact, settable at creation (same semantics as task set)
+          --touches-migrations)
                         case "$2" in
-                          true|1|yes)  tm=1;;
-                          false|0|no)  tm=0;;
+                          true|1|yes) tm=1;;
+                          false|0|no) tm=0;;
                           *) echo "task add: --touches-migrations needs true|false"; exit 1;;
                         esac; shift 2;;
-          --*) echo "task add: unknown flag: $1 (a typo'd --depends-on would drop the dependency silently)"; exit 1;;
+          --*) echo "task add: unknown flag: $1"; exit 1;;
           *) [ -n "$title" ] && { echo "task add: unexpected arg: $1"; exit 1; }; title="$1"; shift;;
         esac; done
         [ -n "$title" ] || { echo "need a title"; exit 1; }
-        # the ENGINE creates the task (machine.py create): entry-state resolution, state
-        # validation, id allocation (auto retry / explicit --id collision error), dependency
-        # checks — one authority instead of a bash re-implementation of each.
         [ -f "$DB" ] || db_init >/dev/null 2>&1
         MP="$(machine_path "$proj")"
         [ -n "$MP" ] || { echo "task add: no machine for project '$proj'"; exit 1; }
@@ -226,16 +193,11 @@ MD
           || { echo "task add: $res"; exit 1; }
         id="${res%%|*}"; st="${res##*|}"
         link_run_task "$id" create; echo "added $id  [$st${asg:+ -> $asg}${dep:+ ⛓on $dep}]"
-        # plan 2.8: the engine noted a near-duplicate open task on the new one — say so here too
         dup="$(db "SELECT notes FROM tasks WHERE id='$(sqlesc "$id")';" 2>/dev/null | grep -o 'possible duplicate of [^ ]* .*' | tail -1)"
-        if [ -n "$dup" ]; then echo "  ⚠ $dup"; fi ;;   # an if, not `&&`: no dup must not exit 1
+        if [ -n "$dup" ]; then echo "  ⚠ $dup"; fi ;;
       set)
-        id="$1"; shift
-        # fail loud on an unknown id: a blind UPDATE matches zero rows but still printed
-        # "updated <id>", which let a typo'd/guessed id silently no-op — or worse, train the
-        # habit that overwrote a REAL task's field when the guess happened to exist.
-        [ -n "$(db "SELECT 1 FROM tasks WHERE id='$(sqlesc "$id")';")" ] \
-          || { echo "task set: no task '$id'"; exit 1; }
+        id="${1:?usage: dais task set <id> [...]}"; shift
+        [ -n "$(db "SELECT 1 FROM tasks WHERE id='$(sqlesc "$id")';")" ] || { echo "task set: no task '$id'"; exit 1; }
         sets=""; newst=""; dep=""; depset=0; notes_add=""
         while [ $# -gt 0 ]; do case "$1" in
           --status)     newst="$2"; sets="$sets, status='$(sqlesc "$2")'"; shift 2;;
@@ -243,49 +205,34 @@ MD
           --pr)         sets="$sets, pr_url='$(sqlesc "$2")'"; shift 2;;
           --priority)   sets="$sets, priority='$(sqlesc "$2")'"; shift 2;;
           --notes)      notes_add="$2"; shift 2;;
-          --replace-notes) sets="$sets, notes='$(sqlesc "$2")'"; shift 2;;   # founder surgery: rewrites the log
+          --replace-notes) sets="$sets, notes='$(sqlesc "$2")'"; shift 2;;
           --title)      sets="$sets, title='$(sqlesc "$2")'"; shift 2;;
-          --touches-migrations)  # release fact: does the encompassed diff touch DB migration files?
+          --touches-migrations)
                         case "$2" in
-                          true|1|yes)  sets="$sets, touches_migrations=1";;
-                          false|0|no)  sets="$sets, touches_migrations=0";;
+                          true|1|yes) sets="$sets, touches_migrations=1";;
+                          false|0|no) sets="$sets, touches_migrations=0";;
                           *) echo "task set: --touches-migrations needs true|false"; exit 1;;
                         esac; shift 2;;
-          --budget-lift)  # plan 1.6: the task passed its spend ceiling; count only runs from now on
-                        [ -n "$(db "SELECT 1 FROM pragma_table_info('tasks') WHERE name='budget_lifted_at';" 2>/dev/null)" ] \
-                          || { echo "task set: --budget-lift needs a schema upgrade — run 'dais migrate' first"; exit 1; }
+          --budget-lift)
                         sets="$sets, budget_lifted_at=datetime('now')"; shift;;
-          --depends-on) dep="$2"; depset=1                       # '' clears the dependency
+          --depends-on) dep="$2"; depset=1
                         sets="$sets, blocked_on=$([ -n "$2" ] && echo "'$(sqlesc "$2")'" || echo NULL)"; shift 2;;
-          *) echo "task set: unknown arg: $1 (a typo'd flag would silently change nothing)"; exit 1;; esac; done
-        # Notes are the task's LOG — the agents' only channel. --notes APPENDS an attributed,
-        # timestamped entry so a handoff can never clobber the spec the next reader needs;
-        # --replace-notes rewrites outright (founder surgery).
+          *) echo "task set: unknown arg: $1"; exit 1;; esac; done
         if [ -n "$notes_add" ]; then
-          # strip VS16 (U+FE0F, utf-8 EF B8 8F): it makes terminals paint a 2-col emoji
-          # glyph while advancing 1 col, so notes with ⚠️-style emoji overdraw the TUI
-          notes_add=${notes_add//$'\357\270\217'/}
           entry="[${DAIS_ACTOR:-founder} $(date -u '+%Y-%m-%d %H:%M')] $notes_add"
           sets="$sets, notes=CASE WHEN notes IS NULL OR notes='' THEN '$(sqlesc "$entry")' ELSE notes || char(10) || char(10) || '$(sqlesc "$entry")' END"
         fi
-        # Agents (DAIS_RUN_ID set by run-agent.sh) never set status — state changes fire edges.
-        # Founder shells carry no run id, so founder surgery is untouched.
         if [ -n "$newst" ] && [[ "${DAIS_RUN_ID:-}" =~ ^[0-9]+$ ]]; then
-          echo "task set: agents don't set --status — fire an edge instead: dais fire $id <verb>   (see: dais edges $id)"
-          exit 1
+          echo "task set: agents don't set --status — fire an edge: dais fire $id <verb>"; exit 1
         fi
-        if [ "$depset" = 1 ]; then
-          has_blocked_on || { echo "task set: dependencies need a schema upgrade — run 'dais migrate' first"; exit 1; }
-          if [ -n "$dep" ]; then
-            [ "$dep" = "$id" ] && { echo "task set: a task can't depend on itself"; exit 1; }
-            [ -z "$(db "SELECT 1 FROM tasks WHERE id='$(sqlesc "$dep")';")" ] && { echo "task set: no such predecessor task: $dep"; exit 1; }
-          fi
+        if [ "$depset" = 1 ] && [ -n "$dep" ]; then
+          [ "$dep" = "$id" ] && { echo "task set: a task can't depend on itself"; exit 1; }
+          [ -z "$(db "SELECT 1 FROM tasks WHERE id='$(sqlesc "$dep")';")" ] && { echo "task set: no such predecessor task: $dep"; exit 1; }
         fi
         sets="${sets#, }"
         [ -z "$sets" ] && { echo "nothing to set"; exit 1; }
         if [ -n "$newst" ]; then
           proj="$(db "SELECT project FROM tasks WHERE id='$(sqlesc "$id")';")"
-          [ -n "$proj" ] || { echo "no task: $id"; exit 1; }
           valid_status "$proj" "$newst" || { echo "task set: invalid status '$newst'. valid: $(status_help "$proj")"; exit 1; }
         fi
         db "UPDATE tasks SET $sets, updated_at=datetime('now') WHERE id='$(sqlesc "$id")';" \
@@ -293,225 +240,40 @@ MD
       *) usage ;;
     esac ;;
 
-  actions)
-    # back-compat alias: a task's actions ARE its machine's fireable edges now.
-    exec "$0" edges "$@" ;;
-
-  handoff|approve)
-    # REMOVED: both were legacy status pokes that bypassed the machine (and could strand a task
-    # in a state its machine doesn't have). Every state change is a transition now.
-    id="${1:-<task-id>}"
-    echo "✋ 'dais $cmd' was removed — every state change fires a machine edge now."
-    echo "   see what can fire:  dais edges $id"
-    echo "   then fire it:       dais fire $id <verb> [--confirm | --typed $id | --attest <fact>]"
-    exit 1 ;;
-
-  run)
-    if [ -n "${1:-}" ] && [ "$(pcfg "$1" archived)" = "true" ]; then
-      echo "run: $1 is archived — dais unarchive $1 first"; exit 1
-    fi
-    exec "$DAIS_ROOT/harness/run-agent.sh" "$@" ;;
-
-  start)
-    # run the role the MACHINE dispatches for this task's current state, right now (the same
-    # resolution the scheduler uses — machine.dispatch_role). A state with no dispatch role
-    # explains itself by its band: a founder gate waits on you, a waiting state on a system
-    # event, a terminal has nothing to run.
-    id="${1:?usage: dais start <id>}"; shift 2>/dev/null || true
-    force=0; [ "${1:-}" = "--force" ] && force=1
-    row="$(db -separator '|' "SELECT status,project FROM tasks WHERE id='$(sqlesc "$id")';")"
-    [ -n "$row" ] || { echo "no such task: $id"; exit 1; }
-    st="${row%%|*}"; proj="${row##*|}"
-    if [ "$(pcfg "$proj" archived)" = "true" ]; then
-      echo "start: $proj is archived — dais unarchive $proj first"; exit 1
-    fi
-    # honor the dependency chain — the scheduler skips dep-blocked tasks, and a manual start
-    # must not silently jump the queue (that's how a review ran against a moving target once).
-    dep="$(db "SELECT t.blocked_on FROM tasks t JOIN tasks p ON p.id=t.blocked_on
-               WHERE t.id='$(sqlesc "$id")' AND p.status NOT IN ('done','cancelled');")"
-    if [ -n "$dep" ] && [ "$force" != "1" ]; then
-      echo "start: $id is ⛓ blocked on $dep (still open) — the scheduler won't run it either."
-      echo "       run it anyway (against the not-yet-landed state): dais start $id --force"
-      exit 1
-    fi
-    MP="$(machine_path "$proj")"
-    info="$(DAIS_MP="$MP" DAIS_ST="$st" python3 -c "
-import os, sys; sys.path.insert(0, '$DAIS_ROOT/harness'); import machine as M
-m = M.load(os.environ['DAIS_MP']); st = os.environ['DAIS_ST']
-print((M.dispatch_role(m, st) or '') + '|' + M.band_of(m, st))" 2>/dev/null)"
-    role="${info%%|*}"; band="${info##*|}"
-    if [ -z "$role" ]; then
-      case "$band" in
-        ARCHIVE)     echo "start: $id is '$st' — nothing to run." ;;
-        "NEEDS YOU") echo "start: $id is '$st' — it waits on YOU. See what you can fire:  dais edges $id" ;;
-        *)           echo "start: $id is '$st' — no agent dispatches this state (it waits on a system event). See:  dais edges $id" ;;
-      esac
-      exit 1
-    fi
-    echo "▶ starting $proj/$role for $id ($st)…"
-    # pin the task the FOUNDER chose (may not be the reactive top for this role) — run-agent
-    # prefers an explicit DAIS_TASK_ID over re-deriving the trigger.
-    export DAIS_TASK_ID="$id"
-    exec "$DAIS_ROOT/harness/run-agent.sh" "$proj" "$role" ;;
-
   scaffold)
-    # bootstrap a project from a WORKFLOW TEMPLATE (coding | marketing | …). The template seeds the
-    # agents/ personas (frontmatter config + body), project.yaml, CONTEXT.md AND the project's own
-    # editable machine.json — so a scaffolded project runs on its state machine with no `machine:`
-    # gate to set. No roles file: agent_setup()/cast() resolve everything from agents/<role>.md.
-    name="${1:?usage: dais scaffold <project> [--template coding]}"; shift 2>/dev/null || true
-    tmpl="coding"
-    while [ $# -gt 0 ]; do case "$1" in --template) tmpl="$2"; shift 2;; *) shift;; esac; done
+    name="${1:?usage: dais scaffold <project> [--template coding] [--company <name>]}"; shift 2>/dev/null || true
+    tmpl="coding"; comp=""
+    while [ $# -gt 0 ]; do case "$1" in
+      --template) tmpl="$2"; shift 2;;
+      --company)  comp="$2"; shift 2;;
+      *) shift;;
+    esac; done
     [[ "$name" =~ ^[a-z0-9._-]+$ ]] || { echo "scaffold: name must be a slug (a-z 0-9 . _ -)"; exit 1; }
-    src="$DAIS_ROOT/harness/templates/$tmpl"      # templates are TOOL CODE -> stay on DAIS_ROOT
+    src="$DAIS_ROOT/harness/templates/$tmpl"
     [ -d "$src" ] || { echo "scaffold: unknown template '$tmpl' — available: $(ls "$DAIS_ROOT/harness/templates" 2>/dev/null | tr '\n' ' ')"; exit 1; }
     mkdir -p "$DAIS_HOME/projects"
     dest="$DAIS_HOME/projects/$name"
     [ -e "$dest" ] && { echo "scaffold: projects/$name already exists"; exit 1; }
     cp -R "$src" "$dest"
-    mkdir -p "$dest/logs"
-    # seed the project's own machine from the template's workflow (a copy it can edit)
     mfile="$DAIS_ROOT/harness/machines/$tmpl.machine.json"
     [ -f "$mfile" ] && cp "$mfile" "$dest/machine.json"
-    # substitute __PROJECT__ in EVERY file the template copied — not just project.yaml and
-    # CONTEXT.md (the old scope): a template's agents/*.md personas carry it too (e.g. "you work
-    # on __PROJECT__"), and were left unsubstituted, reaching an agent's prompt verbatim.
     while IFS= read -r f; do
       grep -q '__PROJECT__' "$f" 2>/dev/null && { sed "s/__PROJECT__/$name/g" "$f" > "$f.tmp" && mv "$f.tmp" "$f"; }
     done < <(find "$dest" -type f)
-    echo "scaffolded projects/$name from '$tmpl' (machine.json seeded) — edit project.yaml, then: dais lint $name" ;;
-
-  role)
-    # role new <project> — Claude designs a new agent (frontmatter config + persona) for the
-    # project; the founder confirms before anything is written; `dais lint` then guards the
-    # config. Access + dispatch are the project's machine.json's job, not this command's — the
-    # printed reminder after writing tells the founder to wire that up.
-    sub="${1:?usage: dais role new <project> [--desc \"...\"] [--yes]}"; shift 2>/dev/null || true
-    case "$sub" in
-      new)
-        proj="${1:?usage: dais role new <project> [--desc \"...\"] [--yes]}"; shift
-        [ -d "$DAIS_HOME/projects/$proj" ] || { echo "role: no such project '$proj'"; exit 1; }
-        desc=""; yes=0
-        while [ $# -gt 0 ]; do case "$1" in
-          --desc) desc="$2"; shift 2;;
-          --yes|-y) yes=1; shift;;
-          *) echo "role new: unknown arg '$1'"; exit 1;;
-        esac; done
-        [ -n "$desc" ] || { printf 'describe the role (what it does): '; read -r desc < /dev/tty 2>/dev/null || true; }
-        [ -n "$desc" ] || { echo "role new: a description is required (--desc \"...\")"; exit 1; }
-        PDIR="$DAIS_HOME/projects/$proj"
-        # existing cast summary (name + resolved trigger/prec/playbook), one per line — the
-        # agents/ directory IS the cast now, resolved the same way the scheduler resolves it.
-        existing="$(python3 -c "
-import os, sys
-sys.path.insert(0, '$DAIS_ROOT/harness')
-import router
-root, proj = '$DAIS_HOME', '$proj'
-adir = os.path.join(root, 'projects', proj, 'agents')
-names = sorted(f[:-3] for f in os.listdir(adir) if f.endswith('.md')) if os.path.isdir(adir) else []
-for n in names:
-    s = router.agent_setup(root, proj, n)
-    print(n, 'trigger=' + s['trigger'], 'prec=' + s['prec'], 'playbook=' + s['playbook'])
-" 2>/dev/null)"
-        pbs="$( { ls "$DAIS_ROOT/harness/playbooks/"*.md "$PDIR/playbooks/"*.md ; } 2>/dev/null | sed 's#.*/##; s#\.md$##' | sort -u | paste -sd, - )"
-        genprompt="You are configuring ONE new agent for the dais multi-agent harness (a machine-routed board: each project's machine.json routes task states to roles; access + dispatch live there, not in this agent's config).
-Role to design: $desc
-Project: $proj
-Existing cast (name trigger prec playbook):
-$existing
-Available playbooks: ${pbs:-code}
-Rules:
-- trigger: reactive (runs when the machine dispatches it) | every:Nh (cadence) | none.
-- prec: integer; reviewers low, builders mid, planners high — fit it among the existing cast's precs.
-- playbook: pick from the available list the craft that fits, or 'code' for ordinary coding work.
-- provider: anthropic (the claude CLI) | openai (codex exec on the ChatGPT login) — blank inherits the project default. A model id must belong to its provider (claude-* vs gpt-*).
-- model / effort: leave blank to inherit the project default; set one only to override it for this role.
-- persona: a crisp system prompt — who the agent is, the ONE kind of work it does per run, that it reads its queue via 'dais tasks $proj --assignee <name>' and advances work by firing machine edges ('dais edges <task-id>' then 'dais fire <task-id> <verb>'). Do NOT repeat coordination boilerplate, the playbook, or CONTEXT — the harness injects those.
-Output EXACTLY this and nothing else (header lines, then a line with three dashes, then the persona markdown):
-name: <slug>
-trigger: <reactive|every:Nh|none>
-prec: <int>
-playbook: <name>
-provider: <anthropic|openai, or blank>
-model: <optional model id, or blank>
-effort: <optional low|medium|high, or blank>
----
-<persona markdown>"
-        echo "▸ asking Claude to design the role…"
-        if [ -n "${DAIS_ROLE_GEN:-}" ]; then proposal="$(DAIS_ROLE_DESC="$desc" $DAIS_ROLE_GEN)"
-        else proposal="$(claude -p "$genprompt")"; fi
-        [ -n "$proposal" ] || { echo "role new: the generator returned nothing"; exit 1; }
-        # split on the FIRST colon only (so a value like 'every:24h' survives), lowercase the key, trim.
-        field(){ printf '%s\n' "$proposal" | awk -v k="$1" '
-          { i=index($0,":"); if(i){ key=tolower(substr($0,1,i-1));
-              if(key==k){ v=substr($0,i+1); sub(/^[ \t]+/,"",v); sub(/[ \t]+$/,"",v); print v; exit } } }'; }
-        name="$(field name)"; trig="$(field trigger)"; prec="$(field prec)"
-        pbook="$(field playbook)"; model="$(field model)"; effort="$(field effort)"
-        provider="$(field provider)"
-        # frontmatter is line-based (key: value) — strip any stray spaces the model put in these
-        # single-token values so a written frontmatter line can't get mangled.
-        trig="${trig//[[:space:]]/}"; prec="${prec//[[:space:]]/}"; pbook="${pbook//[[:space:]]/}"
-        model="${model//[[:space:]]/}"; effort="${effort//[[:space:]]/}"; provider="${provider//[[:space:]]/}"
-        persona="$(printf '%s\n' "$proposal" | awk 'f; /^---[[:space:]]*$/{f=1}')"
-        [[ "$name" =~ ^[a-z0-9._-]+$ ]] || { echo "role new: generator returned a bad/blank name: '$name'"; exit 1; }
-        [ -n "$persona" ] || { echo "role new: proposal had no persona (after the --- line)"; exit 1; }
-        [ -e "$PDIR/agents/$name.md" ] && { echo "role new: role '$name' already exists (agents/$name.md)"; exit 1; }
-        echo; echo "Proposed role for $proj:"
-        printf '  %-12s trigger=%s prec=%s playbook=%s%s%s%s\n' \
-          "$name" "$trig" "$prec" "$pbook" "${provider:+ provider=$provider}" "${model:+ model=$model}" "${effort:+ effort=$effort}"
-        echo "  persona → agents/$name.md ($(printf '%s\n' "$persona" | grep -c '') lines)"
-        if [ "$yes" -ne 1 ]; then
-          printf 'create this role? [y/N] '; read -r ans < /dev/tty 2>/dev/null || ans=""
-          case "$ans" in y|Y|yes|YES) ;; *) echo "cancelled — nothing written."; exit 0;; esac
-        fi
-        mkdir -p "$PDIR/agents"
-        {
-          echo "---"
-          echo "trigger: $trig"
-          echo "prec: $prec"
-          [ -n "$pbook" ] && echo "playbook: $pbook"
-          [ -n "$provider" ] && echo "provider: $provider"
-          [ -n "$model" ] && echo "model: $model"
-          [ -n "$effort" ] && echo "effort: $effort"
-          echo "---"
-          printf '%s\n' "$persona"
-        } > "$PDIR/agents/$name.md"
-        echo "✓ wrote agents/$name.md (frontmatter + persona) — no roles-file row. access defaults to"
-        echo "  'review' until you add roles.$name.access + dispatch edges to projects/$proj/machine.json."
-        echo "linting ${proj}…"
-        "$DAIS_ROOT/dais" lint "$proj" ;;
-      *) echo "usage: dais role new <project> [--desc \"...\"] [--yes]"; exit 1;;
-    esac ;;
+    [ -n "$comp" ] && printf 'company: %s\n' "$comp" >> "$dest/project.yaml"
+    echo "scaffolded projects/$name from '$tmpl'${comp:+ (company: $comp)} — edit project.yaml, then: dais lint $name" ;;
 
   notify)
-    # dais notify test "message" — try the workspace's `notify:` command (dais.yaml) by hand
     sub="${1:-}"; shift 2>/dev/null || true
     case "$sub" in
       test) exec python3 "$DAIS_ROOT/harness/notify.py" send "$DAIS_HOME" "${*:-test message from dais}" ;;
       *) echo "usage: dais notify test \"message\""; exit 1 ;;
     esac ;;
 
-  web)
-    # the local web page (plan 4.5): the board, briefs, the machine diagram, runs, cost and
-    # retro, with actions through `dais fire`. Localhost + a per-launch token. harness/web.py.
-    exec python3 "$DAIS_ROOT/harness/web.py" "$@" ;;
-
-  account)
-    # the founder's accounts (plan 5.4): ~/.dais/accounts.yaml — list them with their cap state,
-    # log a subscription account in under its own config dir, clear a cap marker.
-    exec python3 "$DAIS_ROOT/harness/accounts.py" "$@" ;;
-
   doctor)
-    # the preflight (plan 2.9): provider CLIs + logins, API keys, pending migrations, repos,
-    # CONTEXT sizes, dispatcher markers. Exit 1 on any ✗.
     exec python3 "$DAIS_ROOT/harness/doctor.py" "$DAIS_HOME" "$DAIS_ROOT" ;;
 
   learn)
-    # Durable learnings (plan 2.10, bug 5). CONTEXT.md is injected into EVERY run as "founder
-    # decisions — honor them", so nothing an AGENT writes reaches it unread: an agent's learn
-    # (a run is active: DAIS_RUN_ID) lands in projects/<p>/LEARNINGS.pending, attributed, for
-    # the founder to --review / --accept / --drop. The founder's own learn (no run) writes
-    # CONTEXT.md directly, as before.
     proj="${1:?usage: dais learn <project> \"durable note\" | --review | --accept N|all | --drop N}"; shift
     f="$DAIS_HOME/projects/$proj/CONTEXT.md"
     [ -f "$f" ] || { echo "no CONTEXT.md for project '$proj'"; exit 1; }
@@ -519,8 +281,7 @@ effort: <optional low|medium|high, or blank>
     case "${1:-}" in
       --review)
         [ -s "$pend" ] || { echo "no learnings pending review for $proj"; exit 0; }
-        echo "pending learnings for $proj (accept: dais learn $proj --accept N|all · drop: --drop N):"
-        nl -ba -w2 -s'. ' "$pend" ;;
+        echo "pending learnings for $proj:"; nl -ba -w2 -s'. ' "$pend" ;;
       --accept|--drop)
         which="${2:?usage: dais learn <project> $1 N|all}"
         [ -s "$pend" ] || { echo "nothing pending for $proj"; exit 1; }
@@ -528,29 +289,27 @@ effort: <optional low|medium|high, or blank>
         if [ "$which" = all ]; then sel="1,$n"; elif [[ "$which" =~ ^[0-9]+$ ]] && [ "$which" -ge 1 ] && [ "$which" -le "$n" ]; then sel="$which"; else echo "learn: pick 1..$n or all"; exit 1; fi
         if [ "$1" = --accept ]; then
           sed -n "${sel}p" "$pend" | sed 's/^/- /' >> "$f"
-          echo "accepted into $proj/CONTEXT.md:"; sed -n "${sel}p" "$pend" | sed 's/^/  /'
+          echo "accepted into $proj/CONTEXT.md:"
         else
-          echo "dropped:"; sed -n "${sel}p" "$pend" | sed 's/^/  /'
+          echo "dropped:"
         fi
+        sed -n "${sel}p" "$pend" | sed 's/^/  /'
         sed "${sel}d" "$pend" > "$pend.tmp" && mv "$pend.tmp" "$pend"
         [ -s "$pend" ] || rm -f "$pend" ;;
       --*) echo "learn: unknown flag $1"; exit 1 ;;
       *)
-        note="$*"
-        [ -n "$note" ] || { echo "usage: dais learn <project> \"durable note\""; exit 1; }
-        note=${note//$'\n'/ }                         # one entry = one line
+        note="$*"; [ -n "$note" ] || { echo "usage: dais learn <project> \"durable note\""; exit 1; }
+        note=${note//$'\n'/ }
         if [[ "${DAIS_RUN_ID:-}" =~ ^[0-9]+$ ]]; then
           printf '[%s %s] %s\n' "${DAIS_ACTOR:-agent}" "$(date -u '+%Y-%m-%d %H:%M')" "$note" >> "$pend"
-          echo "queued for founder review (pending #$(wc -l < "$pend" | tr -d ' ') for $proj): dais learn $proj --review"
+          echo "queued for founder review"
         else
           printf -- '- %s\n' "$note" >> "$f" && echo "noted in $proj/CONTEXT.md"
         fi ;;
     esac ;;
 
   lint)
-    # validate the roles config(s): one reactive role per status, valid fields, personas exist
     python3 "$DAIS_ROOT/harness/router.py" --lint "$DAIS_HOME" "${1:-}"; rc=$?
-    # + coherence-lint any project machine(s) (design/machine-model.md)
     if [ -n "${1:-}" ]; then _projs=("$1"); else _projs=(); for p in "$DAIS_HOME"/projects/*/; do [ -d "$p" ] && _projs+=("$(basename "$p")"); done; fi
     for pn in "${_projs[@]+"${_projs[@]}"}"; do
       _mp="$(machine_path "$pn")"; [ -n "$_mp" ] || continue
@@ -560,26 +319,15 @@ effort: <optional low|medium|high, or blank>
     exit $rc ;;
 
   fire)
-    # machine-driven transition: fire the (state,verb) edge for a task. Actor defaults to the founder
-    # (your shell) or $DAIS_ACTOR (an agent run); --by overrides. Guards: --confirm --typed X
-    # --attest fact --verify check. --notes "..." appends to the task's log with the transition
-    # (mandatory on edges guarded `note`). See design/machine-model.md.
-    id="${1:?usage: dais fire <task-id> <verb> [--by role] [--confirm] [--typed X] [--attest fact] [--verify check] [--notes \"...\"]}"
-    verb="${2:?usage: dais fire <task-id> <verb> [...]}"; shift 2 2>/dev/null || true
+    id="${1:?usage: dais fire <task-id> <verb> [...]}"; verb="${2:?usage: dais fire <task-id> <verb> [...]}"; shift 2 2>/dev/null || true
     proj="$(db "SELECT project FROM tasks WHERE id='$(sqlesc "$id")';")"
     [ -n "$proj" ] || { echo "no task: $id"; exit 1; }
     MP="$(machine_path "$proj")"
-    [ -n "$MP" ] || { echo "fire: project '$proj' has no machine (set 'machine:' in project.yaml); use 'dais task set'"; exit 1; }
     actor="${DAIS_ACTOR:-founder}"
     args=(); while [ $# -gt 0 ]; do case "$1" in --by) actor="$2"; shift 2;; *) args+=("$1"); shift;; esac; done
     exec python3 "$DAIS_ROOT/harness/machine.py" fire "$DB" "$MP" "$id" "$verb" "$actor" "${args[@]+"${args[@]}"}" ;;
 
   check)
-    # dais check <task> [<check>] [--branch B] — run the machine's declared checks.<check> command
-    # in a THROWAWAY worktree of the task's PR branch and record the result on the task (plan
-    # 2.7). A verify:<check> guard then honors the fresh record: a deterministic test run costs
-    # zero tokens and makes QA's attestation real. Default check = the first verify: guard on
-    # the task's state. Branch: --branch, else the PR's head via `gh pr view`.
     id="${1:?usage: dais check <task-id> [<check>] [--branch <branch>]}"; shift
     name=""; branch=""
     while [ $# -gt 0 ]; do case "$1" in
@@ -589,128 +337,68 @@ effort: <optional low|medium|high, or blank>
     row="$(db -separator '|' "SELECT project, status, COALESCE(pr_url,'') FROM tasks WHERE id='$(sqlesc "$id")';")"
     [ -n "$row" ] || { echo "no task: $id"; exit 1; }
     proj="${row%%|*}"; rest="${row#*|}"; st="${rest%%|*}"; pr="${rest#*|}"
-    MP="$(machine_path "$proj")"; [ -n "$MP" ] || { echo "check: project '$proj' has no machine"; exit 1; }
+    MP="$(machine_path "$proj")"
     [ -n "$name" ] || name="$(python3 "$DAIS_ROOT/harness/machine.py" check-name "$MP" "$st")"
-    [ -n "$name" ] || { echo "check: no verify: guard leaves state '$st' — name the check: dais check $id <check>"; exit 1; }
-    cmd="$(python3 "$DAIS_ROOT/harness/machine.py" check-cmd "$MP" "$name")"
-    [ -n "$cmd" ] || { echo "check: the machine declares no checks.$name command (add one to $MP)"; exit 1; }
+    [ -n "$name" ] || { echo "check: no verify: guard leaves state '$st'"; exit 1; }
+    cmd_c="$(python3 "$DAIS_ROOT/harness/machine.py" check-cmd "$MP" "$name")"
+    [ -n "$cmd_c" ] || { echo "check: machine declares no checks.$name"; exit 1; }
     repo="$(repo_path "$proj")"; [ -d "$repo" ] || { echo "check: repo not found: $repo"; exit 1; }
     if [ -z "$branch" ]; then
-      [ -n "$pr" ] || { echo "check: $id has no PR and no --branch given"; exit 1; }
-      need gh "install GitHub's gh CLI, or pass --branch <branch>"
+      [ -n "$pr" ] || { echo "check: $id has no PR and no --branch"; exit 1; }
+      need gh "install GitHub's gh CLI, or pass --branch"
       branch="$(gh pr view "$pr" --json headRefName -q .headRefName 2>/dev/null)"
-      [ -n "$branch" ] || { echo "check: could not resolve the head branch of $pr (gh pr view) — pass --branch"; exit 1; }
+      [ -n "$branch" ] || { echo "check: could not resolve head branch of $pr"; exit 1; }
     fi
     git -C "$repo" fetch -q origin 2>/dev/null || true
     ref="origin/$branch"; git -C "$repo" rev-parse --verify --quiet "$ref" >/dev/null 2>&1 || ref="$branch"
     wt="$repo/.worktrees/check-$id"
     git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1 || true
-    git -C "$repo" worktree add --detach --force "$wt" "$ref" >/dev/null 2>&1 \
-      || { echo "check: could not check out '$branch' ($ref) into a worktree"; exit 1; }
-    echo "▶ $name on $id ($branch @ $(git -C "$wt" rev-parse --short HEAD)): $cmd"
-    ( cd "$wt" && DAIS_TASK="$id" DAIS_PROJECT="$proj" DAIS_PR="$pr" bash -c "$cmd" ); rc=$?
+    git -C "$repo" worktree add --detach --force "$wt" "$ref" >/dev/null 2>&1 || { echo "check: worktree add failed"; exit 1; }
+    echo "▶ $name on $id ($branch): $cmd_c"
+    ( cd "$wt" && DAIS_TASK="$id" DAIS_PROJECT="$proj" DAIS_PR="$pr" bash -c "$cmd_c" ); rc=$?
     git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1; git -C "$repo" worktree prune >/dev/null 2>&1
     ok=0; [ "$rc" -eq 0 ] && ok=1
     python3 "$DAIS_ROOT/harness/machine.py" record-check "$DB" "$id" "$name" "$ok" "$pr" >/dev/null || exit 1
-    if [ "$ok" = 1 ]; then echo "  ${CG}✓ $name passed on $branch — recorded on $id (verify:$name is satisfied for this PR for 24h)${C0}"
-    else echo "  ${CR}✗ $name FAILED on $branch (exit $rc) — recorded on $id; verify:$name will refuse until it passes${C0}"; fi
     exit $rc ;;
 
   brief)
-    # the decision packet for a gate (plan 4.1): the task, what it encompasses (PRs, verdicts,
-    # checks, last notes), the migrations flag, spend, duplicates, the notes log, and exactly
-    # what can be fired from here with its guards and effects. See harness/brief.py.
     id="${1:?usage: dais brief <task-id>}"
     exec python3 "$DAIS_ROOT/harness/brief.py" "$DB" "$DAIS_HOME" "$id" ;;
 
-  edges)
-    # discovery: the fireable edges from a task's current state (for agents + the founder)
+  edges|actions)
     id="${1:?usage: dais edges <task-id>}"
     row="$(db -separator '|' "SELECT project,status FROM tasks WHERE id='$(sqlesc "$id")';")"
     [ -n "$row" ] || { echo "no task: $id"; exit 1; }
     eproj="${row%%|*}"; estate="${row#*|}"
     MP="$(machine_path "$eproj")"
-    [ -n "$MP" ] || { echo "edges: project '$eproj' has no machine"; exit 1; }
     echo "$id  [$estate]:"
     exec python3 "$DAIS_ROOT/harness/machine.py" edges "$MP" "$estate" ;;
 
   tick)
-    exec "$DAIS_ROOT/harness/dispatch.sh" "$@" ;;
+    [ -f "$DB" ] || db_init >/dev/null 2>&1
+    exec python3 "$DAIS_ROOT/harness/scheduler.py" tick "$@" ;;
+
+  plan)
+    [ -f "$DB" ] || db_init >/dev/null 2>&1
+    exec python3 "$DAIS_ROOT/harness/scheduler.py" plan "$@" ;;
 
   watch)
-    # --budget <2M|500k|$20> anywhere in the args: today's loop budget (plan 1.6), overriding
-    # dais.yaml `daily_budget:` for this loop only; the dispatcher reads DAIS_DAILY_BUDGET.
-    _wargs=(); while [ $# -gt 0 ]; do case "$1" in
-      --budget) [ -n "${2:-}" ] || { echo "usage: dais watch [interval] [parallel] [--budget 2M|500k|\$20]"; exit 1; }
-                export DAIS_DAILY_BUDGET="$2"; shift 2;;
-      *) _wargs+=("$1"); shift;; esac; done
-    set -- ${_wargs[@]+"${_wargs[@]}"}
-    interval="${1:-900}"
-    # parallel width: explicit N, else dais.yaml `parallel:` (plan 3.5), else 1 = serial
-    par="${2:-$(sed -n 's/^parallel:[[:space:]]*//p' "$DAIS_HOME/dais.yaml" 2>/dev/null | sed 's/[[:space:]]*#.*$//' | head -1)}"
-    par="${par:-1}"
-    [[ "$interval" =~ ^[0-9]+$ ]] || { echo "usage: dais watch [interval-seconds] [parallel-1to5]"; exit 1; }
-    [[ "$par" =~ ^[0-9]+$ ]]      || { echo "usage: dais watch [interval-seconds] [parallel-1to5]"; exit 1; }
-    [ "$par" -lt 1 ] && par=1; [ "$par" -gt 5 ] && par=5
-    export DAIS_MAX_PARALLEL="$par"
-    # singleton + discoverable: record our pid (+interval/par) so `dais top` can show/stop us,
-    # and refuse to start a second loop that would double-dispatch the same board.
-    PIDF="$DAIS_HOME/projects/.watch.pid"
-    if [ -f "$PIDF" ] && kill -0 "$(awk '{print $1}' "$PIDF" 2>/dev/null)" 2>/dev/null; then
-      echo "watch already running (pid $(awk '{print $1}' "$PIDF")). stop it first."; exit 1
-    fi
-    echo "$$ $interval $par" > "$PIDF"
-    trap 'rm -f "$PIDF"' EXIT
-    # Clean stop: parallel agents are detached (backgrounded), so they don't receive this
-    # terminal's Ctrl-C. On stop we TERM each live agent's whole tree (lib.sh kill_tree); the
-    # agent's EXIT trap marks the run interrupted and its task stays put, resuming on the next start.
-    stop(){
-      echo; echo "■ watch stopping — halting any in-flight agents…"
-      for pid in $(live_lock_pids); do kill_tree "$pid"; done
-      echo "■ stopped. In-flight runs are marked interrupted; their tasks stay put and resume on the next start. Safe to restart anytime."
-      rm -f "$PIDF"
-      exit 0
-    }
-    trap stop INT TERM
-    if [ "$par" -gt 1 ]; then
-      echo "dais watch — up to ${par} agents in parallel (priority-ordered), polling every ${interval}s when idle. Ctrl-C to stop (safe anytime)."
-    else
-      echo "dais watch — one agent at a time (full live stream), polling every ${interval}s when idle. Ctrl-C to stop (safe anytime)."
-    fi
-    while true; do
-      printf '\n[%s] ─────────────────────────────────\n' "$(date '+%H:%M:%S')"
-      "$DAIS_ROOT/harness/dispatch.sh"; rc=$?
-      if [ "$rc" -eq 0 ]; then next=10           # work in flight → drain: check back shortly
-      else next="$interval"; fi                  # idle (10) or backed off (20) → poll on the interval
-      # 4th/5th pidfile fields: next-tick epoch + the chosen sleep, so `dais top` can show a
-      # live countdown AND label it honestly ('drain 8s' while work is in flight vs 'next 4:32')
-      echo "$$ $interval $par $(( $(date +%s) + next )) $next" > "$PIDF"
-      sleep "$next"
-    done ;;
+    [ -f "$DB" ] || db_init >/dev/null 2>&1
+    exec python3 "$DAIS_ROOT/harness/scheduler.py" watch "$@" ;;
 
   pause)
-    touch "$DAIS_HOME/projects/.paused" && echo "⏸ paused — the loop (watch + schedule) idles until: dais resume" ;;
+    mkdir -p "$DAIS_HOME/projects"
+    touch "$DAIS_HOME/projects/.paused" && echo "⏸ paused — dispatch idles until: dais resume" ;;
 
   resume)
-    rm -f "$DAIS_HOME/projects/.paused" && echo "▶ resumed — work resumes on the next tick" ;;
-
-  cancel)
-    proj="${1:?usage: dais cancel <project>}"
-    n=0
-    for pid in $(live_lock_pids "$proj"); do kill_tree "$pid"; n=$((n+1)); done
-    [ "$n" -gt 0 ] && echo "■ cancelled $n in-flight agent(s) in $proj — marked interrupted; task stays put" \
-                   || echo "nothing running in $proj" ;;
+    rm -f "$DAIS_HOME/projects/.paused" && echo "▶ resumed — dispatch resumes on next tick" ;;
 
   yolo)
-    # yolo mode (design/yolo-mode.md): per-project auto-approval of the founder gates the
-    # machine explicitly tagged `"yolo": true` — confirm-only edges; the engine refuses to
-    # auto-satisfy typed_confirm/attest/verify (the honesty rule). Runtime marker, like .paused:
-    # projects/<p>/.yolo = `<expiry-epoch|0> [veto-min]`; the dispatcher sweeps it every tick.
     proj="${1:?usage: dais yolo <project> [on [--for 48h] [--veto 30m] | off]}"; shift 2>/dev/null || true
     [ -d "$DAIS_HOME/projects/$proj" ] || { echo "yolo: no project '$proj'"; exit 1; }
     ym="$DAIS_HOME/projects/$proj/.yolo"
     sub="${1:-status}"; shift 2>/dev/null || true
-    dur_secs(){ # 48h / 30m / 2d -> seconds ('' = 0)
+    dur_secs(){
       case "$1" in
         *h) echo $(( ${1%h} * 3600 ));; *m) echo $(( ${1%m} * 60 ));;
         *d) echo $(( ${1%d} * 86400 ));; ''|0) echo 0;;
@@ -726,121 +414,42 @@ effort: <optional low|medium|high, or blank>
           *) echo "yolo: unknown arg: $1"; exit 1;;
         esac; done
         printf '%s%s\n' "$exp" "${veto:+ $veto}" > "$ym"
-        if [ "$exp" != 0 ]; then
-          echo "⚡ yolo ON for $proj — tagged founder gates auto-fire each tick (expires $(date -r "$exp" '+%F %H:%M' 2>/dev/null))"
-        else
-          echo "⚡ yolo ON for $proj — tagged founder gates auto-fire each tick (NO EXPIRY — consider --for 48h)"
-        fi
-        echo "   eligible edges:"
-        MP="$(machine_path "$proj")"
-        DAIS_MP="$MP" python3 -c '
-import json, os
-m = json.load(open(os.environ["DAIS_MP"]))
-humans = {r for r, v in (m.get("roles") or {}).items() if (v or {}).get("human")} | {"founder"}
-ok = [e for e in m.get("edges", []) if e.get("yolo") and e.get("by") in humans
-      and not any(g != "confirm" for g in e.get("guards", []))]
-for e in ok:
-    print("     %s --%s--> %s  (by %s)" % (e["from"], e["verb"], e["to"], e["by"]))
-if not ok:
-    print("     (none -- tag an edge \"yolo\": true in machine.json; the mode fires nothing until then)")' ;;
+        echo "⚡ yolo ON for $proj" ;;
       off)
         rm -f "$ym" && echo "◆ yolo OFF for $proj — founder gates restored" ;;
       status|*)
-        if [ -f "$ym" ]; then
-          exp="$(cut -d' ' -f1 "$ym")"; veto="$(cut -d' ' -f2 -s "$ym")"
-          when="(no expiry)"; [ "$exp" != 0 ] && when="(expires $(date -r "$exp" '+%F %H:%M' 2>/dev/null))"
-          echo "⚡ yolo is ON for $proj $when${veto:+ (veto ${veto}m)}"
-        else
-          echo "◆ yolo is off for $proj"
-        fi ;;
+        if [ -f "$ym" ]; then echo "⚡ yolo is ON for $proj"; else echo "◆ yolo is off for $proj"; fi ;;
     esac ;;
 
   archive)
-    # hide a finished project: off the rail/status/dispatch, but nothing is deleted — tasks,
-    # runs and notes stay in the db, and `dais project|tasks <name>` still answer by name.
-    # The flag is a project.yaml line (`archived: true`) so it's config, not db surgery.
     proj="${1:?usage: dais archive <project>}"
     py="$DAIS_HOME/projects/$proj/project.yaml"
-    [ -f "$py" ] || { echo "archive: no project '$proj' (projects/$proj/project.yaml missing)"; exit 1; }
+    [ -f "$py" ] || { echo "archive: no project '$proj'"; exit 1; }
     [ "$(pcfg "$proj" archived)" = "true" ] && { echo "$proj is already archived"; exit 0; }
-    if [ -n "$(live_lock_pids "$proj")" ]; then
-      echo "archive: $proj has a live agent — dais cancel $proj first"; exit 1
-    fi
     printf 'archived: true\n' >> "$py"
-    counts="$(db "SELECT status || ' ' || COUNT(*) FROM tasks WHERE project='$(sqlesc "$proj")' GROUP BY status ORDER BY status;" | tr '\n' ',' | sed 's/,$//; s/,/, /g')"
-    echo "🗄 archived $proj — off the board and out of dispatch; its data stays in the db (${counts:-no tasks})"
-    echo "   inspect any time: dais tasks $proj   ·   restore: dais unarchive $proj" ;;
+    echo "archived $proj — off the board; restore with: dais unarchive $proj" ;;
 
   unarchive)
     proj="${1:?usage: dais unarchive <project>}"
     py="$DAIS_HOME/projects/$proj/project.yaml"
-    [ -f "$py" ] || { echo "unarchive: no project '$proj' (projects/$proj/project.yaml missing)"; exit 1; }
-    [ "$(pcfg "$proj" archived)" = "true" ] || { echo "$proj is not archived"; exit 0; }
+    [ -f "$py" ] || { echo "unarchive: no project '$proj'"; exit 1; }
     tmp="$py.tmp.$$"; grep -v '^archived:' "$py" > "$tmp" && mv "$tmp" "$py"
-    echo "restored $proj — back on the board and eligible for dispatch" ;;
-
-  schedule)
-    sub="${1:-status}"; PLIST="$HOME/Library/LaunchAgents/com.dais.dispatch.plist"
-    case "$sub" in
-      install)
-        interval="${2:-900}"
-        [[ "$interval" =~ ^[0-9]+$ ]] || { echo "usage: dais schedule install [interval-seconds]"; exit 1; }
-        os="${DAIS_FORCE_OS:-$(uname)}"
-        case "$os" in
-          Darwin)
-            mkdir -p "$HOME/Library/LaunchAgents"
-            cat > "$PLIST" <<PL
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>com.dais.dispatch</string>
-  <key>ProgramArguments</key><array><string>$DAIS_ROOT/dais</string><string>tick</string></array>
-  <key>StartInterval</key><integer>$interval</integer>
-  <key>StandardOutPath</key><string>$DAIS_HOME/projects/.dispatch.log</string>
-  <key>StandardErrorPath</key><string>$DAIS_HOME/projects/.dispatch.log</string>
-  <key>RunAtLoad</key><false/>
-</dict></plist>
-PL
-            launchctl unload "$PLIST" 2>/dev/null || true
-            launchctl load "$PLIST" && echo "scheduled: a tick every ${interval}s (background, survives logout). logs -> projects/.dispatch.log"
-            echo "note: needs the Mac awake + you logged in. uninstall with: dais schedule uninstall" ;;
-          Linux)
-            echo "Linux: add this line to your crontab (run: crontab -e):"
-            echo "  */$(( interval/60 < 1 ? 1 : interval/60 )) * * * * $DAIS_ROOT/dais tick >> $DAIS_HOME/projects/.dispatch.log 2>&1"
-            echo "(cron's finest granularity is 1 minute; for sub-minute polling use: dais watch $interval)" ;;
-          *)
-            echo "Background scheduling isn't wired for '$os'. Use the portable foreground loop instead:"
-            echo "  dais watch ${interval}" ;;
-        esac ;;
-      uninstall)
-        launchctl unload "$PLIST" 2>/dev/null || true; rm -f "$PLIST"; echo "unscheduled" ;;
-      status)
-        launchctl list 2>/dev/null | grep -q com.dais.dispatch && echo "scheduled (background)" || echo "not scheduled (use: dais watch, or dais schedule install)" ;;
-      *) echo "usage: dais schedule install|uninstall|status" ;;
-    esac ;;
+    echo "restored $proj" ;;
 
   logs)
     proj="${1:-}"; n="${2:-8}"
     [[ "$n" =~ ^[0-9]+$ ]] || { echo "logs: N must be an integer"; exit 1; }
     w=""; [ -n "$proj" ] && w="WHERE project='$(sqlesc "$proj")'"
-    # the ledger columns (0008) ride along when the db has them: "12345 tok · $0.50"
-    if [ -n "$(db "SELECT 1 FROM pragma_table_info('runs') WHERE name='input_tokens';" 2>/dev/null)" ]; then
-      db -separator ' | ' "SELECT started_at, project||'/'||agent, status,
-        TRIM(COALESCE(input_tokens||' tok','') || CASE WHEN cost_usd IS NULL THEN '' ELSE ' · $'||printf('%.2f',cost_usd) END),
-        log_path FROM runs $w ORDER BY id DESC LIMIT $n;" || true
-    else
-      db -separator ' | ' "SELECT started_at, project||'/'||agent, status, log_path FROM runs $w ORDER BY id DESC LIMIT $n;" || true
-    fi ;;
+    db -separator ' | ' "SELECT started_at, project||'/'||agent, status,
+      COALESCE(provider,'-')||'/'||COALESCE(model,'-'),
+      TRIM(COALESCE(input_tokens||' tok','') || CASE WHEN cost_usd IS NULL THEN '' ELSE ' · $'||printf('%.2f',cost_usd) END),
+      COALESCE(summary,'') FROM runs $w ORDER BY id DESC LIMIT $n;" || true ;;
 
   retro)
-    # the founder's loop, measured (plan 4.2): gate decisions + wait, QA rates, bounces,
-    # throughput, yolo candidates — from the transition log (migration 0014).
     [ -f "$DB" ] || db_init >/dev/null 2>&1
     exec python3 "$DAIS_ROOT/harness/retro.py" "$DB" "$@" ;;
 
   cost)
-    # the run ledger's report (harness/cost.py): tokens per project/role/task, dollars where
-    # the provider reported them. Usage is recorded from migration 0008 on.
     [ -f "$DB" ] || db_init >/dev/null 2>&1
     exec python3 "$DAIS_ROOT/harness/cost.py" "$DB" "$@" ;;
 

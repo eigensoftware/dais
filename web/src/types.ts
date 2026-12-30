@@ -1,0 +1,412 @@
+/** The wire contract with harness/web.py. Optional fields are the ones an older server omits. */
+
+export type Priority = 'critical' | 'high' | 'medium' | 'low';
+
+export interface TaskItem {
+  id: string;
+  title: string;
+  status: string;
+  priority: string;
+  assignee?: string | null;
+  pr_url?: string | null;
+  notes?: string | null;
+  updated_at?: string | null;
+  state_entered_at?: string | null;
+  blocked_on?: string | null;
+  blocked?: boolean;
+  blocked_status?: string | null;
+  verdict?: string | null;
+  check_results?: string | null;
+  over_budget?: { runs?: number; tokens?: number } | null;
+}
+
+export interface RunItem {
+  id?: number | null;
+  started_at: string;
+  agent: string;
+  status: string;
+  summary?: string | null;
+  dur_min?: number | null;
+  project?: string | null;
+  model?: string | null;
+  provider?: string | null;
+  account?: string | null;
+  task_ids?: string[];
+  claim?: string | null;
+  task_id?: string | null;
+  input_tokens?: number | null;
+  cost_usd?: number | null;
+  thread_link?: string | null;
+}
+
+export interface PendingApproval {
+  request_id?: string | null;
+  kind: string;
+  since?: string | null;
+  count?: number;
+  project?: string;
+  company?: string;
+  agent?: string;
+  task_id?: string | null;
+  task_title?: string | null;
+  run_id?: number | null;
+  thread_link?: string | null;
+}
+
+export interface RunningItem {
+  agent: string;
+  since: string | null;
+  run_id: number | null;
+  task_id?: string | null;
+  model?: string | null;
+  provider?: string | null;
+  thread_id?: string | null;
+  thread_link?: string | null;
+  activity?: string | null;
+  heartbeat_at?: string | null;
+  pending_approval?: PendingApproval | null;
+  /** The recent steps of this run, oldest first. */
+  events?: RunStep[];
+}
+
+export interface RunStep {
+  id?: number;
+  ts: string;
+  kind: string;
+  message: string;
+}
+
+export interface RunTransition {
+  ts: string;
+  task_id: string;
+  verb: string | null;
+  from_state: string | null;
+  to_state: string;
+  actor: string | null;
+}
+
+/** `GET ./api/run/<id>`: everything the log knows about one run. */
+export interface RunDetail {
+  run: RunItem;
+  events: RunStep[];
+  tasks: { task_id: string; verb: string | null }[];
+  transitions: RunTransition[];
+}
+
+export interface FeedEvent {
+  id?: number;
+  ts: string;
+  kind: 'start' | 'activity' | 'fire' | 'learn' | 'end' | 'transition';
+  project: string;
+  company?: string;
+  agent: string;
+  run_id?: number | null;
+  task_id?: string | null;
+  message: string;
+}
+
+export interface RoleConfig {
+  access?: string;
+  provider?: string;
+  model?: string;
+  effort?: string;
+  trigger?: string;
+  playbook?: string;
+}
+
+export interface MachineEdge {
+  from: string;
+  to: string;
+  by: string;
+  verb: string;
+  guards?: string[];
+  effect?: Record<string, any>;
+  note?: string;
+  yolo?: boolean;
+}
+
+export interface Machine {
+  name: string | null;
+  states: Record<string, any>;
+  edges: MachineEdge[];
+  checks?: string[];
+}
+
+export interface Tick {
+  ts: string;
+  text: string;
+  age_min: number;
+}
+
+/** One business number that a project reports. The project formats `value` and `delta` itself. */
+export interface MetricItem {
+  key: string;
+  label: string;
+  value: string;
+  delta?: string | null;
+  trend?: 'up' | 'down' | 'flat' | null;
+  headline?: boolean;
+}
+
+export interface ProjectMetrics {
+  updated_at?: string | null;
+  items: MetricItem[];
+}
+
+export interface ProjectStatsToday {
+  runs: number;
+  tokens: number;
+  cost_usd: number | null;
+  succeeded: number;
+  failed: number;
+}
+
+export interface ProjectSnapshot {
+  name: string;
+  /** Projects with the same company share one deck. */
+  company?: string;
+  stage_goal: string;
+  machine_name?: string;
+  roles?: Record<string, RoleConfig>;
+  running: RunningItem[];
+  tasks_by_status: Record<string, TaskItem[]>;
+  bands: Record<string, string[]>;
+  machine: Machine;
+  recent_runs: RunItem[];
+  last_tick: Tick | null;
+  pending_learnings: number;
+  yolo?: { expires_at?: number; veto_min?: number } | null;
+  metrics?: ProjectMetrics | null;
+  stats_today?: ProjectStatsToday | null;
+}
+
+export interface T3UsageBudget {
+  unit: string;
+  limit: number;
+  spent: number;
+  pct: number;
+  over: boolean;
+  status: 'ok' | 'warn' | 'near' | 'over';
+}
+
+export interface T3UsageModel {
+  model: string;
+  turns: number;
+  tokens: number;
+  cost_usd: number;
+}
+
+export interface T3UsageBucket {
+  turns: number;
+  active_turns: number;
+  input_tokens: number;
+  uncached_input_tokens: number;
+  cached_input_tokens: number;
+  cache_creation_tokens: number;
+  output_tokens: number;
+  reasoning_tokens: number;
+  total_tokens: number;
+  cache_hit_pct: number;
+  cost_usd: number | null;
+  models: T3UsageModel[];
+  budget: T3UsageBudget | null;
+}
+
+export interface T3QuotaBucket {
+  id: string;
+  label: string;
+  window: string;
+  remaining_pct: number;
+  used_pct: number;
+  reset_at: string | null;
+  reset_in_s: number | null;
+  expired?: boolean;
+  status: 'ok' | 'warn' | 'near' | 'over';
+}
+
+export interface T3QuotaGroup {
+  name: string;
+  buckets: T3QuotaBucket[];
+}
+
+export interface T3ProviderQuota {
+  source: string;
+  updated_at: string;
+  floor_pct: number;
+  min_remaining_pct: number;
+  status: 'ok' | 'warn' | 'near' | 'over';
+  buckets: T3QuotaBucket[];
+  groups?: T3QuotaGroup[];
+}
+
+export interface T3UsageProvider {
+  id: string;
+  label: string;
+  active_turns: number;
+  status: 'ok' | 'warn' | 'near' | 'over';
+  w5h: T3UsageBucket;
+  today: T3UsageBucket;
+  w7d: T3UsageBucket;
+  quota?: T3ProviderQuota | null;
+}
+
+export interface T3UsageSnapshot {
+  available: boolean;
+  source: string;
+  updated_at: string;
+  active_turns?: number;
+  min_remaining_pct?: number;
+  providers: T3UsageProvider[];
+  totals: {
+    w5h?: T3UsageBucket;
+    today?: T3UsageBucket;
+    w7d?: T3UsageBucket;
+  };
+  daily?: {
+    days: string[];
+    by_provider: Record<string, number[]>;
+  };
+}
+
+export interface Snapshot {
+  ts: string;
+  workspace: string | null;
+  founder?: { name: string };
+  recent_feed?: FeedEvent[];
+  mode?: string;
+  t3_connected?: boolean;
+  projects: ProjectSnapshot[];
+  recent_runs: RunItem[];
+  links?: [string, string, string][];
+  gates: number;
+  pending_approvals?: PendingApproval[];
+  cooling: string[];
+  budget: { limit: number; unit: string; spent: number; over: boolean } | null;
+  t3_usage?: T3UsageSnapshot | null;
+  last_tick: Tick | null;
+  watch: { state: string; interval: number | string | null; parallel: number | string | null };
+  over_budget: { project: string; task: string; runs?: number; tokens?: number }[];
+}
+
+/** One entry of `edge.prompts` (machine.prompts_for). `typed` and `typed_confirm` are synonyms. */
+export interface EdgePrompt {
+  kind: string;
+  fact?: string;
+  check?: string;
+  declared?: boolean;
+}
+
+export interface Edge {
+  verb: string;
+  to: string;
+  by?: string;
+  guards: string[];
+  human: boolean;
+  prompts: (EdgePrompt | string)[];
+  effects?: Record<string, any>;
+}
+
+export interface EdgesResponse {
+  task: string;
+  state: string;
+  project: string;
+  dispatch: string | null;
+  t3_url?: string | null;
+  edges: Edge[];
+}
+
+export interface MachineResponse extends Machine {
+  counts: Record<string, number>;
+  bands: Record<string, string[]>;
+  roles: Record<string, any>;
+}
+
+export interface SeriesRun {
+  id: number;
+  project: string;
+  agent: string;
+  status: string;
+  started_at: string;
+  ended_at: string | null;
+  input_tokens: number | null;
+}
+
+export interface GateStat {
+  project: string;
+  state: string;
+  n: number;
+  pct: number;
+  wait_median_s: number | null;
+  candidate: boolean;
+}
+
+export interface Series {
+  days: string[];
+  today: string;
+  usage_source?: string;
+  spend_by_role: Record<string, number[]>;
+  runs: SeriesRun[];
+  gates: GateStat[];
+  t3_usage?: T3UsageSnapshot | null;
+  tiles: {
+    tokens_today: number;
+    cost_today: number | null;
+    runs_today: number;
+    gates_waiting: number;
+    median_wait_s: number | null;
+  };
+}
+
+export interface Settings {
+  workspace: Record<string, any>;
+  accounts: { name: string; provider: string; kind: string; credential?: string; window?: any; implicit?: boolean }[];
+  pools: { name: string; members: any[]; policy: string }[];
+  packs: string[];
+  projects: { name: string; roles: Record<string, Record<string, any>>; machine: string }[];
+}
+
+export interface FireBody {
+  task: string;
+  verb: string;
+  confirm?: boolean;
+  typed?: string;
+  attest?: string[];
+  verify?: string[];
+  notes?: string;
+}
+
+export interface AddTaskBody {
+  project: string;
+  title: string;
+  priority: string;
+  notes: string;
+}
+
+export interface ActionResult {
+  ok?: boolean;
+  output?: string;
+  error?: string;
+}
+
+/** Live and Demo implement the same source, so no HUD code knows which one it talks to. */
+export interface DataSource {
+  readonly kind: 'live' | 'demo';
+  start(onSnapshot: (s: Snapshot) => void, onStatus: (ok: boolean) => void): void;
+  stop(): void;
+  edges(task: string): Promise<EdgesResponse>;
+  brief(task: string): Promise<string>;
+  machine(project: string): Promise<MachineResponse>;
+  series(days: number): Promise<Series>;
+  settings(): Promise<Settings>;
+  getRunDetail(runId: number): Promise<RunDetail>;
+  feed(limit: number): Promise<FeedEvent[]>;
+  fire(body: FireBody): Promise<ActionResult>;
+  addTask(body: AddTaskBody): Promise<ActionResult>;
+  chatTask(task: string): Promise<ActionResult>;
+  loop(action: 'pause' | 'resume' | 'tick'): Promise<ActionResult>;
+}
+
+export type ThemeName = 'obsidian' | 'loft';
+
+/** What floats above the floor. `auto` follows the zoom, `all` shows every section, `clean` shows none. */
+export type OverlayMode = 'auto' | 'all' | 'clean';

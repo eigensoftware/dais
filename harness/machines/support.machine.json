@@ -1,0 +1,36 @@
+{
+  "name": "support",
+  "entry": "incoming",
+  "roles": {
+    "founder": {"human": true},
+    "support": {"access": "draft"}
+  },
+  "states": {
+    "incoming":        {"initial": true},
+    "triaging":        {},
+    "reply_review":    {},
+    "escalated":       {},
+    "waiting_fix":     {"band": "WAITING"},
+    "sending":         {},
+    "done":            {"terminal": true},
+    "cancelled":       {"terminal": true}
+  },
+  "edges": [
+    {"from": "incoming",     "to": "triaging",     "by": "support", "verb": "claim"},
+    {"from": "incoming",     "to": "cancelled",    "by": "founder", "verb": "spam", "guards": ["confirm"]},
+    {"from": "triaging",     "to": "reply_review", "by": "support", "verb": "draft_reply", "guards": ["note"]},
+    {"from": "triaging",     "to": "escalated",    "by": "support", "verb": "escalate", "guards": ["note"]},
+    {"from": "triaging",     "to": "waiting_fix",  "by": "support", "verb": "needs_fix", "guards": ["note"]},
+    {"from": "triaging",     "to": "incoming",     "by": "system",  "verb": "interrupt"},
+    {"from": "waiting_fix",  "to": "triaging",     "by": "system",  "verb": "unblocked", "guards": ["unblocked"]},
+    {"from": "waiting_fix",  "to": "triaging",     "by": "founder", "verb": "reopen"},
+    {"from": "reply_review", "to": "sending",      "by": "founder", "verb": "approve_send", "guards": ["confirm"], "yolo": true},
+    {"from": "reply_review", "to": "triaging",     "by": "founder", "verb": "revise", "guards": ["note"]},
+    {"from": "reply_review", "to": "cancelled",    "by": "founder", "verb": "drop", "guards": ["confirm"]},
+    {"from": "escalated",    "to": "sending",      "by": "founder", "verb": "resolve", "guards": ["typed_confirm", "note"]},
+    {"from": "escalated",    "to": "triaging",     "by": "founder", "verb": "return", "guards": ["note"]},
+    {"from": "escalated",    "to": "cancelled",    "by": "founder", "verb": "close", "guards": ["confirm"]},
+    {"from": "sending",      "to": "done",         "by": "support", "verb": "sent",
+       "effect": {"script": {"name": "send_reply", "outward": true}}}
+  ]
+}

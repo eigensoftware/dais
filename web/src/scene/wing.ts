@@ -1,0 +1,400 @@
+import * as THREE from 'three';
+import { kindLabel, type Agent, type Wing } from '../model/company';
+import { hash, sentence } from '../model/format';
+import { Batch, boxUv, sector, sectorSlab } from './batch';
+import { nameplate, WallBoard } from './board';
+import { bookcase, DESK_HEIGHT, easel, fig, hedge, roundTable, serverRack, stool, tripodCamera, workstation, BRASS, PLASTER, WALNUT, WOOD } from './furniture';
+import type { Kit } from './kit';
+import { FRONT_PAD, polar, ROW_GAP, toWorld, type WingLayout } from './layout';
+
+interface Station {
+  key: string;
+  screens: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>[];
+  maps: THREE.Texture[];
+  pool: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+  on: number;
+  running: boolean;
+}
+
+/** One department: platform, workstations, back wall with the live display, and its props. */
+export class WingView {
+  readonly group = new THREE.Group();
+  /** Invisible volumes for the raycaster. */
+  readonly pickables: THREE.Mesh[] = [];
+  readonly board: WallBoard;
+  readonly accent: string;
+  private wall = new THREE.Group();
+  private wallHeight = -1;
+  private stations: Station[] = [];
+  private border: THREE.MeshBasicMaterial;
+  private plate: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+  private plateFlipped = false;
+  private leds: THREE.InstancedMesh | null = null;
+  private ledClock = 0;
+  private hover = 0;
+  highlighted = false;
+  /** Where the stat plate stands: on top of the back wall, or over the floor when the wall is down. */
+  readonly anchor = new THREE.Vector3();
+
+  constructor(readonly layout: WingLayout, public wing: Wing, private kit: Kit, variant: number) {
+    const loft = kit.spec.name === 'loft';
+    this.accent = kit.accent(wing.kind, variant);
+    const { theta, span, inner, outer, platform } = layout;
+    this.group.position.copy(layout.origin);
+    this.board = new WallBoard(kit.spec.name, this.accent);
+    this.board.draw(wing);
+
+    // Platform
+    const slab = sectorSlab(inner, outer, theta, span, platform);
+    boxUv(slab, 1);
+    const deck = new THREE.Mesh(slab, kit.platform);
+    deck.receiveShadow = true;
+    deck.castShadow = loft;
+    this.group.add(deck);
+
+    const fixed = new Batch();
+    // Zone border: a brass or light inlay that follows the edge of the platform.
+    const y = platform + 0.006;
+    const inset = 0.2;
+    const inSpan = span - (inset * 2) / outer;
+    const line = loft ? 0.075 : 0.035;
+    const borderParts = new Batch();
+    for (const [a, b] of [[inner + inset, inner + inset + line], [outer - inset - line, outer - inset]]) {
+      borderParts.add(sector(a, b, theta, inSpan), 'glow', '#ffffff', { y });
+    }
+    for (const s of [-1, 1]) {
+      const a = theta + (s * inSpan) / 2;
+      const mid = (inner + outer) / 2;
+      borderParts.box('glow', '#ffffff', line, 0.004, outer - inner - inset * 2, { x: Math.sin(a) * mid, y, z: Math.cos(a) * mid, ry: a });
+    }
+    this.border = new THREE.MeshBasicMaterial({ color: loft ? new THREE.Color(this.accent) : kit.glow(this.accent, 0.62), fog: true });
+    for (const geo of borderParts.geometries().values()) this.group.add(new THREE.Mesh(geo, this.border));
+
+    // Everything below uses the frame of the wing: +z outward, x along the arc.
+    fixed.push({ ry: theta });
+    if (loft) {
+      // A woven runner on the aisle.
+      const len = layout.rows * ROW_GAP - 0.6;
+      fixed.box('fabric', new THREE.Color(this.accent).lerp(new THREE.Color('#f6ead6'), 0.55), 1.25, 0.018, len, { y: platform + 0.009, z: inner + 1.3 + len / 2 }, 0.006);
+      for (const s of [-1, 1]) fixed.box('fabric', '#fbf3e4', 0.05, 0.02, len - 0.2, { x: s * 0.5, y: platform + 0.0105, z: inner + 1.3 + len / 2 });
+    }
+    layout.stations.forEach((st) => {
+      fixed.at({ x: st.local.x, y: platform, z: st.local.z, ry: st.local.yaw }, () => workstation(fixed, kit, this.accent, st.role, hash(st.key)));
+      this.addStation(st.key, st.spot.pos.clone().sub(layout.origin), st.spot.yaw, wing);
+    });
+    // Plants keep the front corners soft and mark the entrance.
+    const seed = hash(wing.name);
+    const cornerX = (r: number) => r * Math.tan(span / 2) - 0.75;
+    for (const s of [-1, 1]) {
+      const zc = outer - 2.4;
+      fixed.at({ x: s * cornerX(zc), y: platform, z: zc, ry: s * 0.4 }, () => fig(fixed, kit, (seed % 97) + s + 2, loft ? 1.75 : 1.45));
+    }
+    if (wing.agents.length <= 2 && layout.rows > 1) {
+      // A small team leaves its second row free: give it a meeting spot.
+      const zc = layout.inner + FRONT_PAD + ROW_GAP;
+      fixed.at({ x: 0, y: platform, z: zc }, () => {
+        roundTable(fixed, kit, 0.72, 0.72);
+        for (let i = 0; i < 4; i++) {
+          const a = (i / 4) * Math.PI * 2 + 0.6;
+          fixed.at({ x: Math.sin(a) * 1.12, z: Math.cos(a) * 1.12 }, () => stool(fixed, kit, loft ? this.accent : '#33425a'));
+        }
+      });
+      for (const s of [-1, 1]) fixed.at({ x: s * Math.min(3, cornerX(zc) - 0.4), y: platform, z: zc, ry: Math.PI / 2 }, () => hedge(fixed, kit, 1.7, s + 9));
+    }
+    fixed.pop();
+    this.group.add(fixed.build(kit.mats));
+
+    this.buildWall(variant, cornerX(outer - 0.8));
+    this.group.add(this.wall);
+
+    // Nameplate along the front edge
+    const tex = nameplate(sentence(wing.name.replace(/-/g, ' ')), kindLabel[wing.kind], kit.spec.name, this.accent);
+    tex.center.set(0.5, 0.5);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.repeat.x = -1;
+    const plateSpan = Math.min(inSpan * 0.92, 7.2 / (inner + 0.95));
+    const arc = plateSpan * (inner + 0.85);
+    this.plate = new THREE.Mesh(
+      sector(inner + 0.36, inner + 0.36 + arc / 8, theta, plateSpan),
+      new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, fog: true }),
+    );
+    this.plate.position.y = platform + 0.024;
+    this.plate.renderOrder = 3;
+    this.group.add(this.plate);
+
+    const pick = new THREE.Mesh(sectorSlab(inner, outer, theta, span, platform + 0.05), new THREE.MeshBasicMaterial({ visible: false }));
+    pick.userData = { type: 'wing', project: wing.name };
+    this.pickables.push(pick);
+    this.group.add(pick);
+  }
+
+  private addStation(key: string, pos: THREE.Vector3, yaw: number, wing: Wing): void {
+    const { kit } = this;
+    const loft = kit.spec.name === 'loft';
+    const g = new THREE.Group();
+    g.position.copy(pos);
+    g.rotation.y = yaw;
+    const base = kit.screen(wing.kind, this.accent);
+    const screens: Station['screens'] = [];
+    const maps: THREE.Texture[] = [];
+    const add = (geo: THREE.BufferGeometry, x: number, y: number, z: number, ry: number, offset: number) => {
+      const map = base.clone();
+      map.offset.y = offset;
+      const mat = loft
+        ? new THREE.MeshBasicMaterial({ map })
+        : new THREE.MeshBasicMaterial({ map, transparent: true, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, depthWrite: false });
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z);
+      m.rotation.y = ry;
+      if (!loft) m.renderOrder = 4;
+      g.add(m);
+      screens.push(m);
+      maps.push(map);
+    };
+    if (loft) {
+      const z = 0.96;
+      for (const s of [-1, 1]) {
+        const ry = s * 0.2;
+        // Sit just in front of the bezel, on the side of the sitter.
+        add(new THREE.PlaneGeometry(0.63, 0.38), s * 0.36, DESK_HEIGHT + 0.36, z, ry + Math.PI, s > 0 ? 0 : 0.4);
+      }
+    } else {
+      const arc = (R: number, h: number, a: number, from: number) => new THREE.CylinderGeometry(R, R, h, 20, 1, true, from - a / 2, a);
+      add(arc(0.95, 0.46, 0.78, 0), 0, DESK_HEIGHT + 0.38, 0.1, 0, 0);
+      add(arc(0.95, 0.38, 0.4, 0.64), 0, DESK_HEIGHT + 0.36, 0.1, 0, 0.35);
+      add(arc(0.95, 0.38, 0.4, -0.64), 0, DESK_HEIGHT + 0.36, 0.1, 0, 0.7);
+    }
+    // Light that the screens throw on the desk and the floor.
+    const pool = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.4, 3.2),
+      new THREE.MeshBasicMaterial({ map: kit.blob, color: this.accent, transparent: true, opacity: 0, depthWrite: false, blending: loft ? THREE.NormalBlending : THREE.AdditiveBlending }),
+    );
+    pool.rotation.x = -Math.PI / 2;
+    pool.position.set(0, 0.03, 0.4);
+    pool.renderOrder = 2;
+    g.add(pool);
+    const contact = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.7, 2.2),
+      new THREE.MeshBasicMaterial({ map: kit.blob, color: loft ? '#5b3515' : '#000000', transparent: true, opacity: loft ? 0.34 : 0.6, depthWrite: false }),
+    );
+    contact.rotation.x = -Math.PI / 2;
+    contact.position.set(0, 0.02, 0.55);
+    contact.renderOrder = 1;
+    g.add(contact);
+
+    const pick = new THREE.Mesh(new THREE.BoxGeometry(1.9, 1.25, 1), new THREE.MeshBasicMaterial({ visible: false }));
+    pick.position.set(0, 0.62, 0.85);
+    pick.userData = { type: 'agent', key };
+    g.add(pick);
+    this.pickables.push(pick);
+    this.group.add(g);
+    this.stations.push({ key, screens, maps, pool, on: 0, running: false });
+  }
+
+  private buildWall(variant: number, edgeX: number): void {
+    const { kit, layout } = this;
+    const { theta, span, outer, platform } = layout;
+    const loft = kit.spec.name === 'loft';
+    const b = new Batch();
+    b.push({ ry: theta });
+    const R = outer - 0.28;
+    const n = Math.max(4, Math.round((span * R) / 1.75));
+    const step = span / n;
+    const w = 2 * R * Math.tan(step / 2);
+    const height = loft ? 2.75 : 2.6;
+    const boardW = Math.min(4.7, span * R * 0.5);
+    for (let i = 0; i < n; i++) {
+      const a = -span / 2 + step * (i + 0.5);
+      const behindBoard = Math.abs(a) * R < boardW / 2 - 0.3;
+      b.at({ x: Math.sin(a) * R, z: Math.cos(a) * R, ry: a }, () => {
+        if (loft) {
+          b.add(archPanel(w + 0.02, height, behindBoard ? 0 : Math.min(0.5, w * 0.31)), 'matte', PLASTER, {});
+          if (!behindBoard) {
+            const hw = Math.min(0.5, w * 0.31);
+            b.box('glow', '#d9ecf5', hw * 2, 1.45, 0.012, { y: 1.12, z: 0.06, gain: 1 });
+            b.add(new THREE.CircleGeometry(hw, 24, 0, Math.PI).rotateY(Math.PI), 'glow', '#d9ecf5', { y: 1.84, z: 0.055, gain: 1 });
+            b.box('wood', WOOD, hw * 2 + 0.16, 0.05, 0.3, { y: 0.41, z: -0.06 }, 0.015);
+            b.box('wood', WOOD, 0.035, 1.95, 0.05, { y: 1.35, z: 0.03 });
+            b.box('wood', WOOD, hw * 2, 0.035, 0.05, { y: 1.5, z: 0.03 });
+          }
+          b.box('satin', this.accent, w + 0.03, 0.13, 0.24, { y: height + 0.05 }, 0.02);
+        } else {
+          b.box('satin', '#1a2433', w + 0.02, height, 0.12, { y: height / 2 });
+          const fins = 5;
+          for (let k = 0; k < fins; k++) {
+            b.box('satin', '#26344a', 0.07, height - 0.14, 0.12, { x: -w / 2 + ((k + 0.5) * w) / fins, y: height / 2, z: -0.1 }, 0.015);
+          }
+          b.box('metal', '#8895a9', w + 0.03, 0.05, 0.2, { y: height + 0.02, z: -0.03 });
+          b.box('glow', this.accent, w + 0.02, 0.018, 0.018, { y: height - 0.05, z: -0.17, gain: kit.spec.glowGain * 0.9 });
+          if (!behindBoard && i % 2 === 0) b.box('glow', this.accent, 0.022, height - 0.7, 0.02, { x: w / 2, y: height / 2, z: -0.13, gain: kit.spec.glowGain * 0.8 });
+        }
+      });
+    }
+    // Frame of the live display
+    const bz = R * Math.cos(Math.min(0.5, boardW / 2 / R)) - 0.3;
+    const bh = boardW * 0.4;
+    const by = 0.62 + bh / 2 + (loft ? 0.1 : 0.05);
+    if (loft) {
+      b.box('wood', WALNUT, boardW + 0.16, bh + 0.16, 0.08, { y: by, z: bz + 0.05 }, 0.03);
+      for (const s of [-1, 1]) b.cyl('metal', BRASS, 0.018, 0.018, by - bh / 2, { x: s * boardW * 0.38, y: (by - bh / 2) / 2, z: bz + 0.06 }, 10);
+    } else {
+      b.box('metal', '#5c6a80', boardW + 0.1, bh + 0.1, 0.06, { y: by, z: bz + 0.05 }, 0.02);
+      b.box('glow', this.accent, boardW * 0.9, 0.016, 0.016, { y: by - bh / 2 - 0.09, z: bz, gain: kit.spec.glowGain });
+    }
+    this.kindProps(b, bz, Math.max(boardW / 2 + 0.75, 1.9), edgeX, variant);
+    b.pop();
+    this.wall.add(b.build(kit.mats));
+    this.wall.position.y = platform;
+
+    const screen = new THREE.Mesh(
+      new THREE.PlaneGeometry(boardW, bh),
+      new THREE.MeshBasicMaterial({ map: this.board.texture, color: new THREE.Color().setScalar(loft ? 0.94 : 1.12) }),
+    );
+    screen.position.copy(toWorld(theta, 0, bz, by));
+    screen.rotation.y = theta + Math.PI;
+    this.wall.add(screen);
+
+    // A low curb stays visible when the wall sinks.
+    const curb = new Batch();
+    curb.add(sectorSlab(outer - 0.34, outer - 0.22, theta, span, 0.16, 0.02), loft ? 'matte' : 'satin', loft ? PLASTER : '#26344a', { y: platform });
+    this.group.add(curb.build(kit.mats));
+  }
+
+  private kindProps(b: Batch, bz: number, side: number, edgeX: number, variant: number): void {
+    const { kit, wing } = this;
+    const loft = kit.spec.name === 'loft';
+    const x = Math.min(side, edgeX - 0.5);
+    const z = bz - 0.1;
+    if (wing.kind === 'ops') {
+      const ledSpots: THREE.Vector3[] = [];
+      for (const s of [-1, 1]) for (const k of [0, 1]) {
+        const px = s * (x + k * 0.86);
+        const pz = z - k * 0.12;
+        b.at({ x: px, z: pz }, () => serverRack(b, kit, this.accent));
+        for (let r = 0; r < 10; r++) for (let c = 0; c < 4; c++) {
+          ledSpots.push(toWorld(this.layout.theta, px - 0.26 + c * 0.055, pz - 0.336, 0.2 + r * 0.172));
+        }
+      }
+      const leds = new THREE.InstancedMesh(new THREE.SphereGeometry(0.013, 6, 5), new THREE.MeshBasicMaterial(), ledSpots.length);
+      const m = new THREE.Matrix4();
+      ledSpots.forEach((p, i) => { leds.setMatrixAt(i, m.makeTranslation(p)); leds.setColorAt(i, new THREE.Color('#38ffb0')); });
+      this.leds = leds;
+      this.wall.add(leds);
+    } else if (wing.kind === 'marketing') {
+      const cols = loft ? [['#f2c879', '#cf5f3c', '#fff6e6'], ['#8fb0cf', '#fff1d8', '#d97b56']] : [['#3a2c66', '#ff6f91', '#ffd29a'], ['#123a4a', '#ffb765', '#ff6f91']];
+      b.at({ x: -x - 0.1, z: z - 0.1, ry: -0.35 }, () => easel(b, kit, cols[0], 3));
+      b.at({ x: x + 0.1, z: z - 0.1, ry: 0.35 }, () => easel(b, kit, cols[1], 8));
+      b.at({ x: x + 1.1, z: z - 0.75, ry: 0.9 }, () => tripodCamera(b));
+    } else if (wing.kind === 'support') {
+      for (const s of [-1, 1]) {
+        b.at({ x: s * (x + 0.35), z, ry: s * 0.28 }, () => {
+          // Comms column: two stacked displays on a pole
+          b.cyl('metal', loft ? BRASS : '#8c97a8', 0.03, 0.03, 1.95, { y: 0.98 }, 12);
+          b.cyl('metal', loft ? BRASS : '#8c97a8', 0.24, 0.26, 0.03, { y: 0.015 }, 24);
+          for (const [i, y] of [1.62, 1.05].entries()) {
+            b.box('satin', loft ? '#f6f2ea' : '#121a26', 0.86, 0.5, 0.05, { y, z: -0.05 }, 0.02);
+            b.box('glow', i ? this.accent : loft ? '#27445c' : '#1f6f8f', 0.78, 0.42, 0.01, { y, z: -0.08, gain: loft ? 0.9 : 0.55 });
+            for (let k = 0; k < 3; k++) b.box('glow', '#ffffff', 0.5 - k * 0.12, 0.035, 0.006, { x: -0.08 + k * 0.05, y: y + 0.1 - k * 0.1, z: -0.088, gain: 0.85 });
+          }
+        });
+      }
+    } else if (wing.kind === 'advisory') {
+      for (const s of [-1, 1]) b.at({ x: s * (x + 0.3), z }, () => bookcase(b, kit, variant * 3 + s + 2));
+    } else {
+      b.at({ x: -x - 0.35, z, ry: -0.2 }, () => bookcase(b, kit, variant + 4));
+      // Sprint whiteboard
+      b.at({ x: x + 0.4, z, ry: 0.25 }, () => {
+        b.box(loft ? 'wood' : 'metal', loft ? WOOD : '#5c6a80', 1.5, 1.12, 0.05, { y: 1.28 }, 0.02);
+        b.box('satin', loft ? '#ffffff' : '#101926', 1.4, 1.02, 0.01, { y: 1.28, z: -0.03 });
+        const notes = loft ? ['#f6cf5c', '#f09a7a', '#9cc3a0', '#9fbde6'] : ['#2fb7e8', '#ffb43c', '#38dca0', '#8d7bff'];
+        for (let c = 0; c < 4; c++) for (let k = 0; k < 3 - (c % 2); k++) {
+          b.box(loft ? 'matte' : 'glow', notes[(c + k) % 4], 0.22, 0.2, 0.006, { x: -0.5 + c * 0.33, y: 1.6 - k * 0.28, z: -0.04, rz: ((c * 7 + k * 3) % 5) * 0.03 - 0.06, gain: loft ? 1 : 0.7 });
+        }
+        for (const s of [-1, 1]) b.cyl('metal', loft ? BRASS : '#8c97a8', 0.018, 0.018, 0.75, { x: s * 0.6, y: 0.37 }, 8);
+      });
+    }
+  }
+
+  /** New snapshot: refresh the wall display and the state of each monitor. */
+  update(wing: Wing, agents: Map<string, Agent>): void {
+    this.wing = wing;
+    this.board.draw(wing);
+    for (const s of this.stations) s.running = agents.get(s.key)?.status === 'running';
+  }
+
+  redraw(): void {
+    this.board.draw(this.wing, true);
+  }
+
+  tick(dt: number, time: number, camera: THREE.Camera, seated: (key: string) => boolean): void {
+    const loft = this.kit.spec.name === 'loft';
+    // Sink the wall when the camera looks at its back, as in an architect's cutaway model.
+    const out = polar(this.layout.theta, 1);
+    const toCam = camera.position.clone().sub(this.layout.center).setY(0).normalize();
+    const facing = out.dot(toCam);
+    const target = facing > 0.12 ? 0.02 : 1;
+    if (this.wallHeight < 0) this.wallHeight = target;
+    this.wallHeight += (target - this.wallHeight) * Math.min(1, dt * 7);
+    this.wall.scale.y = this.wallHeight;
+    this.wall.visible = this.wallHeight > 0.03;
+    const { inner, outer, theta, origin, platform } = this.layout;
+    this.anchor.copy(polar(theta, THREE.MathUtils.lerp((inner + outer) / 2, outer - 0.3, this.wallHeight), platform + THREE.MathUtils.lerp(2.1, 2.7, this.wallHeight))).add(origin);
+
+    // Turn the nameplate so the visitor can always read it.
+    const flip = facing > 0.05;
+    const mat = this.plate.material;
+    if (flip !== this.plateFlipped) {
+      mat.opacity -= dt * 6;
+      if (mat.opacity <= 0) {
+        this.plateFlipped = flip;
+        mat.map!.rotation = flip ? Math.PI : 0;
+      }
+    } else mat.opacity = Math.min(1, mat.opacity + dt * 5);
+
+    this.hover += ((this.highlighted ? 1 : 0) - this.hover) * Math.min(1, dt * 10);
+    this.border.color.copy(loft ? new THREE.Color(this.accent) : this.kit.glow(this.accent, 0.62)).multiplyScalar(1 + this.hover * (loft ? 0.35 : 1.1));
+
+    this.stations.forEach((s, i) => {
+      const active = s.running && seated(s.key);
+      s.on += ((active ? 1 : 0) - s.on) * Math.min(1, dt * 3);
+      s.screens.forEach((m, k) => {
+        const flicker = 1 + Math.sin(time * 3.1 + i + k * 2) * 0.03 * s.on;
+        m.material.color.setScalar((loft ? 0.34 + s.on * 0.8 : 0.1 + s.on * 0.95) * flicker);
+        s.maps[k].offset.y -= dt * 0.05 * s.on * (k ? 0.55 : 1);
+      });
+      s.pool.material.opacity = s.on * (loft ? 0.16 : 0.3);
+    });
+
+    if (this.leds && this.wall.visible && (this.ledClock += dt) > 0.14) {
+      this.ledClock = 0;
+      const c = new THREE.Color();
+      for (let k = 0; k < 26; k++) {
+        const i = Math.floor(Math.random() * this.leds.count);
+        const v = Math.random();
+        this.leds.setColorAt(i, c.set(v < 0.62 ? '#38ffb0' : v < 0.72 ? '#ffb43c' : v < 0.9 ? this.accent : '#16304a').multiplyScalar(this.kit.spec.glowGain * 0.9));
+      }
+      this.leds.instanceColor!.needsUpdate = true;
+    }
+  }
+}
+
+/** A plaster panel with an optional arched opening. The base sits at y = 0. */
+function archPanel(w: number, h: number, half: number): THREE.BufferGeometry {
+  const s = new THREE.Shape();
+  s.moveTo(-w / 2, 0);
+  s.lineTo(w / 2, 0);
+  s.lineTo(w / 2, h);
+  s.lineTo(-w / 2, h);
+  s.closePath();
+  if (half > 0) {
+    const hole = new THREE.Path();
+    hole.moveTo(-half, 0.42);
+    hole.lineTo(-half, 1.84);
+    hole.absarc(0, 1.84, half, Math.PI, 0, true);
+    hole.lineTo(half, 0.42);
+    hole.closePath();
+    s.holes.push(hole);
+  }
+  const g = new THREE.ExtrudeGeometry(s, { depth: 0.2, bevelEnabled: false, curveSegments: 16 });
+  return g.translate(0, 0, -0.1);
+}

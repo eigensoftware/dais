@@ -8,6 +8,10 @@ __pycache__/
 *.pyc
 # dev scratch
 .superpowers/
+.gstack/
 .pytest_cache/
+supabase/.temp/
+# frontend
+web/node_modules/
 # macOS
 .DS_Store

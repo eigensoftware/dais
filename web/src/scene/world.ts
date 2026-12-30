@@ -1,0 +1,744 @@
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import type { Agent, Company, Transition } from '../model/company';
+import { hash, modelName, roleName, sentence } from '../model/format';
+import type { OverlayMode, ThemeName } from '../types';
+import { Campus } from './campus';
+import { Character, type Mode } from './character';
+import { DaisView } from './dais';
+import { Grounds, type Scenery } from './grounds';
+import { Kit } from './kit';
+import { Labels } from './labels';
+import { buildLayout, HUB_RADIUS, layoutKey, polar, RING_RADIUS, TERRACE, WAIT_RADIUS, type Layout, type Spot } from './layout';
+import { Packets } from './packets';
+import { CompanyPlate, WingPlate } from './plates';
+import { CameraRig } from './rig';
+import { companyColor, THEMES } from './themes';
+import { WingView } from './wing';
+
+export type Selection =
+  | { type: 'agent'; key: string }
+  | { type: 'wing'; project: string }
+  | { type: 'company'; company: string }
+  | { type: 'task'; task: string }
+  | { type: 'dais' };
+
+export interface WorldEvents {
+  onPick(s: Selection | null): void;
+  onHover(s: Selection | null): void;
+}
+
+export const sameTarget = (a: Selection | null, b: Selection | null) => JSON.stringify(a) === JSON.stringify(b);
+
+/** Detail appears closer than the first number and goes away farther than the second one. */
+const DETAIL = [0.66, 0.74];
+
+const IDLE_CYCLE = 48;
+
+export class World {
+  readonly rig: CameraRig;
+  private renderer: THREE.WebGLRenderer;
+  private scene = new THREE.Scene();
+  private composer: EffectComposer;
+  private renderPass: RenderPass;
+  private bloom: UnrealBloomPass;
+  private kits = new Map<ThemeName, Kit>();
+  private kit!: Kit;
+  private stage = new THREE.Group();
+  private layout: Layout | null = null;
+  private wings: WingView[] = [];
+  private characters = new Map<string, Character>();
+  private desks = new Map<string, Spot>();
+  private waits = new Map<string, Spot>();
+  private lounge = new Map<string, string>();
+  private campus: Campus | null = null;
+  private sun: THREE.DirectionalLight | null = null;
+  private sunKey = '';
+  private overlay: OverlayMode = 'auto';
+  /** Companies that the camera is close to. Their departments replace their company card. */
+  private detailed = new Set<string>();
+  private dais: DaisView | null = null;
+  private grounds: Scenery | null = null;
+  private packets: Packets | null = null;
+  private labels: Labels;
+  private company: Company | null = null;
+  private selection: Selection | null = null;
+  private hovered: Selection | null = null;
+  private pointer = new THREE.Vector2(9, 9);
+  private pointerMoved = false;
+  private pointerInside = false;
+  /** `plate` is set when the press started on a label instead of on the floor. */
+  private down: { x: number; y: number; plate: Selection | null } | null = null;
+  private ray = new THREE.Raycaster();
+  private last = 0;
+  private time = 0;
+  private size = { w: 1, h: 1 };
+  private ambient = false;
+  private nextAmbient = 4;
+  private slowFrames = 0;
+  private quality = 2;
+  private skip = false;
+  private reduced = matchMedia('(prefers-reduced-motion: reduce)');
+
+  constructor(private container: HTMLElement, labelRoot: HTMLElement, private theme: ThemeName, private events: WorldEvents) {
+    const q = new URLSearchParams(location.search).get('quality');
+    if (q === 'low') this.quality = 0;
+    this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    container.append(this.renderer.domElement);
+    this.rig = new CameraRig(this.renderer.domElement);
+    this.rig.reduced = this.reduced.matches;
+    this.reduced.addEventListener('change', () => { this.rig.reduced = this.reduced.matches; });
+    this.labels = new Labels(labelRoot);
+    this.labelRoot = labelRoot;
+
+    this.renderPass = new RenderPass(this.scene, this.rig.camera);
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.4, 0.6, 0.9);
+    this.composer = new EffectComposer(this.renderer, new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType, samples: this.quality ? 4 : 0 }));
+    this.composer.addPass(this.renderPass);
+    this.composer.addPass(this.bloom);
+    this.composer.addPass(new OutputPass());
+
+    this.scene.add(this.stage);
+    new ResizeObserver(() => this.resize()).observe(container);
+    this.resize();
+    this.bindPointer();
+    this.renderer.setAnimationLoop((t) => this.frame(t));
+  }
+
+  private labelRoot: HTMLElement;
+
+  // ------------------------------------------------------------------ public API
+  setCompany(company: Company, transitions: Transition[]): void {
+    // Nod to the one who asked. Read the place now: the next lines send that person back to work.
+    const decision = transitions.find((t) => t.decision);
+    const asked = decision && [...(this.company?.agents.values() ?? [])].find((a) => a.gateTasks.some((g) => g.id === decision.task.id));
+    const who = asked && this.characters.get(asked.key);
+    const face = who && this.nearHub(who) ? who.group.position.clone() : null;
+    this.company = company;
+    if (!this.layout || this.layout.key !== layoutKey(company)) this.rebuild();
+    else this.sync(false);
+    for (const t of transitions) this.packets?.send(this.pointOf(t.from), this.pointOf(t.to), this.colorOf(t));
+    if (decision) this.dais?.founder.approve(face);
+  }
+
+  setTheme(theme: ThemeName): void {
+    if (theme === this.theme) return;
+    this.theme = theme;
+    if (this.company) this.rebuild();
+  }
+
+  /** Extra handoffs between snapshots. Only Demo mode asks for them. */
+  setAmbient(on: boolean): void {
+    this.ambient = on;
+  }
+
+  /** Pixels below the top bar that a notice covers. Labels stay clear of it. */
+  headroom = 0;
+
+  setOverlay(mode: OverlayMode): void {
+    this.overlay = mode;
+  }
+
+  redrawText(): void {
+    if (this.company) this.rebuild();
+  }
+
+  select(s: Selection | null): void {
+    this.selection = s;
+  }
+
+  focus(s: Selection | 'overview'): void {
+    if (s === 'overview') return this.rig.flyOverview();
+    const layout = this.layout;
+    if (!layout) return;
+    if (s.type === 'dais' || s.type === 'task') {
+      this.rig.fly({ target: new THREE.Vector3(0, layout.hubY + 1.15, 0), azimuth: -0.3, polar: 1.1, distance: 15.5, span: 4.1 });
+    } else if (s.type === 'company') {
+      const d = layout.decks.find((x) => x.company === s.company);
+      if (!d) return;
+      if (!layout.campus) return this.rig.flyOverview();
+      // Look outward from the hub, but do not swing all the way round: the walls sink when they hide the floor.
+      const swing = THREE.MathUtils.clamp(wrap(d.theta + Math.PI + 0.36), -0.95, 0.95);
+      this.rig.fly({ target: polar(d.theta, 0.6).add(d.origin), azimuth: -0.36 + swing, polar: 0.92, distance: d.radius * 3.35, span: d.radius * 0.98 }, 1.4);
+    } else if (s.type === 'wing') {
+      const w = layout.wings.find((x) => x.name === s.project);
+      if (!w) return;
+      this.rig.fly({ target: polar(w.theta, (w.inner + w.outer) / 2 - 0.4, 0.6).add(w.origin), azimuth: this.viewAngle(w.theta), polar: 1.0, distance: 21 + (w.outer - w.inner - 9) * 1.1, span: 6 });
+    } else {
+      const c = this.characters.get(s.key);
+      if (!c) return;
+      const yaw = c.group.rotation.y;
+      this.rig.fly({ target: c.group.position.clone().setY(c.group.position.y + 1.05), azimuth: yaw + 0.85, polar: 1.08, distance: 8.6, span: 1.9 });
+    }
+  }
+
+  /** Look at a wing from the dais side, turned a little toward the overview. */
+  private viewAngle(theta: number): number {
+    return theta + Math.PI + 0.35;
+  }
+
+  // ------------------------------------------------------------------ building
+  private kitFor(name: ThemeName): Kit {
+    let k = this.kits.get(name);
+    if (!k) this.kits.set(name, (k = new Kit(THEMES[name], this.renderer)));
+    return k;
+  }
+
+  private rebuild(): void {
+    const company = this.company!;
+    const first = !this.layout;
+    const old = this.characters;
+    this.disposeStage();
+    this.kit = this.kitFor(this.theme);
+    const { spec } = this.kit;
+    const loft = spec.name === 'loft';
+
+    this.renderer.toneMapping = spec.toneMapping;
+    this.renderer.toneMappingExposure = spec.exposure;
+    this.scene.background = this.kit.background;
+    this.scene.environment = this.kit.env;
+    this.scene.environmentIntensity = spec.envIntensity;
+    this.scene.fog = spec.fog ? new THREE.Fog(spec.fog.color, spec.fog.near, spec.fog.far) : null;
+    this.bloom.strength = spec.bloom.strength;
+    this.bloom.radius = spec.bloom.radius;
+    this.bloom.threshold = spec.bloom.threshold;
+
+    const layout = buildLayout(company, loft ? 0.12 : 0.1);
+    this.layout = layout;
+    this.lights();
+    const colors = company.companies.map((g) => companyColor(this.theme, g.index));
+    this.campus = layout.campus ? new Campus(this.kit, layout, colors) : null;
+    this.grounds = this.campus ?? new Grounds(this.kit, layout);
+    this.grounds.setReflections(this.quality > 0);
+    this.stage.add(this.grounds.group);
+
+    const accents = new Map<string, string>();
+    const seen: Record<string, number> = {};
+    this.wings = company.wings.map((w, i) => {
+      const variant = (seen[w.kind] = (seen[w.kind] ?? -1) + 1);
+      const view = new WingView(layout.wings[i], w, this.kit, variant);
+      accents.set(w.name, view.accent);
+      this.stage.add(view.group);
+      return view;
+    });
+    this.dais = new DaisView(this.kit, layout, accents, colors);
+    this.stage.add(this.dais.group, this.dais.founder.group);
+    this.packets = new Packets(this.kit);
+    this.stage.add(this.packets.group);
+
+    this.desks.clear();
+    this.waits.clear();
+    this.lounge.clear();
+    this.characters = new Map();
+    this.labels.clear();
+    for (const w of layout.wings) for (const st of w.stations) {
+      this.desks.set(st.key, st.spot);
+      const agent = company.agents.get(st.key)!;
+      const c = new Character(agent, st.spot, this.kit, accents.get(w.name)!);
+      this.characters.set(st.key, c);
+      this.stage.add(c.group);
+      this.addPill(c);
+    }
+    this.detailed.clear();
+    this.addPlates(company);
+    this.sync(true);
+    for (const [key, c] of this.characters) {
+      const before = old.get(key);
+      if (before) c.adopt(before);
+    }
+    this.rig.setFloor({
+      radius: layout.radius, wings: layout.wings.length,
+      discs: layout.campus ? [...layout.decks.map((d) => ({ x: d.origin.x, z: d.origin.z, r: d.radius, top: 2.8 })), { x: 0, z: TERRACE.z, r: TERRACE.r, top: 1 }] : null,
+    }, first);
+  }
+
+  private lights(): void {
+    const { spec } = this.kit;
+    const hemi = new THREE.HemisphereLight(spec.hemi.sky, spec.hemi.ground, spec.hemi.intensity);
+    const make = (o: { color: string; intensity: number; position: [number, number, number] }) => {
+      const l = new THREE.DirectionalLight(o.color, o.intensity);
+      l.position.set(...o.position);
+      this.stage.add(l, l.target);
+      return l;
+    };
+    const key = make(spec.key);
+    make(spec.fill);
+    make(spec.rim);
+    this.stage.add(hemi);
+    key.castShadow = true;
+    const s = key.shadow;
+    s.mapSize.setScalar(this.quality > 1 ? 4096 : 2048);
+    s.bias = -0.0004;
+    s.normalBias = 0.035;
+    s.radius = spec.key.radius;
+    s.intensity = spec.key.shadow;
+    this.sun = key;
+    this.sunKey = '';
+  }
+
+  /** Spend the shadow map on what the camera looks at: the whole campus, or one deck. */
+  private aimSun(): void {
+    const { layout, sun } = this;
+    if (!layout || !sun) return;
+    let [center, half, key] = [new THREE.Vector3(), layout.radius + (layout.campus ? 3 : 1.5), 'all'];
+    if (layout.campus && this.rig.distance < 62) {
+      const t = this.rig.controls.target;
+      const deck = layout.decks.find((d) => Math.hypot(t.x - d.origin.x, t.z - d.origin.z) < d.radius + 1);
+      if (deck) [center, half, key] = [deck.origin, deck.radius + 4, deck.company];
+      else [center, half, key] = [new THREE.Vector3(0, 0, 3), 15, 'hub'];
+    }
+    if (key === this.sunKey) return;
+    this.sunKey = key;
+    const dir = new THREE.Vector3(...this.kit.spec.key.position);
+    const reach = Math.max(dir.length(), half * 2.1);
+    sun.position.copy(center).addScaledVector(dir.normalize(), reach);
+    sun.target.position.copy(center);
+    Object.assign(sun.shadow.camera, { left: -half, right: half, top: half, bottom: -half, near: 1, far: Math.max(70, reach + half * 1.6 + 6) });
+    sun.shadow.camera.updateProjectionMatrix();
+  }
+
+  private disposeStage(): void {
+    // The kits own their materials and textures. All other ones belong to this stage.
+    const shared = new Set<THREE.Material | THREE.Texture>();
+    for (const k of this.kits.values()) for (const m of [...Object.values(k.mats), k.floor, k.platform, k.blob, k.halo, k.beam, k.floor.map, k.platform.map]) if (m) shared.add(m);
+    this.grounds?.dispose();
+    this.dais?.dispose();
+    this.stage.traverse((o) => {
+      if (o instanceof THREE.Mesh || o instanceof THREE.Points) {
+        o.geometry.dispose();
+        for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+          if (shared.has(m)) continue;
+          const { map } = m as THREE.MeshBasicMaterial;
+          if (map && !shared.has(map)) map.dispose();
+          m.dispose();
+        }
+      }
+      if (o instanceof THREE.InstancedMesh || o instanceof THREE.DirectionalLight) o.dispose();
+    });
+    this.stage.clear();
+  }
+
+  // ------------------------------------------------------------------ labels
+  private addPill(c: Character): void {
+    const el = document.createElement('button');
+    el.className = 'pill';
+    el.type = 'button';
+    el.tabIndex = -1;
+    el.innerHTML = '<span class="pill-top"><i class="pill-dot"></i><b></b><em></em></span><span class="pill-act"></span>';
+    this.target(el, { type: 'agent', key: c.agent.key });
+    this.labels.set(c.agent.key, el, { anchor: () => c.anchor, visible: () => this.pillVisible(c), drop: true });
+    this.fillPill(c, el);
+  }
+
+  /** The founder's name, a card for each company and a plate for each department. */
+  private addPlates(company: Company): void {
+    const { founder } = this.dais!;
+    const el = document.createElement('button');
+    el.className = 'founder-tag';
+    el.type = 'button';
+    el.tabIndex = -1;
+    el.textContent = company.founder;
+    this.target(el, { type: 'dais' });
+    this.labels.set('#founder', el, { anchor: () => founder.anchor, visible: () => true, priority: 3 });
+    this.founderTag = el;
+
+    this.companyPlates.clear();
+    this.wingPlates.clear();
+    const layout = this.layout!;
+    for (const g of company.companies) {
+      const to: Selection = { type: 'company', company: g.name };
+      const plate = new CompanyPlate(companyColor(this.theme, g.index), () => this.events.onPick(to));
+      this.target(plate.el, to, false);
+      // The only deck has the founder in the middle, so its card stands on the front rim, where no department is.
+      const at = this.campus?.mast(g.name) ?? polar(-0.46, layout.radius - 0.6, 0.1);
+      this.labels.set(`#c/${g.name}`, plate.el, { anchor: () => at, visible: () => this.overlay === 'all' || (this.overlay === 'auto' && (!this.campus || !this.detailed.has(g.name))), priority: 2, stem: true });
+      this.companyPlates.set(g.name, plate);
+    }
+    for (const view of this.wings) {
+      const { name, company: owner } = view.wing;
+      const to: Selection = { type: 'wing', project: name };
+      const plate = new WingPlate(view.accent, () => this.events.onPick(to));
+      this.target(plate.el, to, false);
+      this.labels.set(`#w/${name}`, plate.el, { anchor: () => view.anchor, visible: () => this.overlay === 'all' || (this.overlay === 'auto' && this.detailed.has(owner)), priority: 1, stem: true });
+      this.wingPlates.set(name, plate);
+    }
+  }
+  private founderTag: HTMLElement | null = null;
+  private companyPlates = new Map<string, CompanyPlate>();
+  private wingPlates = new Map<string, WingPlate>();
+  private targets = new WeakMap<Element, Selection>();
+
+  /** What a label stands for. The pointer code reads it. A click without a pointer comes from assistive tools. */
+  private target(el: HTMLElement, to: Selection, listen = true): void {
+    this.targets.set(el, to);
+    if (listen) el.addEventListener('click', (e) => { if (e.detail === 0) this.events.onPick(to); });
+  }
+
+  private fillPlates(company: Company): void {
+    if (this.founderTag && this.founderTag.textContent !== company.founder) this.founderTag.textContent = company.founder;
+    for (const g of company.companies) this.companyPlates.get(g.name)?.update(g);
+    for (const w of company.wings) this.wingPlates.get(w.name)?.update(w);
+  }
+
+  /** Decide which decks show their departments. */
+  private updateDetail(): void {
+    const layout = this.layout!;
+    if (!layout.campus) {
+      for (const d of layout.decks) this.detailed.add(d.company);
+      return;
+    }
+    const { rig } = this;
+    const { reach, aim } = rig;
+    const home = rig.distance / reach;
+    const atHub = Math.hypot(aim.x, aim.z) < HUB_RADIUS;
+    const hubShot = this.selection?.type === 'dais' || this.selection?.type === 'task';
+    const target = layout.decks.find((d) => Math.hypot(aim.x - d.origin.x, aim.z - d.origin.z) < d.radius * 1.15);
+    for (const d of layout.decks) {
+      const limit = DETAIL[this.detailed.has(d.company) ? 1 : 0];
+      // The deck in the middle of the picture gets the detail. Between two decks, each one counts by its own distance.
+      const near = target ? target === d && reach < limit
+        : !(atHub && hubShot) && reach < limit && rig.camera.position.distanceTo(d.origin) / home < limit;
+      if (near) this.detailed.add(d.company);
+      else this.detailed.delete(d.company);
+    }
+  }
+
+  private pillVisible(c: Character): boolean {
+    if (c.selected) return true;
+    if (this.overlay === 'clean') return false;
+    const { status, project } = c.agent;
+    if (status === 'idle') return !this.rig.atOverview && this.rig.camera.position.distanceTo(c.anchor) < 15;
+    if (this.overlay === 'all') return true;
+    if (status === 'gate' && this.campus && this.nearHub(c)) return !this.detailed.size && this.rig.reach < DETAIL[0];
+    return this.wings.some((w) => w.wing.name === project && this.detailed.has(w.wing.company));
+  }
+
+  private fillPill(c: Character, el?: HTMLElement): void {
+    const a = c.agent;
+    const node = el ?? this.pills.get(a.key);
+    if (!node) return;
+    this.pills.set(a.key, node);
+    const [name, badge, act] = [node.querySelector('b')!, node.querySelector('em')!, node.querySelector<HTMLElement>('.pill-act')!];
+    const text = pillText(a);
+    node.dataset.status = a.status;
+    if (name.textContent !== roleName(a.role)) name.textContent = roleName(a.role);
+    const model = a.status === 'running' ? modelName(a.model) : '';
+    if (badge.textContent !== model) badge.textContent = model;
+    badge.hidden = !model;
+    if (act.textContent !== text) {
+      act.textContent = text;
+      act.classList.remove('swap');
+      void act.offsetWidth;
+      act.classList.add('swap');
+    }
+    act.hidden = !text;
+  }
+  private pills = new Map<string, HTMLElement>();
+
+  /** Give each agent a place that matches its state. `jump` skips the walk. */
+  private sync(jump: boolean): void {
+    const company = this.company!;
+    this.dais!.update(company);
+    this.campus?.update(company);
+    this.fillPlates(company);
+    this.wings.forEach((v) => {
+      const wing = company.wings.find((w) => w.name === v.wing.name);
+      if (wing) v.update(wing, company.agents);
+    });
+    const waiting = [...company.agents.values()].filter((a) => a.status === 'gate');
+    for (const [key, c] of this.characters) {
+      const agent = company.agents.get(key);
+      if (!agent) continue;
+      c.agent = agent;
+      this.fillPill(c);
+      const [spot, mode] = this.placeFor(agent, waiting);
+      if (jump) c.place(spot, mode);
+      else c.go(spot, mode);
+    }
+  }
+
+  private placeFor(a: Agent, waiting: Agent[]): [Spot, Mode] {
+    const desk = this.desks.get(a.key)!;
+    if (a.status !== 'idle') this.lounge.delete(a.key);
+    if (a.status === 'running') return [desk, 'type'];
+    const layout = this.layout!;
+    const deck = layout.decks.find((d) => d.wings.some((w) => w.name === a.project))!;
+    if (a.status === 'gate') {
+      // Whoever needs a decision walks to the founder. On a campus that means over the bridge.
+      const home = (x: Agent) => (layout.campus ? deck.wings.some((w) => w.name === x.project) : x.project === a.project);
+      const mates = waiting.filter(home);
+      const base = layout.campus ? deck.theta : layout.wings.find((w) => w.name === a.project)!.theta;
+      const theta = base + (mates.indexOf(a) - (mates.length - 1) / 2) * (layout.campus ? 0.36 : 0.3);
+      const id = `${a.key}@${theta.toFixed(2)}`;
+      let spot = this.waits.get(id);
+      if (!spot) {
+        const at = (r: number) => polar(theta, r, layout.hubY);
+        this.waits.set(id, (spot = { pos: at(WAIT_RADIUS), yaw: theta + Math.PI, sit: false, exit: [at(RING_RADIUS)], theta, ring: layout.hubRing }));
+      }
+      return [spot, 'present'];
+    }
+    if (a.status === 'idle') {
+      // Idle people take turns: some rest at the desk, some go for a coffee.
+      const h = hash(a.key);
+      const turn = Math.floor(this.time / IDLE_CYCLE + (h % 100) / 100) + h;
+      // On a campus each deck has its own corner. Now and then somebody visits the terrace.
+      const visit = layout.campus && turn % 5 === 0;
+      const { spots } = visit || !layout.campus ? layout.lounge : deck.lounge;
+      const zone = visit || !layout.campus ? 'hub' : deck.company;
+      if (turn % 5 < 3) {
+        let id = this.lounge.get(a.key);
+        if (!id?.startsWith(`${zone}:`)) {
+          this.lounge.delete(a.key);
+          const taken = new Set(this.lounge.values());
+          const i = spots.findIndex((_, k) => !taken.has(`${zone}:${k}`));
+          id = i >= 0 ? `${zone}:${i}` : undefined;
+          if (id) this.lounge.set(a.key, id);
+        }
+        if (id) {
+          const i = Number(id.slice(zone.length + 1));
+          return [spots[i], spots[i].sit ? 'sit' : i === 5 ? 'stand' : 'mug'];
+        }
+      } else this.lounge.delete(a.key);
+    }
+    return [desk, 'sit'];
+  }
+
+  private nearHub(c: Character): boolean {
+    return !c.walking && Math.hypot(c.group.position.x, c.group.position.z) < RING_RADIUS + 0.5;
+  }
+
+  /** Who the founder looks at: the open task first, then each waiting person in turn, then a dossier. */
+  private founderGaze(): THREE.Vector3 | null {
+    const company = this.company!;
+    if (!company.gates.length && !company.approvals.length) return null;
+    const waiting = [...this.characters.values()].filter((c) => c.agent.status === 'gate' && this.nearHub(c));
+    const open = this.selection?.type === 'task' ? this.selection.task : this.hovered?.type === 'task' ? this.hovered.task : null;
+    if (open) {
+      const envoy = waiting.find((c) => c.agent.gateTasks.some((t) => t.id === open));
+      return envoy?.group.position ?? this.dais!.dossier(open);
+    }
+    if (waiting.length) {
+      const yaw = this.dais!.founder.group.rotation.y;
+      waiting.sort((a, b) => a.spot.theta - b.spot.theta);
+      // Start with the nearest one, and change every ten seconds.
+      const beat = Math.floor(this.time / 10);
+      if (beat !== this.gazeBeat || !waiting.some((c) => c.agent.key === this.gaze)) {
+        const at = waiting.findIndex((c) => c.agent.key === this.gaze);
+        const near = waiting.reduce((best, c, i) => (Math.abs(wrap(c.spot.theta - yaw)) < Math.abs(wrap(waiting[best].spot.theta - yaw)) ? i : best), 0);
+        this.gaze = waiting[at < 0 ? near : (at + 1) % waiting.length].agent.key;
+        this.gazeBeat = beat;
+      }
+      return waiting.find((c) => c.agent.key === this.gaze)!.group.position;
+    }
+    return company.gates[0] ? this.dais!.dossier(company.gates[0].task.id) : null;
+  }
+  private gaze = '';
+  private gazeBeat = -1;
+
+  private pointOf(who: string): THREE.Vector3 {
+    const c = this.characters.get(who);
+    return c ? c.group.position.clone().setY(c.group.position.y + 1.25) : new THREE.Vector3(0, this.layout!.hubY + 2.1, 0);
+  }
+
+  private colorOf(t: { project: string; to: string; toState?: string }): string {
+    if (t.to === 'dais' && t.toState && !/done|cancel/.test(t.toState)) return this.kit.spec.glow.attention;
+    return this.wings.find((w) => w.wing.name === t.project)?.accent ?? this.kit.spec.glow.calm;
+  }
+
+  // ------------------------------------------------------------------ pointer
+  private bindPointer(): void {
+    const el = this.renderer.domElement;
+    const aim = (e: PointerEvent) => {
+      const r = el.getBoundingClientRect();
+      this.pointer.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    };
+    el.addEventListener('pointermove', (e) => {
+      aim(e);
+      // A finger does not hover.
+      this.pointerMoved = this.pointerInside = e.pointerType !== 'touch';
+    });
+    el.addEventListener('pointerleave', () => {
+      this.pointerInside = false;
+      this.setHover(null);
+    });
+    el.addEventListener('pointerdown', (e) => { this.down = { x: e.clientX, y: e.clientY, plate: null }; });
+    el.addEventListener('pointercancel', () => { this.down = null; });
+    el.addEventListener('pointerup', (e) => {
+      const d = this.down;
+      this.down = null;
+      if (!d || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 5 || e.button !== 0) return;
+      aim(e);
+      this.events.onPick(d.plate ?? this.hit());
+    });
+
+    // Labels give their pointer to the canvas. It captures the pointer, so a drag turns the camera and a click still picks the label.
+    const root = this.labelRoot;
+    const under = (e: Event): Selection | null => {
+      for (let n = e.target as Element | null; n && n !== root; n = n.parentElement) {
+        const to = this.targets.get(n);
+        if (to) return to;
+      }
+      return null;
+    };
+    root.addEventListener('pointerdown', (e) => {
+      const plate = under(e);
+      if (!plate) return;
+      e.preventDefault();
+      el.dispatchEvent(new PointerEvent('pointerdown', e));
+      if (this.down) this.down.plate = plate;
+    });
+    root.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      el.dispatchEvent(new WheelEvent('wheel', e));
+    }, { passive: false });
+    root.addEventListener('contextmenu', (e) => e.preventDefault());
+    root.addEventListener('pointerover', (e) => { if (e.pointerType !== 'touch' && !this.down) this.setHover(under(e)); });
+    root.addEventListener('pointerleave', () => this.setHover(null));
+  }
+
+  private hit(): Selection | null {
+    this.ray.setFromCamera(this.pointer, this.rig.camera);
+    const targets: THREE.Object3D[] = [...this.characters.values()].map((c) => c.pick);
+    for (const w of this.wings) targets.push(...w.pickables);
+    if (this.dais) targets.push(...this.dais.pickables);
+    if (this.campus) targets.push(...this.campus.pickables);
+    const hits = this.ray.intersectObjects(targets, false);
+    const rank = (s: Selection) => ['task', 'agent', 'dais', 'wing', 'company'].indexOf(s.type);
+    // The dais volume wraps the dossiers, so a more specific target wins over a nearer wrapper.
+    const best = hits.map((h) => h.object.userData as Selection).sort((a, b) => rank(a) - rank(b))[0];
+    return best ? { ...best } : null;
+  }
+
+  private setHover(s: Selection | null): void {
+    if (sameTarget(s, this.hovered)) return;
+    this.hovered = s;
+    this.events.onHover(s);
+    this.renderer.domElement.style.cursor = s ? 'pointer' : 'grab';
+  }
+
+  private resize(): void {
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    this.size = { w, h };
+    const ratio = Math.min(devicePixelRatio || 1, [1, 1.35, 2][this.quality]);
+    this.renderer.setPixelRatio(ratio);
+    this.renderer.setSize(w, h);
+    this.composer.setPixelRatio(ratio);
+    this.composer.setSize(w, h);
+    this.rig.resize(w, h);
+  }
+
+  // ------------------------------------------------------------------ frame
+  private frame(ms: number): void {
+    // An unfocused window renders every second frame. The page often stays open all day.
+    if (!document.hasFocus() && (this.skip = !this.skip)) return;
+    const raw = (ms - this.last) / 1000;
+    this.last = ms;
+    const dt = Math.min(0.05, Math.max(0.001, raw));
+    this.time += dt;
+    if (!this.layout) return;
+    this.govern(raw);
+    const calm = this.reduced.matches;
+
+    if (this.pointerMoved && this.pointerInside && !this.down) {
+      this.pointerMoved = false;
+      this.setHover(this.hit());
+    }
+    const { hovered: h, selection: s } = this;
+    for (const [key, c] of this.characters) {
+      c.highlight = h?.type === 'agent' && h.key === key;
+      c.selected = s?.type === 'agent' && s.key === key;
+      c.tick(dt, this.time, calm);
+    }
+    for (const w of this.wings) {
+      const name = w.wing.name;
+      w.highlighted = (h?.type === 'wing' && h.project === name) || (s?.type === 'wing' && s.project === name);
+      w.tick(dt, this.time, this.rig.camera, (key) => this.characters.get(key)!.atDesk(this.desks.get(key)!));
+    }
+    const { founder } = this.dais!;
+    if (!founder.deciding) founder.attend(this.founderGaze());
+    founder.highlight = h?.type === 'dais';
+    founder.selected = s?.type === 'dais';
+    founder.tick(dt, this.time, calm);
+    if (this.campus) {
+      this.campus.highlighted = h?.type === 'company' ? h.company : s?.type === 'company' ? s.company : null;
+      this.campus.face(this.rig.camera);
+    }
+    this.dais!.hovered = h?.type === 'task' ? h.task : s?.type === 'task' ? s.task : null;
+    this.dais!.tick(dt, this.time, calm);
+    this.grounds!.tick(dt, calm ? 0 : this.time);
+    this.packets!.tick(dt);
+    if (this.ambient && this.time > this.nextAmbient) this.ambientPacket();
+
+    this.rig.tick(dt);
+    this.aimSun();
+    this.haze();
+    this.rig.camera.updateMatrixWorld();
+    this.updateDetail();
+    const { left, right } = this.rig.covered;
+    // The company switcher takes a second row at the top. The dock takes one at the bottom.
+    this.labels.tick(dt, this.rig.camera, this.size, { left: left + 8, right: this.size.w - right - 8, top: (this.campus ? 114 : 66) + this.headroom, bottom: this.size.h - 62 });
+    this.composer.render(dt);
+  }
+
+  /** The fog of one deck would hide a campus, so it moves out with the camera. */
+  private haze(): void {
+    const { fog } = this.scene;
+    const { spec } = this.kit;
+    if (!(fog instanceof THREE.Fog) || !spec.fog || !this.campus) return;
+    const d = this.rig.distance;
+    fog.near = Math.max(spec.fog.near, d + this.layout!.radius * 0.35);
+    fog.far = fog.near + (spec.fog.far - spec.fog.near) * (1 + d / 90);
+  }
+
+  private ambientPacket(): void {
+    this.nextAmbient = this.time + 2.6 + Math.random() * 3.4;
+    const busy = [...this.characters.values()].filter((c) => c.agent.status === 'running' && !c.walking);
+    const from = busy[Math.floor(Math.random() * busy.length)];
+    if (!from) return;
+    const mates = [...this.characters.values()].filter((c) => c !== from && c.agent.project === from.agent.project && !c.walking);
+    const mate = mates[Math.floor(Math.random() * mates.length)];
+    const to = mate && Math.random() < 0.75 ? mate.agent.key : 'dais';
+    this.packets!.send(this.pointOf(from.agent.key), this.pointOf(to), this.colorOf({ project: from.agent.project, to }));
+  }
+
+  /** Step the quality down when the machine cannot hold a smooth frame rate. */
+  private govern(raw: number): void {
+    if (this.quality === 0 || this.time < 4 || !document.hasFocus()) return;
+    this.slowFrames = raw > 0.034 && raw < 0.4 ? this.slowFrames + 1 : Math.max(0, this.slowFrames - 0.5);
+    if (this.slowFrames < 80) return;
+    this.slowFrames = 0;
+    this.quality--;
+    this.grounds?.setReflections(this.quality > 0);
+    this.resize();
+  }
+
+  /** For tests and for the debug console. */
+  stats() {
+    const { render, memory } = this.renderer.info;
+    this.renderer.info.autoReset = false;
+    this.renderer.info.reset();
+    this.composer.render(0);
+    const { calls, triangles } = render;
+    this.renderer.info.autoReset = true;
+    return { calls, triangles, geometries: memory.geometries, textures: memory.textures, quality: this.quality };
+  }
+}
+
+/** An angle in the range from -PI to PI. */
+const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+
+function pillText(a: Agent): string {
+  if (a.pendingApproval) return a.pendingApproval.kind === 'command' ? 'Needs command approval' : 'Needs permission in T3';
+  if (a.status === 'running') return a.activity || a.taskId || 'Working';
+  if (a.status === 'gate') return a.gateTasks.length > 1 ? `${a.gateTasks.length} decisions for you` : `Needs you: ${sentence(a.gateTasks[0]?.status)}`;
+  if (a.status === 'over') return 'Over budget';
+  if (a.status === 'cooling') return `${a.provider ?? 'Provider'} is cooling down`;
+  if (a.status === 'blocked') return `Blocked by ${a.tasks[0]?.blocked_on ?? 'another task'}`;
+  return a.tasks.length ? `${a.tasks.length} in the queue` : '';
+}
