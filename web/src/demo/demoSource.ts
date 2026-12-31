@@ -1,8 +1,9 @@
 import type {
-  ActionResult, AddTaskBody, DataSource, Edge, EdgePrompt, EdgesResponse, FeedEvent, FireBody, Machine, MachineResponse, ProjectSnapshot,
+  ActionResult, AddTaskBody, DataSource, Edge, EdgePrompt, EdgesResponse, FeedEvent, FireBody, Machine, MachineEdge, MachineResponse, ProjectSnapshot,
   ProjectStatsToday, RunDetail, RunItem, RunStep, Series, Settings, Snapshot, TaskItem,
 } from '../types';
-import { activities, buildHistory, buildProjects, gateStats, historicDetail, openingRuns, spendHistory, stamp, stepsFor, summaries, type DemoProject } from './demoData';
+import { activities, buildHistory, buildProjects, gateStats, historicDetail, openingLinks, openingRuns, spendHistory, stamp, stepsFor, summaries, type DemoProject } from './demoData';
+import { DemoUsage } from './demoUsage';
 
 /**
  * A small state machine engine for Demo mode. It follows the same rules as harness/machine.py:
@@ -17,6 +18,8 @@ const MAX_RUNNING = 6;
 const MAX_GATES = 6;
 const CLAIMS = ['claim'];
 const TICK_MS = 2000;
+/** An idle scheduler still ticks this often. A tick that starts a run comes at once. */
+const HEARTBEAT_MS = 30_000;
 const PRIORITY = ['critical', 'high', 'medium', 'low'];
 
 interface LiveRun {
@@ -83,6 +86,9 @@ export class DemoSource implements DataSource {
   private projects: DemoProject[];
   private history: RunItem[];
   private live: LiveRun[] = [];
+  private links = openingLinks.map((l): [string, string, string] => [...l]);
+  private usage: DemoUsage;
+  private lastTick: { at: number; text: string };
   private paused = false;
   private metricsAt = stamp(Date.now() - 12 * 60_000);
   private nextRunId = 1900;
@@ -98,6 +104,7 @@ export class DemoSource implements DataSource {
     const now = Date.now();
     this.projects = buildProjects(now);
     this.history = buildHistory(this.projects, now, this.rnd);
+    this.usage = new DemoUsage(now);
     openingRuns.forEach((o, i) => {
       const project = this.projects.find((p) => p.name === o.project)!;
       const task = project.tasks.find((t) => t.id === o.task)!;
@@ -108,6 +115,7 @@ export class DemoSource implements DataSource {
       });
     });
     this.log = this.openingLog();
+    this.lastTick = { at: now - 12_000, text: this.idleText() };
   }
 
   start(onSnapshot: (s: Snapshot) => void, onStatus: (ok: boolean) => void): void {
@@ -140,19 +148,62 @@ export class DemoSource implements DataSource {
     return out.reverse();
   }
 
-  private record(p: DemoProject, agent: string, kind: FeedEvent['kind'], message: string, now: number, task: TaskItem | null, run: LiveRun | null = null): void {
-    const e: FeedEvent = { id: this.nextEvent++, ts: stamp(now), kind, project: p.name, company: p.company, agent, run_id: run?.id ?? null, task_id: task?.id ?? null, message };
+  private record(p: DemoProject, agent: string, kind: FeedEvent['kind'], message: string, now: number, task: TaskItem | null, run: LiveRun | null = null, move: Partial<FeedEvent> = {}): void {
+    const e: FeedEvent = { id: this.nextEvent++, ts: stamp(now), kind, project: p.name, company: p.company, agent, run_id: run?.id ?? null, task_id: task?.id ?? null, message, ...move };
     this.log.unshift(e);
     this.log.length = Math.min(this.log.length, 240);
     run?.events.push({ id: e.id, ts: e.ts, kind, message });
   }
 
-  /** Move a task along an edge and write it to the log, as `dais fire` does. */
-  private transition(p: DemoProject, task: TaskItem, e: { verb: string; to: string }, actor: string, now: number, run: LiveRun | null = null): void {
+  /** Move a task along an edge, write it to the log and run the effects of the edge, as `dais fire` does. */
+  private transition(p: DemoProject, task: TaskItem, e: MachineEdge, actor: string, now: number, run: LiveRun | null = null): void {
     const from = task.status;
-    this.move(task, e.to, now);
-    run?.transitions.push({ ts: stamp(now), task_id: task.id, verb: e.verb, from_state: from, to_state: e.to, actor });
-    this.record(p, actor, actor === 'founder' ? 'transition' : 'fire', `${words(e.verb)}: ${words(from)} → ${words(e.to)}`, now, task, run);
+    const limit = !!e.bounce && this.countFire(task, e.verb) > e.bounce.after;
+    const to = limit ? e.bounce!.to : e.to;
+    this.move(task, to, now);
+    const move = { verb: e.verb, from_state: from, to_state: to, actor };
+    run?.transitions.push({ ts: stamp(now), task_id: task.id, ...move });
+    this.record(p, actor, run ? 'fire' : 'transition', `${words(e.verb)}: ${words(from)} → ${words(to)}`, now, task, run, move);
+    // At the bounce limit the founder decides, so the edge has no effects.
+    if (!limit) this.applyEffects(p, task, e, now);
+  }
+
+  private applyEffects(p: DemoProject, task: TaskItem, e: MachineEdge, now: number): void {
+    const { spawn, then } = e.effect ?? {};
+    if (spawn) {
+      const title = spawn.template === 'fix' ? `[fix] ${task.title.replace(/^\[fix\] /, '')}` : task.title;
+      const child = this.create(p, title, spawn.initial, task.priority, now);
+      this.links.push([task.id, child.id, spawn.rel === 'blocks_parent' ? 'blocks_parent' : 'spawned_from']);
+    }
+    // A release closes the tasks that it encompasses: `encompassed:approved->done`.
+    const [, childFrom, childTo] = /^encompassed:(\w+)->(\w+)$/.exec(then ?? '') ?? [];
+    const close = childFrom && p.machine.edges.find((x) => x.from === childFrom && x.to === childTo && x.by === 'system');
+    if (close) for (const kid of this.children(task.id, 'encompasses')) if (kid.t.status === childFrom) this.transition(kid.p, kid.t, close, 'system', now);
+  }
+
+  /** The tasks at the other end of the links of one kind. */
+  private children(parent: string, rel: string): { p: DemoProject; t: TaskItem }[] {
+    const ids = this.links.filter(([from, , r]) => from === parent && r === rel).map(([, id]) => id);
+    return this.projects.flatMap((p) => p.tasks.filter((t) => ids.includes(t.id)).map((t) => ({ p, t })));
+  }
+
+  /** Count a verb with a bounce limit. A task and all of its fixes share one count. */
+  private countFire(task: TaskItem, verb: string): number {
+    let root = task.id;
+    for (let up: string | undefined = root; up; up = this.links.find(([, id, rel]) => id === up && rel === 'blocks_parent')?.[0]) root = up;
+    const key = `${root}|${verb}`;
+    const n = (this.fires.get(key) ?? 0) + 1;
+    this.fires.set(key, n);
+    return n;
+  }
+  private fires = new Map<string, number>();
+
+  private beat(now: number, text: string): void {
+    this.lastTick = { at: now, text };
+  }
+
+  private idleText(): string {
+    return this.live.length >= MAX_RUNNING ? `All ${MAX_RUNNING} parallel runs are in use` : 'Nothing is ready to start';
   }
 
   // ------------------------------------------------------------------ simulation
@@ -167,7 +218,9 @@ export class DemoSource implements DataSource {
       }
       if (now >= r.endsAt) this.finish(r, now);
     }
-    if (!this.paused) this.dispatch(now);
+    if (this.paused) return;
+    this.dispatch(now);
+    if (now - this.lastTick.at >= HEARTBEAT_MS) this.beat(now, this.idleText());
   }
 
   private move(task: TaskItem, to: string, now = Date.now()): void {
@@ -185,8 +238,6 @@ export class DemoSource implements DataSource {
     const allowed = options.filter((e) => bandOf(m, e.to) !== 'NEEDS YOU' || gates < MAX_GATES);
     const edge = allowed.length > 1 && this.rnd() < 0.16 ? allowed[1] : allowed[0];
     if (edge) this.transition(r.project, r.task, edge, r.role, now, r);
-    // A failed QA pass returns to the queue once its fix lands; the demo shortens that loop.
-    if (r.task.status === 'blocked') this.move(r.task, 'ready', now);
     const tokens = Math.round((50 + this.rnd() * 190) * 1000);
     const cfg = r.project.roles[r.role];
     this.record(r.project, r.role, 'end', summaries[r.role], now, r.task, r);
@@ -196,11 +247,12 @@ export class DemoSource implements DataSource {
       task_id: r.task.id, task_ids: [r.task.id], input_tokens: tokens, cost_usd: cfg.provider === 'claudeAgent' ? tokens * 4.2e-6 : null,
     };
     this.history.unshift(run);
+    this.usage.spend(cfg.provider);
     this.details.set(r.id, { run, events: r.events, tasks: [{ task_id: r.task.id, verb: edge?.verb ?? null }], transitions: r.transitions });
-    this.unblock();
+    this.unblock(now);
   }
 
-  private unblock(): void {
+  private unblock(now: number): void {
     for (const p of this.projects) {
       for (const t of p.tasks) {
         if (!t.blocked_on) continue;
@@ -209,6 +261,12 @@ export class DemoSource implements DataSource {
         t.blocked = open;
         t.blocked_status = open ? dep!.status : null;
         if (!open) t.blocked_on = null;
+      }
+      // A task in a blocked state goes on when its fixes land. Releases are rare here, so an approved fix is enough.
+      for (const t of p.tasks) {
+        const edge = p.machine.edges.find((e) => e.from === t.status && e.by === 'system' && e.guards?.includes('unblocked'));
+        const blockers = edge ? this.children(t.id, 'blocks_parent') : [];
+        if (edge && blockers.length && blockers.every((b) => ['approved', 'done', 'cancelled'].includes(b.t.status))) this.transition(p, t, edge, 'system', now);
       }
     }
   }
@@ -233,6 +291,7 @@ export class DemoSource implements DataSource {
       endsAt: now + 26_000 + this.rnd() * 34_000, step: Math.floor(this.rnd() * 3), nextStepAt: now + 3000,
     };
     this.live.push(run);
+    this.beat(now, `dispatched ${pick.p.name}/${pick.role} (run #${run.id}, task ${pick.t.id})`);
     this.record(pick.p, pick.role, 'start', `Picked up “${pick.t.title}”`, now, pick.t, run);
     // Claiming a queued task moves it to its working state, as `claim` does in the real engine.
     const claim = pick.p.machine.edges.find((e) => e.from === pick.t.status && CLAIMS.includes(e.verb));
@@ -246,7 +305,10 @@ export class DemoSource implements DataSource {
     p.backlog.push(item);
     this.create(p, item.title, item.status, item.priority, now);
     const old = p.tasks.filter((t) => ['done', 'cancelled'].includes(t.status));
-    if (old.length > 12) p.tasks.splice(p.tasks.indexOf(old[0]), 1);
+    if (old.length > 12) {
+      p.tasks.splice(p.tasks.indexOf(old[0]), 1);
+      this.links = this.links.filter(([a, b]) => a !== old[0].id && b !== old[0].id);
+    }
   }
 
   private openCount(p: DemoProject): number {
@@ -301,6 +363,7 @@ export class DemoSource implements DataSource {
   snapshot(): Snapshot {
     const now = Date.now();
     const spent = this.todayTokens().tokens;
+    const tick = (text: string) => ({ ts: stamp(this.lastTick.at), text, age_min: Math.floor((now - this.lastTick.at) / 60_000) });
     const projects = this.projects.map((p): ProjectSnapshot => {
       const by: Record<string, TaskItem[]> = {};
       for (const t of p.tasks) (by[t.status] ??= []).push({ ...t });
@@ -315,15 +378,16 @@ export class DemoSource implements DataSource {
         }),
         tasks_by_status: by, bands: bandsOf(p.machine), machine: p.machine,
         recent_runs: this.history.filter((r) => r.project === p.name).slice(0, 12),
-        last_tick: this.live.some((r) => r.project === p) ? null : { ts: stamp(now), text: this.idleReason(p), age_min: 0 }, pending_learnings: p.name === 'sundial-app' ? 2 : 0,
+        last_tick: this.live.some((r) => r.project === p) ? null : tick(this.idleReason(p)), pending_learnings: p.name === 'sundial-app' ? 2 : 0,
         yolo: null, metrics: { updated_at: this.metricsAt, items: p.metrics }, stats_today: this.statsToday(p),
       };
     });
     return {
       ts: stamp(now), workspace: 'demo-portfolio', founder: { name: 'You' }, recent_feed: this.log.slice(0, 30), mode: 'demo', t3_connected: true, projects,
-      recent_runs: this.history.slice(0, 30), links: [], gates: this.gateCount(), cooling: [],
+      recent_runs: this.history.slice(0, 30), links: this.links.map((l): [string, string, string] => [...l]), gates: this.gateCount(), cooling: [],
       budget: { limit: 14_000_000, unit: 'tokens', spent, over: false },
-      last_tick: null, watch: { state: this.paused ? 'paused' : 'running', interval: 60, parallel: MAX_RUNNING }, over_budget: [],
+      t3_usage: this.usage.snapshot(now, midnight(), this.history, this.live.map((r) => r.project.roles[r.role].provider)),
+      last_tick: tick(this.lastTick.text), watch: { state: this.paused ? 'paused' : 'running', interval: HEARTBEAT_MS / 1000, parallel: MAX_RUNNING }, over_budget: [],
     };
   }
 
@@ -348,7 +412,7 @@ export class DemoSource implements DataSource {
     const { p, t } = this.find(id);
     const lines = [`▌ ${t.id} — ${t.title}`, `  ${t.status.replace(/_/g, ' ')} in ${p.name}`, `  priority ${t.priority}`, ''];
     if (t.status === 'release_review') {
-      const kids = p.tasks.filter((x) => x.status === 'approved');
+      const kids = this.children(t.id, 'encompasses').map((c) => c.t);
       lines.push(`  encompasses ${kids.length} tasks:`, ...kids.map((k) => `   • ${k.id}  ${k.title}`), '',
         '  migration', '   0042_sync_cursor.sql adds one nullable column and one index', '   Rollback: drop the index, then the column', '',
         '  checks', '   ✓ ci green      1,284 tests', '   ✓ bundle budget 212 KB of 240 KB', '   ✓ staging soak  6 h, 0 sync errors', '');
@@ -402,7 +466,7 @@ export class DemoSource implements DataSource {
 
   async settings(): Promise<Settings> {
     return {
-      workspace: { name: 'demo-portfolio', parallel: String(MAX_RUNNING), notify: true, daily_budget: '14M tokens', quiet_hours: '23:00-07:00' },
+      workspace: { name: 'demo-portfolio', parallel: String(MAX_RUNNING), notify: true, daily_budget: '14M tokens', min_remaining_pct: 10, quiet_hours: '23:00-07:00' },
       accounts: [
         { name: 'claudeAgent', provider: 'claudeAgent', kind: 't3' },
         { name: 'antigravity', provider: 'antigravity', kind: 't3' },
@@ -452,12 +516,11 @@ export class DemoSource implements DataSource {
         if (!body.verify?.includes(chk)) throw new Error(`The check ${chk} must pass.`);
       }
     }
-    const spawn = e.effect?.spawn;
     if (body.notes) t.notes = [t.notes, `founder: ${body.notes}`].filter(Boolean).join('\n');
     this.live = this.live.filter((r) => r.task !== t);
-    this.transition(p, t, e, 'founder', Date.now());
-    if (spawn) this.create(p, t.title, spawn.initial, t.priority);
-    if (e.verb === 'greenlight') for (const x of p.tasks) if (x.status === 'approved') this.move(x, 'done');
+    const now = Date.now();
+    this.transition(p, t, e, 'founder', now);
+    this.unblock(now);
     this.emit(this.snapshot());
     return { ok: true, output: `${t.id}: ${e.from} to ${e.to}` };
   }
@@ -478,8 +541,11 @@ export class DemoSource implements DataSource {
   }
 
   async loop(action: 'pause' | 'resume' | 'tick'): Promise<ActionResult> {
-    if (action === 'tick') this.dispatch(Date.now());
-    else this.paused = action === 'pause';
+    if (action === 'tick') {
+      const now = Date.now();
+      this.beat(now, this.idleText());
+      this.dispatch(now);
+    } else this.paused = action === 'pause';
     this.emit(this.snapshot());
     return { ok: true };
   }

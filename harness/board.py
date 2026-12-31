@@ -417,8 +417,8 @@ def recent_feed(conn, root=HOME, limit=30, company=None, project=None):
 
     try:
         trows = conn.execute(
-            "SELECT id, ts, project, task_id, verb, from_state, to_state, actor "
-            "FROM task_events ORDER BY ts DESC, id DESC LIMIT ?",
+            "SELECT id, at AS ts, project, task_id, verb, from_state, to_state, actor "
+            "FROM task_events ORDER BY at DESC, id DESC LIMIT ?",
             (limit * 2,),
         ).fetchall()
         for r in trows:
@@ -437,6 +437,10 @@ def recent_feed(conn, root=HOME, limit=30, company=None, project=None):
                 "run_id": None,
                 "task_id": r["task_id"],
                 "message": f"{r['task_id']}: {r['from_state']} --{r['verb']}--> {r['to_state']}",
+                "verb": r["verb"],
+                "from_state": r["from_state"],
+                "to_state": r["to_state"],
+                "actor": r["actor"] or "system",
             })
     except sqlite3.Error:
         pass

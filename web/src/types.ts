@@ -103,6 +103,11 @@ export interface FeedEvent {
   run_id?: number | null;
   task_id?: string | null;
   message: string;
+  /** Only a state change has the next four. An older server sends none of them. */
+  verb?: string | null;
+  from_state?: string | null;
+  to_state?: string | null;
+  actor?: string | null;
 }
 
 export interface RoleConfig {
@@ -123,6 +128,8 @@ export interface MachineEdge {
   effect?: Record<string, any>;
   note?: string;
   yolo?: boolean;
+  /** After this many fires on one task and its fixes, the next fire goes to this state instead. */
+  bounce?: { after: number; to: string };
 }
 
 export interface Machine {

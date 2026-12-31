@@ -172,6 +172,75 @@ class WebTest(unittest.TestCase):
         self.assertGreaterEqual(len(feed["events"]), 2)
         self.assertTrue(all(e["company"] == "Nimbus" for e in feed["events"]))
 
+    def _assert_transition(self, event, tid, verb, from_state, to_state, actor):
+        """One feed entry for one fired edge. `ts` must be a real stamp: the column is `at`, not `ts`."""
+        self.assertRegex(event["ts"] or "", r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$")
+        self.assertEqual(
+            {k: event[k] for k in ("kind", "project", "task_id", "verb", "from_state", "to_state", "actor", "agent")},
+            {"kind": "transition", "project": "demo", "task_id": tid, "verb": verb,
+             "from_state": from_state, "to_state": to_state, "actor": actor, "agent": actor},
+        )
+
+    def test_feed_has_founder_transitions_from_migrated_db(self):
+        import board as B
+        _dais(self.root, "task", "add", "demo", "Feed gate", "--id", "feed-1", "--status", "proposal_review")
+        code, r = self._post("/api/fire", {"task": "feed-1", "verb": "request_changes"})
+        self.assertEqual(code, 200, r)
+        want = ("feed-1", "request_changes", "proposal_review", "proposed", "founder")
+
+        # The unit, the endpoint and the snapshot all read the same query.
+        conn = self.web._conn(self.root)
+        try:
+            direct = B.recent_feed(conn, root=self.root, limit=200)
+        finally:
+            conn.close()
+        for events in (direct, self._get("/api/feed?limit=200")["events"], self._get("/api/snapshot")["recent_feed"]):
+            hits = [e for e in events if e["kind"] == "transition" and e["task_id"] == "feed-1"]
+            self.assertEqual(len(hits), 1)
+            self._assert_transition(hits[0], *want)
+        self.assertEqual(direct, sorted(direct, key=lambda e: (e["ts"], e["id"]), reverse=True))
+
+    def test_feed_limit_keeps_the_newest_transitions(self):
+        import board as B
+        _dais(self.root, "task", "add", "demo", "Feed order", "--id", "feed-2", "--status", "proposal_review")
+        conn = self.web._conn(self.root)
+        try:
+            # Uncommitted rows: the shared sandbox stays clean. The newest stamp has the lowest id.
+            for verb, at in (("newest", "2999-01-03 00:00:00"), ("middle", "2999-01-02 00:00:00"), ("oldest", "2999-01-01 00:00:00")):
+                conn.execute("INSERT INTO task_events(task_id,project,verb,from_state,to_state,actor,at) "
+                             "VALUES('feed-2','demo',?,'a','b','founder',?)", (verb, at))
+            self.assertEqual([e["verb"] for e in B.recent_feed(conn, root=self.root, limit=1)], ["newest"])
+            self.assertEqual([e["verb"] for e in B.recent_feed(conn, root=self.root, limit=3)], ["newest", "middle", "oldest"])
+        finally:
+            conn.rollback()
+            conn.close()
+
+    def test_run_detail_has_the_transitions_of_that_run_only(self):
+        import mcp_server as MCP
+        for tid in ("run-t1", "run-t2"):
+            _dais(self.root, "task", "add", "demo", f"Work {tid}", "--id", tid, "--status", "ready")
+        rid = MCP.call_tool("dais_run_start", {"project": "demo", "role": "engineer", "task_id": "run-t1"}, root=self.root)["run_id"]
+        MCP.call_tool("dais_fire", {"task_id": "run-t1", "verb": "claim", "actor": "engineer", "run_id": rid}, root=self.root)
+        MCP.call_tool("dais_run_end", {"run_id": rid, "status": "succeeded", "summary": "Claimed it."}, root=self.root)
+
+        conn = sqlite3.connect(os.path.join(self.root, "dais.db"))
+        # Out of range on each side, and one by another actor inside the range.
+        for actor, shift in (("engineer", "-1 hour"), ("engineer", "+1 hour"), ("qa", "+0 seconds")):
+            conn.execute("INSERT INTO task_events(task_id,project,verb,from_state,to_state,actor,at) "
+                         "VALUES('run-t2','demo','claim','ready','doing',?,datetime('now',?))", (actor, shift))
+        conn.commit()
+        conn.close()
+
+        detail = self._get(f"/api/run/{rid}")
+        self.assertEqual(len(detail["transitions"]), 1, detail["transitions"])
+        t = detail["transitions"][0]
+        self.assertTrue(detail["run"]["started_at"] <= t["ts"] <= detail["run"]["ended_at"])
+        self.assertEqual((t["task_id"], t["verb"], t["from_state"], t["to_state"], t["actor"]),
+                         ("run-t1", "claim", "ready", "doing", "engineer"))
+        self._assert_transition(
+            next(e for e in self._get("/api/feed?limit=200")["events"] if e["kind"] == "transition" and e["task_id"] == "run-t1"),
+            "run-t1", "claim", "ready", "doing", "engineer")
+
     def test_metrics_and_stats_today_on_snapshot(self):
         code, r = self._post("/api/metrics", {
             "project": "demo",

@@ -2,6 +2,7 @@ import { fetchSnapshot, isEmptySnapshot, LiveSource } from '../api/live';
 import { DemoSource } from '../demo/demoSource';
 import { allTasks, buildCompany, companyOfProject, diffTransitions, findTask, type Company, type Transition } from '../model/company';
 import { compact, money, parseTs, roleName, words } from '../model/format';
+import { MomentBus } from '../model/moments';
 import { companyColor } from '../scene/themes';
 import { sameTarget, World, type Selection } from '../scene/world';
 import type { DataSource, OverlayMode, Snapshot, ThemeName } from '../types';
@@ -32,6 +33,8 @@ const store = {
 
 /** Wires the data source, the 3D world and the HUD together. */
 export class App {
+  /** Everything that happens on the floor. Subscribe here instead of comparing snapshots. */
+  readonly moments = new MomentBus();
   private world: World | null = null;
   private source: DataSource | null = null;
   private company: Company | null = null;
@@ -150,6 +153,7 @@ export class App {
     this.source?.stop();
     this.source = source;
     this.company = null;
+    this.moments.reset();
     this.events = [];
     this.cost = null;
     this.log.clear();
@@ -177,13 +181,14 @@ export class App {
   private receive(s: Snapshot): void {
     const next = buildCompany(s);
     const moves = this.company ? diffTransitions(this.company, next) : [];
+    const moments = this.moments.detect(this.company, next);
     if (this.company) this.logEvents(this.company, next, moves);
     else this.seedEvents(next);
     this.company = next;
     this.log.receive(next);
     document.body.classList.toggle('campus', next.campus);
     if (this.source?.kind === 'live' && this.connected) this.showNotice(isEmptySnapshot(s) ? 'empty' : null);
-    this.world?.setCompany(next, moves);
+    this.world?.setCompany(next, moves, moments);
     this.paintBar();
     this.paintDock();
     this.paintSwitcher();
@@ -192,6 +197,8 @@ export class App {
     this.ops.refresh();
     this.peek.refresh();
     this.stats.onSnapshot();
+    // Last, so that each subscriber finds the floor and the panels up to date.
+    this.moments.emit(moments);
   }
 
   // ------------------------------------------------------------------ selection

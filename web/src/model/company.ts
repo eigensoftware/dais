@@ -1,4 +1,4 @@
-import type { FeedEvent, Machine, PendingApproval, ProjectSnapshot, RoleConfig, RunItem, RunningItem, Snapshot, TaskItem } from '../types';
+import type { FeedEvent, Machine, MachineEdge, PendingApproval, ProjectSnapshot, RoleConfig, RunItem, RunningItem, Snapshot, TaskItem } from '../types';
 
 /** Everything the 3D world and the HUD derive from a snapshot. Pure functions, no DOM. */
 
@@ -80,6 +80,12 @@ export const statusLabel: Record<AgentStatus, string> = {
 
 export function dispatchRole(m: Machine | undefined, state: string): string | null {
   return m?.edges?.find((e) => e.from === state && e.by !== 'founder' && e.by !== 'system')?.by ?? null;
+}
+
+/** The edge that explains a move. A bounce limit and `@history` end in a state that the edge does not name as `to`. */
+export function edgeBetween(m: Machine | undefined, from: string, to: string): MachineEdge | undefined {
+  const out = (m?.edges ?? []).filter((e) => e.from === from);
+  return out.find((e) => e.to === to) ?? out.find((e) => e.bounce?.to === to) ?? out.find((e) => e.to === '@history');
 }
 
 function rolesOf(p: ProjectSnapshot): string[] {
@@ -256,7 +262,7 @@ export function diffTransitions(prev: Company, next: Company): Transition[] {
     for (const task of allTasks(p)) {
       const was = old.get(task.id) ?? null;
       if (was === task.status) continue;
-      const edge = was ? p.machine?.edges?.find((e) => e.from === was && e.to === task.status) : undefined;
+      const edge = was ? edgeBetween(p.machine, was, task.status) : undefined;
       const from = edge?.by === 'founder' || !was ? 'dais' : actor(edge?.by) ?? actor(dispatchRole(p.machine, was)) ?? 'dais';
       const needsYou = p.bands?.['NEEDS YOU'] ?? [];
       const isGate = needsYou.includes(task.status);

@@ -12,7 +12,7 @@ DAIS_URL=http://127.0.0.1:8791/<token> npm run dev     # dev server with the liv
 
 | Folder | Content |
 |---|---|
-| `src/model` | Pure functions: snapshot to company, agents, transitions |
+| `src/model` | Pure functions: snapshot to company, agents, transitions. `moments.ts` is the event bus: subscribe to `App.moments` |
 | `src/api`, `src/demo` | The two data sources. Both implement `DataSource` |
 | `src/scene` | The 3D world. `themes.ts` holds both looks and `layout.ts` holds the floorplan |
 | `src/scene/campus.ts` | The founder hub, the company decks and the bridges |

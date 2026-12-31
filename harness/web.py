@@ -231,8 +231,8 @@ def run_detail_json(root, run_id):
         transitions = [
             dict(r)
             for r in conn.execute(
-                "SELECT ts, task_id, verb, from_state, to_state, actor FROM task_events "
-                "WHERE project=? AND actor=? AND ts >= ? AND ts <= ? ORDER BY id ASC",
+                "SELECT at AS ts, task_id, verb, from_state, to_state, actor FROM task_events "
+                "WHERE project=? AND actor=? AND at >= ? AND at <= ? ORDER BY id ASC",
                 (row["project"], row["agent"], row["started_at"], end_bound),
             ).fetchall()
         ]

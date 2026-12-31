@@ -19,7 +19,7 @@ export const codingMachine: Machine = {
     E('proposed', 'proposal_review', 'lead', 'submit'),
     E('proposed', 'ready', 'lead', 'promote'),
     E('note', 'done', 'founder', 'acknowledge'),
-    E('proposal_review', 'done', 'founder', 'approve', { guards: ['confirm'], yolo: true, effect: { spawn: { template: 'impl', initial: 'ready', by: 'engineer' } } }),
+    E('proposal_review', 'done', 'founder', 'approve', { guards: ['confirm'], yolo: true, effect: { spawn: { template: 'impl', initial: 'ready', by: 'engineer', rel: 'from_proposal' } } }),
     E('proposal_review', 'proposed', 'founder', 'request_changes'),
     E('proposed', 'cancelled', 'founder', 'reject', { guards: ['confirm'] }),
     E('proposed', 'deferred', 'founder', 'defer'),
@@ -31,7 +31,7 @@ export const codingMachine: Machine = {
     E('design', 'ready', 'founder', 'skip_design'),
     E('doing', 'qa_review', 'engineer', 'complete'),
     E('qa_review', 'approved', 'qa', 'pass', { guards: ['verify:tests_pass'] }),
-    E('qa_review', 'blocked', 'qa', 'fail'),
+    E('qa_review', 'blocked', 'qa', 'fail', { effect: { spawn: { template: 'fix', initial: 'ready', by: 'engineer', rel: 'blocks_parent' } }, bounce: { after: 2, to: 'escalated' } }),
     E('blocked', 'qa_review', 'system', 'unblocked', { guards: ['unblocked'] }),
     E('escalated', 'ready', 'founder', 'resume', { guards: ['note'] }),
     E('escalated', 'cancelled', 'founder', 'cancel', { guards: ['confirm'] }),
@@ -39,7 +39,7 @@ export const codingMachine: Machine = {
     E('release_open', 'release_review', 'engineer', 'assemble'),
     E('release_review', 'releasing', 'founder', 'greenlight', { guards: ['typed_confirm', 'attest:migration_reviewed when task:touches_migrations'] }),
     E('release_review', 'cancelled', 'founder', 'abort', { guards: ['confirm'] }),
-    E('releasing', 'done', 'engineer', 'shipped'),
+    E('releasing', 'done', 'engineer', 'shipped', { effect: { script: { name: 'release', outward: true }, then: 'encompassed:approved->done' } }),
     E('release_failed', 'release_open', 'founder', 'retry'),
     E('release_failed', 'cancelled', 'founder', 'give_up', { guards: ['confirm'] }),
     E('deferred', 'proposed', 'founder', 'undefer'),
@@ -55,7 +55,7 @@ export const marketingMachine: Machine = {
   checks: ['brand_ok'],
   edges: [
     E('proposed', 'brief_review', 'strategist', 'submit'),
-    E('brief_review', 'done', 'founder', 'approve', { guards: ['confirm'], effect: { spawn: { template: 'content', initial: 'writing', by: 'writer' } } }),
+    E('brief_review', 'done', 'founder', 'approve', { guards: ['confirm'], effect: { spawn: { template: 'content', initial: 'writing', by: 'writer', rel: 'from_proposal' } } }),
     E('brief_review', 'proposed', 'founder', 'request_changes'),
     E('proposed', 'cancelled', 'founder', 'reject', { guards: ['confirm'] }),
     E('writing', 'brand_review', 'writer', 'submit_draft'),
@@ -63,7 +63,7 @@ export const marketingMachine: Machine = {
     E('brand_review', 'writing', 'editor', 'request_changes'),
     E('awaiting_publish', 'publishing', 'founder', 'schedule', { guards: ['typed_confirm'] }),
     E('awaiting_publish', 'cancelled', 'founder', 'drop', { guards: ['confirm'] }),
-    E('publishing', 'done', 'writer', 'published'),
+    E('publishing', 'done', 'writer', 'published', { effect: { script: { name: 'publish', outward: true } } }),
   ],
 };
 
@@ -88,7 +88,7 @@ export const supportMachine: Machine = {
     E('escalated', 'sending', 'founder', 'resolve', { guards: ['typed_confirm', 'note'] }),
     E('escalated', 'triaging', 'founder', 'return', { guards: ['note'] }),
     E('escalated', 'cancelled', 'founder', 'close', { guards: ['confirm'] }),
-    E('sending', 'done', 'support', 'sent'),
+    E('sending', 'done', 'support', 'sent', { effect: { script: { name: 'send_reply', outward: true } } }),
   ],
 };
 
@@ -107,7 +107,7 @@ export const opsMachine: Machine = {
     E('action_review', 'mitigating', 'founder', 'authorize', { guards: ['typed_confirm'] }),
     E('action_review', 'investigating', 'founder', 'rethink', { guards: ['note'] }),
     E('action_review', 'cancelled', 'founder', 'abort', { guards: ['confirm'] }),
-    E('mitigating', 'postmortem', 'ops', 'mitigated'),
+    E('mitigating', 'postmortem', 'ops', 'mitigated', { effect: { script: { name: 'ops_mitigate', outward: true } } }),
     E('mitigating', 'action_review', 'ops', 'escalate', { guards: ['note'] }),
     E('postmortem', 'done', 'founder', 'close', { guards: ['confirm'], yolo: true }),
   ],
@@ -187,6 +187,7 @@ export function buildProjects(now: number): DemoProject[] {
         T('sundial-app-117', 'Cut cold start below 900 ms on Android', 'ready', 'medium', 220),
         T('sundial-app-104', 'Offline queue survives an app restart', 'approved', 'high', 300, { pr_url: pr(409) }),
         T('sundial-app-106', 'Banner that explains a sync conflict', 'approved', 'medium', 420, { pr_url: pr(412) }),
+        T('sundial-app-108', 'Sync status in the title bar', 'approved', 'medium', 510, { pr_url: pr(414) }),
         T('sundial-app-101', 'Export a workspace as Markdown', 'done', 'medium', 1500, { pr_url: pr(401) }),
         T('sundial-app-099', 'Fix a duplicate row after paste', 'done', 'low', 2100, { pr_url: pr(398) }),
       ],
@@ -269,6 +270,10 @@ export function buildProjects(now: number): DemoProject[] {
         T('meridian-core-55', 'Idempotency keys on every settlement capture', 'doing', 'critical', 13, { assignee: 'engineer', pr_url: 'https://github.com/meridian-example/core/pull/187' }),
         T('meridian-core-56', 'Dunning emails respect the customer time zone', 'ready', 'medium', 150),
         T('meridian-core-57', 'Webhook retries preserve event order', 'qa_review', 'high', 44, { pr_url: 'https://github.com/meridian-example/core/pull/185' }),
+        T('meridian-core-54', 'Partial refunds round to the cent', 'blocked', 'high', 58, {
+          pr_url: 'https://github.com/meridian-example/core/pull/183', notes: 'QA: a refund split over three captures loses one cent.',
+        }),
+        T('meridian-core-59', '[fix] Partial refunds round to the cent', 'ready', 'high', 58),
         T('meridian-core-51', 'Tax lines on credit notes', 'done', 'medium', 1900, { pr_url: 'https://github.com/meridian-example/core/pull/171' }),
       ],
       backlog: [
@@ -319,6 +324,16 @@ export function buildProjects(now: number): DemoProject[] {
     },
   ];
 }
+
+/** Links between the opening tasks, as the server sends them: parent, child, relation. A `blocks_parent` child holds its parent back. */
+export const openingLinks: [string, string, string][] = [
+  ['sundial-app-r14', 'sundial-app-104', 'encompasses'],
+  ['sundial-app-r14', 'sundial-app-106', 'encompasses'],
+  ['sundial-app-r14', 'sundial-app-108', 'encompasses'],
+  ['meridian-core-54', 'meridian-core-59', 'blocks_parent'],
+  ['meridian-ops-80', 'meridian-ops-77', 'blocks_parent'],
+  ['sundial-care-205', 'sundial-app-116', 'blocks_parent'],
+];
 
 /** What a running role reports, in the order a real session does it. */
 export const activities: Record<string, string[]> = {

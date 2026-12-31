@@ -5,6 +5,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import type { Agent, Company, Transition } from '../model/company';
 import { hash, modelName, roleName, sentence } from '../model/format';
+import { isFounderDecision, type Moment } from '../model/moments';
 import type { OverlayMode, ThemeName } from '../types';
 import { Campus } from './campus';
 import { Character, type Mode } from './character';
@@ -113,17 +114,18 @@ export class World {
   private labelRoot: HTMLElement;
 
   // ------------------------------------------------------------------ public API
-  setCompany(company: Company, transitions: Transition[]): void {
+  setCompany(company: Company, transitions: Transition[], moments: Moment[] = []): void {
     // Nod to the one who asked. Read the place now: the next lines send that person back to work.
-    const decision = transitions.find((t) => t.decision);
-    const asked = decision && [...(this.company?.agents.values() ?? [])].find((a) => a.gateTasks.some((g) => g.id === decision.task.id));
+    // The moments also have a decision on a task that moved on before this snapshot.
+    const decided = transitions.find((t) => t.decision)?.task.id ?? moments.find(isFounderDecision)?.taskId;
+    const asked = decided && [...(this.company?.agents.values() ?? [])].find((a) => a.gateTasks.some((g) => g.id === decided));
     const who = asked && this.characters.get(asked.key);
     const face = who && this.nearHub(who) ? who.group.position.clone() : null;
     this.company = company;
     if (!this.layout || this.layout.key !== layoutKey(company)) this.rebuild();
     else this.sync(false);
     for (const t of transitions) this.packets?.send(this.pointOf(t.from), this.pointOf(t.to), this.colorOf(t));
-    if (decision) this.dais?.founder.approve(face);
+    if (decided) this.dais?.founder.approve(face);
   }
 
   setTheme(theme: ThemeName): void {

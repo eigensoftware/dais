@@ -182,6 +182,8 @@ def test_read_usage_windows_and_pricing(tmp_path, monkeypatch):
     udir = _make_fake_t3(tmp_path)
     ws = _make_ws(tmp_path, "provider_5h_budget: claudeAgent=1.5M, antigravity=5M\n")
     monkeypatch.setenv("DAIS_T3_USERDATA", str(udir))
+    monkeypatch.setattr(T3U, "read_antigravity_quota", lambda **kw: None)
+    monkeypatch.setattr(T3U, "read_claude_quota", lambda **kw: None)
     T3U.clear_cache()
 
     snap = T3U.read_usage(root=str(ws), days=7, use_cache=False)
@@ -210,6 +212,8 @@ def test_scheduler_blocks_only_over_budget_provider(tmp_path, monkeypatch):
     udir = _make_fake_t3(tmp_path)
     ws = _make_ws(tmp_path, "provider_5h_budget: claudeAgent=1.5M, antigravity=5M\n")
     monkeypatch.setenv("DAIS_T3_USERDATA", str(udir))
+    monkeypatch.setattr(T3U, "read_antigravity_quota", lambda **kw: None)
+    monkeypatch.setattr(T3U, "read_claude_quota", lambda **kw: None)
     T3U.clear_cache()
 
     MCP.call_tool("dais_task_add", {"project": "demo", "title": "Build feature", "priority": "high"}, root=str(ws))
