@@ -13,6 +13,7 @@ the scheduler.
 """
 import json
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -1068,17 +1069,64 @@ def _append_note(conn, tid, actor, text):
         raise GuardFailure("this db has no notes column — run `dais migrate`, then re-fire")
 
 
+def _blocks_lineage(conn, tid):
+    """Collect every task ID in the connected `blocks_parent` fix/rollback chain containing `tid`.
+    Walks up to the root ancestor and down through all `blocks_parent` descendants so recursive
+    fix-of-fix tasks share the parent task's bounce budget instead of resetting to 0 per spawn.
+    Degrades gracefully to [tid] if `task_links` is absent."""
+    try:
+        # Walk up `blocks_parent` edges to the root task(s)
+        roots = set()
+        seen_up = {tid}
+        stack = [tid]
+        while stack:
+            cur = stack.pop()
+            parents = [
+                r[0] for r in conn.execute(
+                    "SELECT parent_id FROM task_links WHERE child_id=? AND rel='blocks_parent'",
+                    (cur,),
+                ).fetchall()
+            ]
+            if not parents:
+                roots.add(cur)
+            else:
+                for p in parents:
+                    if p not in seen_up:
+                        seen_up.add(p)
+                        stack.append(p)
+        # Walk down `blocks_parent` edges from all roots
+        lineage = set(roots) | {tid}
+        queue = list(lineage)
+        while queue:
+            cur = queue.pop()
+            kids = [
+                r[0] for r in conn.execute(
+                    "SELECT child_id FROM task_links WHERE parent_id=? AND rel='blocks_parent'",
+                    (cur,),
+                ).fetchall()
+            ]
+            for k in kids:
+                if k not in lineage:
+                    lineage.add(k)
+                    queue.append(k)
+        return sorted(lineage)
+    except sqlite3.Error:
+        return [tid]
+
+
 def _fires_of(conn, tid, verb):
-    """How many times `verb` has already been fired on this task. Counts task_events
-    (every transition, whether CLI, MCP, or dispatched run) and falls back to run_tasks
-    on pre-0014 databases that only have run_tasks."""
+    """How many times `verb` has already been fired across `tid`'s `blocks_parent` lineage.
+    Counts task_events (every transition, whether CLI, MCP, or dispatched run) and falls back
+    to run_tasks on pre-0014 databases that only have run_tasks."""
+    ids = _blocks_lineage(conn, tid)
+    ph = ",".join("?" * len(ids))
     counts = [0]
     for tbl in ("task_events", "run_tasks"):
         try:
             counts.append(
                 conn.execute(
-                    f"SELECT COUNT(*) FROM {tbl} WHERE task_id=? AND verb=?",
-                    (tid, verb),
+                    f"SELECT COUNT(*) FROM {tbl} WHERE verb=? AND task_id IN ({ph})",
+                    [verb, *ids],
                 ).fetchone()[0]
             )
         except sqlite3.Error:
@@ -1123,7 +1171,8 @@ def _effect_spawn(conn, task, sp, result, siblings=None):
     (`siblings`: template -> id), so the scheduler runs the chain in order; a db without the
     blocked_on column (unmigrated) still fans out, unchained."""
     template = sp.get("template", "task")
-    title = f"[{template}] {task['title']}"
+    base_title = re.sub(rf"^(?:\[{re.escape(template)}\]\s*)+", "", task["title"]).strip()
+    title = f"[{template}] {base_title}" if base_title else f"[{template}] {task['title']}"
     extra = {}
     after = sp.get("after")
     if after and siblings and siblings.get(after):

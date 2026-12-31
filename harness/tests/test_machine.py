@@ -469,6 +469,42 @@ class TestAssigneeStamp(unittest.TestCase):
         self.assertEqual((r["to"], r["spawned"]), ("escalated", []))
         self.assertEqual(_status(c, t), "escalated")
 
+    def test_recursive_fix_chain_dedupes_prefix_and_shares_bounce_budget(self):
+        # Failing a spawned [fix] task must NOT stack `[fix] [fix] ...` prefixes and must
+        # share the parent's bounce budget across `blocks_parent` links so recursive fixes
+        # escalate on the (after+1)th total failure instead of spawning unbounded chains.
+        m = M.load(CODING)                                   # coding: fail has bounce after 2
+        c = _db()
+        c.executescript(
+            "ALTER TABLE tasks ADD COLUMN notes TEXT;"
+            "CREATE TABLE task_events(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, project TEXT,"
+            " verb TEXT, from_state TEXT, to_state TEXT, actor TEXT, at TEXT DEFAULT (datetime('now')));"
+        )
+        t0 = M.create_task(c, m, "proj", "K3: Runtime contract", "qa_review")
+        # Fail #1 on root task -> spawns t1 = "[fix] K3: Runtime contract"
+        r1 = M.fire(c, m, t0, "fail", "qa")
+        self.assertEqual((r1["to"], len(r1["spawned"])), ("blocked", 1))
+        t1 = r1["spawned"][0]["id"]
+        t1_title = c.execute("SELECT title FROM tasks WHERE id=?", (t1,)).fetchone()[0]
+        self.assertEqual(t1_title, "[fix] K3: Runtime contract")
+
+        # Engineer moves t1 to qa_review; QA fails t1 (fail #2 across lineage) -> spawns t2
+        # Title must stay "[fix] K3: Runtime contract" (no "[fix] [fix]")
+        M.fire(c, m, t1, "claim", "engineer")
+        M.fire(c, m, t1, "complete", "engineer")
+        r2 = M.fire(c, m, t1, "fail", "qa")
+        self.assertEqual((r2["to"], len(r2["spawned"])), ("blocked", 1))
+        t2 = r2["spawned"][0]["id"]
+        t2_title = c.execute("SELECT title FROM tasks WHERE id=?", (t2,)).fetchone()[0]
+        self.assertEqual(t2_title, "[fix] K3: Runtime contract")
+
+        # Engineer moves t2 to qa_review; QA fails t2 (fail #3 across lineage) -> MUST escalate, no t3!
+        M.fire(c, m, t2, "claim", "engineer")
+        M.fire(c, m, t2, "complete", "engineer")
+        r3 = M.fire(c, m, t2, "fail", "qa")
+        self.assertEqual((r3["to"], r3["spawned"]), ("escalated", []))
+        self.assertEqual(_status(c, t2), "escalated")
+
     def test_bounce_lint(self):
         m = M.load(CODING)
         self.assertEqual(M.lint(m)[0], [])
