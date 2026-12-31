@@ -4,7 +4,7 @@ import { hash } from '../model/format';
 import { Batch, sector, type Place } from './batch';
 import { SEAT_HEIGHT } from './furniture';
 import type { Kit } from './kit';
-import { route, type Spot } from './layout';
+import { route, shortcut, type Spot } from './layout';
 import { rng } from './textures';
 
 /** A procedural person: rigid parts on a small skeleton, posed by blending joint angles. */
@@ -72,7 +72,17 @@ export interface Pose {
 
 export const REST: Pose = { y: HIP_Y, lean: 0, twist: 0, tilt: 0, headX: 0, headY: 0, headZ: 0, aL: 0.05, aLz: 0.13, eL: -0.22, aR: 0.05, aRz: -0.13, eR: -0.22, lL: 0, kL: 0, lR: 0, kR: 0 };
 
-export type Mode = 'type' | 'sit' | 'stand' | 'mug' | 'present';
+export type Mode = 'type' | 'sit' | 'stand' | 'mug' | 'present' | 'browse' | 'admire' | 'stretch' | 'espresso';
+
+/** How a run ended, for the person who did it. */
+export type Reaction = 'ok' | 'failed' | 'capped';
+const REACTION_TIME: Record<Reaction, number> = { ok: 2.8, failed: 3.1, capped: 3.2 };
+/** Somebody at work looks up only this long. */
+const GLANCE_TIME = 1.1;
+
+const { clamp, lerp, smoothstep } = THREE.MathUtils;
+/** An angle in the range from -PI to PI. */
+const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
 export class Character {
   readonly group = new THREE.Group();
@@ -84,6 +94,12 @@ export class Character {
   mode: Mode = 'sit';
   highlight = false;
   selected = false;
+  /** 0 while the run gives signs of life. It grows to 1 while a silent run comes close to its time limit. */
+  silence = 0;
+  /** The visitor points at this person: the place of the camera. */
+  notice: THREE.Vector3 | null = null;
+  /** A talk with the person at `at`. One of the two leads, so they speak in turns. */
+  chat: { at: THREE.Vector3; lead: boolean } | null = null;
 
   protected joints = {} as Record<JointName, THREE.Group>;
   protected body = new THREE.Group();
@@ -99,6 +115,15 @@ export class Character {
   private path: THREE.Vector3[] = [];
   private lengths: number[] = [];
   private travelled = 0;
+  /** The part of the path that the walk is on now, and the exact point there. */
+  private leg = 0;
+  private step = new THREE.Vector3();
+  private reaction: { kind: Reaction; age: number } | null = null;
+  private noticed = 0;
+  /** Reduced motion: hold the quiet part of each pose. */
+  private calm = false;
+  private attention = 0;
+  private look = { yaw: 0, pitch: 0 };
   private stride = 0;
   private nextMode: Mode = 'sit';
   protected phase: number;
@@ -444,32 +469,45 @@ export class Character {
     this.spot = spot;
     this.mode = this.nextMode = mode;
     this.path = [];
+    this.reaction = null;
     this.group.position.copy(spot.pos);
     this.group.rotation.y = spot.yaw;
   }
 
-  /** Walk to a spot, then hold `mode` there. */
-  go(spot: Spot, mode: Mode): void {
+  /** Walk to a spot, then hold `mode` there. Nobody hurries on a `stroll`. */
+  go(spot: Spot, mode: Mode, stroll = false): void {
     this.nextMode = mode;
     if (spot === this.spot || (spot.pos.distanceTo(this.spot.pos) < 0.05 && !this.walking)) {
       this.spot = spot;
       if (!this.walking) this.mode = mode;
       return;
     }
-    // From the middle of a walk, continue from the current position.
-    let path = route(this.spot, spot);
-    if (this.walking) {
-      const here = this.group.position.clone();
-      let best = 0;
-      path.forEach((p, i) => { if (p.distanceTo(here) < path[best].distanceTo(here)) best = i; });
-      path = [here, ...path.slice(best)];
-    }
+    this.reaction = null;
+    // From the middle of a walk, the route starts at the old target. `shortcut` then finds where it passes this
+    // point again, so a call to work turns the person round on the spot and nobody leaves the walkways.
+    const path = shortcut(this.walking ? [this.step.clone(), ...this.path.slice(this.leg + 1), ...route(this.spot, spot).slice(1)] : route(this.spot, spot));
     this.path = path;
     this.lengths = path.slice(1).map((p, i) => p.distanceTo(path[i]));
-    this.travelled = 0;
+    this.travelled = this.leg = 0;
+    this.step.copy(path[0]);
     // A trip over a bridge is long, so walk faster and arrive while the news is fresh.
-    this.hurry = THREE.MathUtils.clamp(this.lengths.reduce((a, b) => a + b, 0) / 16, 1, 2.4);
+    this.hurry = clamp(this.lengths.reduce((a, b) => a + b, 0) / 16, 1, stroll ? 1.3 : 2.4);
     this.spot = spot;
+  }
+
+  /** Show how the run ended. It needs a person who is not on the way to somewhere. */
+  react(kind: Reaction): void {
+    if (!this.walking) this.reaction = { kind, age: 0 };
+  }
+
+  /** Work arrived: stop everything that is not work. */
+  settle(): void {
+    this.reaction = this.chat = null;
+  }
+
+  /** In the middle of something that an idle routine must not cut short. */
+  get occupied(): boolean {
+    return !!this.reaction || !!this.notice;
   }
 
   get walking(): boolean {
@@ -498,6 +536,8 @@ export class Character {
       return;
     }
     const target = this.path[i].clone().lerp(this.path[i + 1], d / Math.max(1e-4, this.lengths[i]));
+    this.leg = i;
+    this.step.copy(target);
     const before = this.group.position.clone();
     this.group.position.lerp(target, Math.min(1, dt * 9));
     const move = target.sub(before);
@@ -515,11 +555,15 @@ export class Character {
   tick(dt: number, time: number, calm: boolean): void {
     if (this.walking) this.advance(calm ? dt * 1000 : dt);
     else {
-      this.group.position.lerp(this.spot.pos, Math.min(1, dt * 8));
-      this.turn(this.spot.yaw, dt * this.turnRate);
+      this.group.position.lerp(this.spot.pos, calm ? 1 : Math.min(1, dt * 8));
+      const { chat, spot } = this;
+      // People who talk face each other. On a sofa only the heads turn.
+      this.turn(chat && !spot.sit ? Math.atan2(chat.at.x - spot.pos.x, chat.at.z - spot.pos.z) : spot.yaw, dt * this.turnRate);
     }
+    this.calm = calm;
     const t = calm ? this.phase : time + this.phase;
     const p = this.target(t);
+    this.express(p, dt, calm ? 0 : time, calm);
     const k = Math.min(1, dt * (this.walking || this.mode === 'type' ? 16 : 7));
     for (const key of Object.keys(p) as (keyof Pose)[]) this.pose[key] += (p[key] - this.pose[key]) * k;
     this.apply();
@@ -530,7 +574,7 @@ export class Character {
 
     const status = this.agent.status;
     const still = !this.walking;
-    if (this.props.mug) this.props.mug.visible = still && this.mode === 'mug';
+    if (this.props.mug) this.props.mug.visible = still && (this.mode === 'mug' || this.mode === 'espresso');
     if (this.props.dossier) this.props.dossier.visible = status === 'gate' && (this.mode === 'present' || this.nextMode === 'present');
     if (this.props.carry) this.props.carry.visible = this.mode === 'stand' && !this.props.dossier!.visible;
 
@@ -543,6 +587,64 @@ export class Character {
     this.anchor.set(this.group.position.x, this.group.position.y + this.pose.y + (status === 'gate' ? 1.52 : 1.2), this.group.position.z);
     const lift = this.highlight || this.selected ? 1.6 : 1;
     this.rim.value.w += (this.rimStrength * lift - this.rim.value.w) * Math.min(1, dt * 10);
+  }
+
+  /** Short things on top of the pose: a reaction, a talk, and a look at the visitor. */
+  private express(p: Pose, dt: number, time: number, calm: boolean): void {
+    if (this.reaction) {
+      this.reaction.age += dt;
+      const { kind, age } = this.reaction;
+      const u = age / REACTION_TIME[kind];
+      if (u >= 1 || this.walking || calm) this.reaction = null;
+      else reactionPose(p, kind, u, smoothstep(u, 0, 0.16) * (1 - smoothstep(u, 0.78, 1)));
+    }
+    if (this.chat && !this.walking && !this.reaction) this.talk(p, this.chat, time);
+    this.glance(p, dt);
+  }
+
+  private talk(p: Pose, chat: { at: THREE.Vector3; lead: boolean }, time: number): void {
+    const { x, z } = this.group.position;
+    const turn = Math.sin(time * 0.52) * (chat.lead ? 1 : -1);
+    p.headY = clamp(wrap(Math.atan2(chat.at.x - x, chat.at.z - z) - this.group.rotation.y), -0.95, 0.95) + Math.sin(time * 0.7 + this.phase) * 0.07;
+    p.headX = 0;
+    if (turn > 0.12) {
+      // The speaker explains with the free hand.
+      const k = this.spot.sit ? 0.55 : 1;
+      p.aR = lerp(p.aR, -0.72 + Math.sin(time * 2.9) * 0.16, k);
+      p.eR = lerp(p.eR, -1.15 + Math.sin(time * 4.1) * 0.22, k);
+      p.aRz = -0.14;
+      p.headZ = Math.sin(time * 1.7) * 0.05;
+    } else p.headX = Math.max(0, Math.sin(time * 2.3)) * 0.1;
+  }
+
+  /** Turn to the visitor, as far as a neck goes. */
+  private glance(p: Pose, dt: number): void {
+    const { notice: at, look } = this;
+    const status = this.agent.status;
+    this.noticed = at ? this.noticed + dt : 0;
+    const want = at && !this.reaction && (status !== 'running' || this.noticed < GLANCE_TIME) ? 1 : 0;
+    this.attention += (want - this.attention) * Math.min(1, dt * 7);
+    if (this.attention < 0.01) return;
+    if (at) {
+      const { x, y, z } = this.group.position;
+      const yaw = wrap(Math.atan2(at.x - x, at.z - z) - this.group.rotation.y);
+      // Straight behind, both sides are as near. Keep the side, so the head does not swing round.
+      look.yaw = Math.abs(yaw) > 2.6 && look.yaw ? Math.sign(look.yaw) * Math.abs(yaw) : yaw;
+      look.pitch = Math.atan2(at.y - (y + p.y + 0.8), Math.hypot(at.x - x, at.z - z));
+    }
+    const k = this.attention;
+    const twist = this.kit.spec.name === 'loft' ? clamp(look.yaw * 0.25, -0.26, 0.26) : 0;
+    p.twist += twist * k;
+    p.headY = lerp(p.headY, clamp(look.yaw - twist, -1.1, 1.1), k);
+    p.headX = lerp(p.headX, clamp(-look.pitch, -0.45, 0.15) - p.lean * 0.3, k);
+    if (this.walking || status === 'running') return;
+    if (status === 'gate') {
+      // Lift the folder: this is what waits for you.
+      if (this.mode === 'present') { p.aL = lerp(p.aL, -1.0, k); p.eL = lerp(p.eL, -1.0, k); }
+    } else if (status === 'idle' || status === 'cooling') {
+      p.headZ += 0.08 * Math.sign(look.yaw) * k;
+      if (this.props.mug?.visible) { p.aL = lerp(p.aL, -0.95, k); p.eL = lerp(p.eL, -1.3, k); }
+    }
   }
 
   protected updateRing(dt: number, time: number, status: AgentStatus): void {
@@ -593,7 +695,16 @@ export class Character {
       p.y = SEAT_HEIGHT + 0.075;
       p.lL = -1.5; p.lR = -1.46; p.kL = 1.5; p.kR = 1.4;
     }
-    if (this.mode === 'type') {
+    if (this.mode === 'type' && this.silence > 0) {
+      // No news from this run for a long time: chin in the hand, and deeper in thought as the minutes pass.
+      const deep = this.silence;
+      p.lean = 0.12 + deep * 0.1 + breath * 0.012;
+      p.aR = -1.15; p.eR = -1.95; p.aRz = 0.4;
+      p.aL = -0.72; p.eL = -0.95; p.aLz = -0.16;
+      p.headX = 0.04 + deep * 0.14 + Math.sin(t * 0.3) * 0.03;
+      p.headY = Math.sin(t * 0.22) * 0.2 * (1 - deep * 0.6);
+      p.headZ = 0.11 + deep * 0.05;
+    } else if (this.mode === 'type') {
       // Bursts of typing, with a short pause to read.
       const burst = Math.sin(t * 0.62) > -0.62 ? 1 : 0;
       p.lean = 0.12 + breath * 0.008;
@@ -631,6 +742,33 @@ export class Character {
         p.aL = -0.35 - sip * 0.55; p.eL = -1.35 - sip * 0.8; p.aLz = -0.02;
         p.headX = -sip * 0.12;
       }
+      if (this.mode === 'browse') {
+        // One arm carries the elbow of the other. Now and then a hand goes to the shelf.
+        const reach = this.calm ? 0 : smoothstep(Math.sin(t * 0.37), 0.62, 0.86);
+        p.aL = lerp(-0.62, -0.1, reach); p.eL = lerp(-1.5, -0.3, reach); p.aLz = lerp(-0.42, 0.1, reach);
+        p.aR = lerp(-1.1, -1.55, reach); p.eR = lerp(-1.95, -0.35, reach); p.aRz = lerp(0.36, 0.05, reach);
+        p.headY *= 0.7; p.headX = -0.06 + Math.sin(t * 0.46) * 0.12;
+      }
+      if (this.mode === 'admire') {
+        // Hands behind the back and the eyes on the top.
+        p.aL = p.aR = 0.46; p.eL = p.eR = -0.3; p.aLz = -0.1; p.aRz = 0.1;
+        p.headY *= 0.5; p.headX = -0.24 + Math.sin(t * 0.31) * 0.09;
+      }
+      if (this.mode === 'stretch') {
+        const up = this.calm ? 0 : smoothstep(Math.sin(t * 0.5), 0.05, 0.75);
+        const side = Math.sin(t * 1.0) * 0.13 * up;
+        p.aL = lerp(p.aL, -2.95, up); p.aR = lerp(p.aR, -2.95, up);
+        p.eL = p.eR = lerp(-0.22, -0.4, up); p.aLz = lerp(0.13, 0.24, up); p.aRz = lerp(-0.13, -0.24, up);
+        p.tilt += side; p.lean -= up * 0.1; p.headX = -up * 0.16; p.headY *= 1 - up * 0.8;
+      }
+      if (this.mode === 'espresso') {
+        // Work the machine, then drink.
+        const brew = this.calm ? 0 : smoothstep(Math.sin(t * 0.33), -0.1, 0.25);
+        const sip = this.calm ? 0 : Math.max(0, Math.sin(t * 0.33 + Math.PI) - 0.7) * 3.3;
+        p.aL = -0.35 - sip * 0.55; p.eL = -1.35 - sip * 0.8; p.aLz = -0.02;
+        p.aR = lerp(p.aR, -1.18 + Math.sin(t * 2.1) * 0.05, brew); p.eR = lerp(p.eR, -0.5 + Math.sin(t * 2.7) * 0.08, brew);
+        p.headX = lerp(-sip * 0.12, 0.14, brew); p.headY *= 1 - brew * 0.7;
+      }
       if (this.mode === 'present') {
         p.aL = -0.62; p.eL = -1.15; p.aLz = -0.04;
         p.headY *= 0.4; p.headX = -0.05;
@@ -656,5 +794,20 @@ export class Character {
     j.legR.rotation.x = p.lR;
     j.shinL.rotation.x = p.kL;
     j.shinR.rotation.x = p.kR;
+  }
+}
+
+/** `k` fades the reaction in and out, and `u` runs from 0 to 1. */
+function reactionPose(p: Pose, kind: Reaction, u: number, k: number): void {
+  const to = (goal: Partial<Pose>, w = k) => { for (const key of Object.keys(goal) as (keyof Pose)[]) p[key] = lerp(p[key], goal[key]!, w); };
+  if (kind === 'ok') {
+    // Lean back, both arms up, and let go.
+    to({ lean: -0.2, headX: -0.2, headY: 0, headZ: 0, aL: -2.85, aR: -2.85, aLz: 0.2, aRz: -0.2, eL: -0.45, eR: -0.45, tilt: Math.sin(u * Math.PI * 2) * 0.06 });
+  } else if (kind === 'failed') {
+    // The face goes into both hands.
+    to({ lean: 0.3, headX: 0.44, headY: Math.sin(u * Math.PI * 5) * 0.06, headZ: 0, aL: -1.9, aR: -1.9, aLz: -0.2, aRz: 0.2, eL: -1.35, eR: -1.35 });
+  } else {
+    // A yawn behind one hand, and the other arm goes up.
+    to({ lean: -0.17, headX: -0.24, headY: 0.1, headZ: 0.08, aL: -2.8, aLz: 0.28, eL: -0.5, aR: -1.7, aRz: 0.45, eR: -1.55 });
   }
 }

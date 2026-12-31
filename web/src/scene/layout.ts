@@ -151,7 +151,8 @@ function mainLounge(ring: Ring, outer: number): Layout['lounge'] {
   return {
     theta: 0, span: LOUNGE_SPAN, inner: 5.6, outer: Math.max(outer, 12.4),
     spots: [
-      spot(-1.05, 9.0, 0.1, false, [[-0.5, 8]]),
+      // Within reach of the espresso machine
+      spot(-1.05, 9.25, 0, false, [[-0.5, 8]]),
       spot(1.3, 10.35, Math.PI, true, [[0.35, 9.75], [0.2, 7.4]]),
       spot(-2.05, 8.95, 0.5, false, [[-1.1, 7.9]]),
       spot(2.25, 10.35, Math.PI, true, [[0.35, 9.75], [0.2, 7.4]]),
@@ -182,6 +183,16 @@ function singleLayout(c: Company, platform: number): Layout {
 
 /** Where the pocket lounge puts its furniture, in the frame of its angle. The scenery reads this too. */
 export const pocketZ = (d: { inner: number; outer: number }) => Math.min(d.inner + 2.9, d.outer - 2);
+
+/** Where the garden of a deck stands on the free arcs, seen from the deck center. Odd plots have a tree near the plaza. */
+export function gardenPlots(d: Pick<DeckLayout, 'free' | 'lounge'>): { a: number; i: number }[] {
+  const clear = (a: number) => Math.abs(Math.atan2(Math.sin(a - d.lounge.theta), Math.cos(a - d.lounge.theta))) > 0.52;
+  return d.free.flatMap((f) => {
+    const room = f.to - f.from - 0.16;
+    const n = Math.max(1, Math.round(room / 0.46));
+    return Array.from({ length: n }, (_, i) => ({ a: f.from + 0.08 + ((i + 0.5) * room) / n, i }));
+  }).filter((x) => clear(x.a));
+}
 
 function campusLayout(c: Company, platform: number): Layout {
   const hubRing: Ring = { origin: new THREE.Vector3(0, HUB_HEIGHT, 0), r: RING_RADIUS, bridge: null };
@@ -275,4 +286,27 @@ export function route(from: Spot, to: Spot): THREE.Vector3[] {
   }
   path.push(...[...to.exit].slice(0, -1).reverse().map((p) => p.clone()), to.pos.clone());
   return path;
+}
+
+/** Two parts of a path that come this close are the same place. */
+const NEAR = 0.3;
+
+/** Leave out each part of a path that only comes back to where it started. */
+export function shortcut(path: THREE.Vector3[]): THREE.Vector3[] {
+  const out = [path[0]];
+  const line = new THREE.Line3();
+  for (let i = 0; i < path.length - 1;) {
+    const here = out[out.length - 1];
+    let next = i + 1;
+    for (let j = path.length - 2; j > i; j--) {
+      const back = line.set(path[j], path[j + 1]).closestPointToPoint(here, true, new THREE.Vector3());
+      if (back.distanceTo(here) > NEAR) continue;
+      out.push(back);
+      next = j + 1;
+      break;
+    }
+    out.push(path[next]);
+    i = next;
+  }
+  return out.filter((p, i) => !i || p.distanceTo(out[i - 1]) > 1e-3);
 }

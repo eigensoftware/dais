@@ -3,14 +3,16 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import type { Agent, Company, Transition } from '../model/company';
-import { hash, modelName, roleName, sentence } from '../model/format';
+import { silentMinutes, type Agent, type Company, type Transition } from '../model/company';
+import { modelName, roleName, sentence } from '../model/format';
 import { isFounderDecision, type Moment } from '../model/moments';
 import type { OverlayMode, ThemeName } from '../types';
 import { Campus } from './campus';
-import { Character, type Mode } from './character';
+import { Character, type Mode, type Reaction } from './character';
 import { DaisView } from './dais';
+import type { Gesture } from './founder';
 import { Grounds, type Scenery } from './grounds';
+import { hubSpots, IdleLife } from './idle';
 import { Kit } from './kit';
 import { Labels } from './labels';
 import { buildLayout, HUB_RADIUS, layoutKey, polar, RING_RADIUS, TERRACE, WAIT_RADIUS, type Layout, type Spot } from './layout';
@@ -37,7 +39,11 @@ export const sameTarget = (a: Selection | null, b: Selection | null) => JSON.str
 /** Detail appears closer than the first number and goes away farther than the second one. */
 const DETAIL = [0.66, 0.74];
 
-const IDLE_CYCLE = 48;
+/** Seconds that the pointer must rest on somebody before they look up. */
+const NOTICE_AFTER = 0.15;
+/** Minutes without a sign of life: where doubt starts, and where the scheduler gives up on the run. */
+const SILENT = [10, 45];
+const RESULTS: Record<string, Reaction> = { 'run-ok': 'ok', 'run-failed': 'failed', capped: 'capped' };
 
 export class World {
   readonly rig: CameraRig;
@@ -54,7 +60,8 @@ export class World {
   private characters = new Map<string, Character>();
   private desks = new Map<string, Spot>();
   private waits = new Map<string, Spot>();
-  private lounge = new Map<string, string>();
+  private idle = new IdleLife();
+  private companyOf = new Map<string, string>();
   private campus: Campus | null = null;
   private sun: THREE.DirectionalLight | null = null;
   private sunKey = '';
@@ -68,6 +75,7 @@ export class World {
   private company: Company | null = null;
   private selection: Selection | null = null;
   private hovered: Selection | null = null;
+  private hoveredAt = 0;
   private pointer = new THREE.Vector2(9, 9);
   private pointerMoved = false;
   private pointerInside = false;
@@ -115,17 +123,48 @@ export class World {
 
   // ------------------------------------------------------------------ public API
   setCompany(company: Company, transitions: Transition[], moments: Moment[] = []): void {
-    // Nod to the one who asked. Read the place now: the next lines send that person back to work.
-    // The moments also have a decision on a task that moved on before this snapshot.
-    const decided = transitions.find((t) => t.decision)?.task.id ?? moments.find(isFounderDecision)?.taskId;
-    const asked = decided && [...(this.company?.agents.values() ?? [])].find((a) => a.gateTasks.some((g) => g.id === decided));
+    // Answer the one who asked. Read the place now: the next lines send that person back to work.
+    // Only the moments know the verb, and that nobody decided when yolo mode approved.
+    const decision = moments.filter(isFounderDecision).pop();
+    const asked = decision && [...(this.company?.agents.values() ?? [])].find((a) => a.gateTasks.some((g) => g.id === decision.taskId));
     const who = asked && this.characters.get(asked.key);
     const face = who && this.nearHub(who) ? who.group.position.clone() : null;
     this.company = company;
     if (!this.layout || this.layout.key !== layoutKey(company)) this.rebuild();
     else this.sync(false);
     for (const t of transitions) this.packets?.send(this.pointOf(t.from), this.pointOf(t.to), this.colorOf(t));
-    if (decided) this.dais?.founder.approve(face);
+    if (decision) {
+      const at = decision.kind === 'greenlit' ? this.floorOf(decision.project) ?? face : face;
+      this.dais?.founder.decide(decision.kind as Gesture, at, this.reduced.matches);
+    }
+    this.playRuns(moments);
+  }
+
+  /** The middle of the company deck, or of the department when there is only one deck. */
+  private floorOf(project: string): THREE.Vector3 | null {
+    const { campus, decks, wings } = this.layout!;
+    return (campus ? decks.find((d) => d.wings.some((w) => w.name === project))?.origin : wings.find((w) => w.name === project)?.center) ?? null;
+  }
+
+  /** Steps and results show at the desk, and the person reacts to the result. */
+  private playRuns(moments: Moment[]): void {
+    const calm = this.reduced.matches;
+    const { glow } = this.kit.spec;
+    const colors: Record<Reaction, string> = { ok: glow.done, failed: glow.danger, capped: glow.cooling };
+    const runs = new Map<string, Reaction | 'step'>();
+    // The newest result of a person comes first, and a result says more than a step.
+    for (const m of moments) if (m.agent && RESULTS[m.kind] && !runs.has(m.agent)) runs.set(m.agent, RESULTS[m.kind]);
+    for (const m of moments) if (m.agent && m.kind === 'step' && !runs.has(m.agent)) runs.set(m.agent, 'step');
+    for (const [key, kind] of runs) {
+      const c = this.characters.get(key);
+      const view = c && this.wings.find((w) => w.wing.name === c.agent.project);
+      if (!c || !view) continue;
+      view.pulseDesk(c.agent.role, kind === 'step' ? view.accent : colors[kind], kind, calm);
+      if (kind === 'step') { c.silence = 0; continue; }
+      // Whoever carries a decision to the founder is already on the way.
+      if (!calm && c.agent.status !== 'gate' && c.atDesk(this.desks.get(key)!)) c.react(kind);
+      if (kind === 'capped') this.idle.rest(key);
+    }
   }
 
   setTheme(theme: ThemeName): void {
@@ -235,7 +274,6 @@ export class World {
 
     this.desks.clear();
     this.waits.clear();
-    this.lounge.clear();
     this.characters = new Map();
     this.labels.clear();
     for (const w of layout.wings) for (const st of w.stations) {
@@ -246,6 +284,8 @@ export class World {
       this.stage.add(c.group);
       this.addPill(c);
     }
+    this.companyOf = new Map(company.wings.map((w) => [w.name, w.company]));
+    this.idle.stage([...this.wings.flatMap((w) => w.idleSpots()), ...(this.campus?.idleSpots() ?? []), ...hubSpots(layout)], layout.campus, company.agents);
     this.detailed.clear();
     this.addPlates(company);
     this.sync(true);
@@ -456,17 +496,22 @@ export class World {
     for (const [key, c] of this.characters) {
       const agent = company.agents.get(key);
       if (!agent) continue;
+      if (agent.status !== c.agent.status && (agent.status === 'running' || agent.status === 'gate')) c.settle();
       c.agent = agent;
+      const quiet = agent.status === 'running' && agent.run ? silentMinutes(agent.run, company.snapshot.ts) : 0;
+      c.silence = quiet < SILENT[0] ? 0 : THREE.MathUtils.mapLinear(Math.min(quiet, SILENT[1]), SILENT[0], SILENT[1], 0.1, 1);
       this.fillPill(c);
-      const [spot, mode] = this.placeFor(agent, waiting);
+      const [spot, mode] = this.placeFor(agent, waiting, jump);
       if (jump) c.place(spot, mode);
       else c.go(spot, mode);
     }
   }
 
-  private placeFor(a: Agent, waiting: Agent[]): [Spot, Mode] {
+  private placeFor(a: Agent, waiting: Agent[], jump: boolean): [Spot, Mode] {
     const desk = this.desks.get(a.key)!;
-    if (a.status !== 'idle') this.lounge.delete(a.key);
+    if (a.status === 'idle' || a.status === 'cooling') return this.idle.place(a, this.companyOf.get(a.project) ?? '', jump);
+    // Work or a decision ends the idle routine at once.
+    this.idle.release(a.key);
     if (a.status === 'running') return [desk, 'type'];
     const layout = this.layout!;
     const deck = layout.decks.find((d) => d.wings.some((w) => w.name === a.project))!;
@@ -483,29 +528,6 @@ export class World {
         this.waits.set(id, (spot = { pos: at(WAIT_RADIUS), yaw: theta + Math.PI, sit: false, exit: [at(RING_RADIUS)], theta, ring: layout.hubRing }));
       }
       return [spot, 'present'];
-    }
-    if (a.status === 'idle') {
-      // Idle people take turns: some rest at the desk, some go for a coffee.
-      const h = hash(a.key);
-      const turn = Math.floor(this.time / IDLE_CYCLE + (h % 100) / 100) + h;
-      // On a campus each deck has its own corner. Now and then somebody visits the terrace.
-      const visit = layout.campus && turn % 5 === 0;
-      const { spots } = visit || !layout.campus ? layout.lounge : deck.lounge;
-      const zone = visit || !layout.campus ? 'hub' : deck.company;
-      if (turn % 5 < 3) {
-        let id = this.lounge.get(a.key);
-        if (!id?.startsWith(`${zone}:`)) {
-          this.lounge.delete(a.key);
-          const taken = new Set(this.lounge.values());
-          const i = spots.findIndex((_, k) => !taken.has(`${zone}:${k}`));
-          id = i >= 0 ? `${zone}:${i}` : undefined;
-          if (id) this.lounge.set(a.key, id);
-        }
-        if (id) {
-          const i = Number(id.slice(zone.length + 1));
-          return [spots[i], spots[i].sit ? 'sit' : i === 5 ? 'stand' : 'mug'];
-        }
-      } else this.lounge.delete(a.key);
     }
     return [desk, 'sit'];
   }
@@ -619,6 +641,7 @@ export class World {
   private setHover(s: Selection | null): void {
     if (sameTarget(s, this.hovered)) return;
     this.hovered = s;
+    this.hoveredAt = this.time;
     this.events.onHover(s);
     this.renderer.domElement.style.cursor = s ? 'pointer' : 'grab';
   }
@@ -652,9 +675,12 @@ export class World {
       this.setHover(this.hit());
     }
     const { hovered: h, selection: s } = this;
+    this.idle.tick(this.time, this.characters, this.companyOf, calm);
+    const rested = !calm && this.time - this.hoveredAt >= NOTICE_AFTER;
     for (const [key, c] of this.characters) {
       c.highlight = h?.type === 'agent' && h.key === key;
       c.selected = s?.type === 'agent' && s.key === key;
+      c.notice = rested && c.highlight ? this.rig.camera.position : null;
       c.tick(dt, this.time, calm);
     }
     for (const w of this.wings) {

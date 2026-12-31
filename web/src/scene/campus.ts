@@ -8,8 +8,9 @@ import { companyPlate } from './board';
 import { ringGlow } from './dais';
 import { BRASS, fig, hedge, PLASTER, roundTable, sofa, WALNUT, WOOD } from './furniture';
 import { dust, loungeFurniture, polishedFloor, type Scenery } from './grounds';
+import { deckSpots, type IdleSpot } from './idle';
 import type { Kit } from './kit';
-import { BRIDGE_WIDTH, HUB_HEIGHT, HUB_RADIUS, PLAZA_RING, pocketZ, polar, TERRACE, type DeckLayout, type Layout } from './layout';
+import { BRIDGE_WIDTH, gardenPlots, HUB_HEIGHT, HUB_RADIUS, PLAZA_RING, pocketZ, polar, TERRACE, type DeckLayout, type Layout } from './layout';
 import { buildMonument, emblemOf, type Monument } from './monuments';
 import { rng } from './textures';
 
@@ -307,24 +308,17 @@ export class Campus implements Scenery {
       b.at({ z: -0.35 }, () => roundTable(b, kit, 0.42, 0.38));
       b.at({ x: 1.6, z: 0.9 }, () => fig(b, kit, seed + 2, 1.5));
     }));
-    const clear = (a: number) => Math.abs(Math.atan2(Math.sin(a - d.lounge.theta), Math.cos(a - d.lounge.theta))) > 0.52;
-    for (const f of d.free) {
-      const room = f.to - f.from - 0.16;
-      const n = Math.max(1, Math.round(room / 0.46));
-      for (let i = 0; i < n; i++) {
-        const a = f.from + 0.08 + ((i + 0.5) * room) / n;
-        if (!clear(a)) continue;
-        const at = (r: number, fn: () => void) => b.at({ x: Math.sin(a) * r, z: Math.cos(a) * r, ry: a }, fn);
-        at(d.outer - 0.35, () => fig(b, kit, seed + i * 3, 1.9));
-        if (i % 2) at(d.inner + 1.5, () => fig(b, kit, seed + i, 1.3));
-        else {
-          at(d.inner + 2.6, () => hedge(b, kit, 1.9, seed + i));
-          at(d.inner + 1.5, () => {
-            b.box(loft ? 'wood' : 'satin', loft ? WOOD : '#2a374b', 1.5, 0.08, 0.44, { y: 0.42 }, 0.03);
-            for (const x of [-0.58, 0.58]) b.box(loft ? 'metal' : 'satin', loft ? BRASS : '#141c28', 0.07, 0.4, 0.38, { x, y: 0.2 }, 0.01);
-            if (!loft) b.box('glow', accent, 1.3, 0.012, 0.012, { y: 0.36, z: -0.21, gain: 1.2 });
-          });
-        }
+    for (const { a, i } of gardenPlots(d)) {
+      const at = (r: number, fn: () => void) => b.at({ x: Math.sin(a) * r, z: Math.cos(a) * r, ry: a }, fn);
+      at(d.outer - 0.35, () => fig(b, kit, seed + i * 3, 1.9));
+      if (i % 2) at(d.inner + 1.5, () => fig(b, kit, seed + i, 1.3));
+      else {
+        at(d.inner + 2.6, () => hedge(b, kit, 1.9, seed + i));
+        at(d.inner + 1.5, () => {
+          b.box(loft ? 'wood' : 'satin', loft ? WOOD : '#2a374b', 1.5, 0.08, 0.44, { y: 0.42 }, 0.03);
+          for (const x of [-0.58, 0.58]) b.box(loft ? 'metal' : 'satin', loft ? BRASS : '#141c28', 0.07, 0.4, 0.38, { x, y: 0.2 }, 0.01);
+          if (!loft) b.box('glow', accent, 1.3, 0.012, 0.012, { y: 0.36, z: -0.21, gain: 1.2 });
+        });
       }
     }
   }
@@ -392,6 +386,11 @@ export class Campus implements Scenery {
       d.gates = g?.gates.length ?? 0;
       d.running = g?.running ?? 0;
     }
+  }
+
+  /** Where idle people can be: around the monument, in the pocket lounge and near the trees. */
+  idleSpots(): IdleSpot[] {
+    return this.decks.flatMap((d) => deckSpots(d.layout));
   }
 
   /** Point above the beacon, for the label of the company. */

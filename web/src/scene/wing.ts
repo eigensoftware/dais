@@ -4,6 +4,7 @@ import { hash, sentence } from '../model/format';
 import { Batch, boxUv, sector, sectorSlab } from './batch';
 import { nameplate, WallBoard } from './board';
 import { bookcase, DESK_HEIGHT, easel, fig, hedge, roundTable, serverRack, stool, tripodCamera, workstation, BRASS, PLASTER, WALNUT, WOOD } from './furniture';
+import { wingSpots, type IdleSpot } from './idle';
 import type { Kit } from './kit';
 import { FRONT_PAD, polar, ROW_GAP, toWorld, type WingLayout } from './layout';
 
@@ -14,7 +15,14 @@ interface Station {
   pool: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   on: number;
   running: boolean;
+  /** Hidden until a run ends: a comet that circles the desk, or the light of the desk lamp. */
+  flare: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+  pulse: { kind: PulseKind; color: THREE.Color; age: number; calm: boolean } | null;
 }
+
+/** A step of a live run, or how the run ended. */
+export type PulseKind = 'step' | 'ok' | 'failed' | 'capped';
+const PULSE_TIME: Record<PulseKind, number> = { step: 0.9, ok: 1.5, failed: 1.7, capped: 2.2 };
 
 /** One department: platform, workstations, back wall with the live display, and its props. */
 export class WingView {
@@ -26,6 +34,7 @@ export class WingView {
   private wall = new THREE.Group();
   private wallHeight = -1;
   private stations: Station[] = [];
+  private flareShape: THREE.BufferGeometry | null = null;
   private border: THREE.MeshBasicMaterial;
   private plate: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   private plateFlipped = false;
@@ -188,7 +197,71 @@ export class WingView {
     g.add(pick);
     this.pickables.push(pick);
     this.group.add(g);
-    this.stations.push({ key, screens, maps, pool, on: 0, running: false });
+    this.stations.push({ key, screens, maps, pool, on: 0, running: false, flare: this.addFlare(g), pulse: null });
+  }
+
+  /** All desks share one shape, and a hidden mesh costs no draw call. */
+  private addFlare(g: THREE.Group): Station['flare'] {
+    const { kit } = this;
+    const loft = kit.spec.name === 'loft';
+    this.flareShape ??= loft ? new THREE.PlaneGeometry(2.3, 1.15).rotateX(-Math.PI / 2) : comet(1.2, 1.29, 2.6);
+    const flare = new THREE.Mesh(this.flareShape, loft
+      ? new THREE.MeshBasicMaterial({ map: kit.blob, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending })
+      : new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
+    flare.position.set(loft ? -0.15 : 0, loft ? DESK_HEIGHT + 0.006 : 0.036, loft ? 0.86 : 0.45);
+    flare.renderOrder = 3;
+    flare.visible = false;
+    g.add(flare);
+    return flare;
+  }
+
+  /**
+   * One short sign at the desk of `role`. A step only lifts the screens. A result also sends a comet round
+   * the desk in the dark theme and blinks the desk lamp in the light one. `calm` fades the color and moves nothing.
+   */
+  pulseDesk(role: string, colorHex: string, kind: PulseKind = 'step', calm = false): void {
+    const s = this.stations.find((x) => x.key === `${this.wing.name}/${role}`);
+    // A step must not cut off a result.
+    if (!s || (kind === 'step' && s.pulse && s.pulse.kind !== 'step')) return;
+    s.pulse = { kind, color: new THREE.Color(colorHex), age: 0, calm };
+  }
+
+  /** Advance the pulse of one desk. Returns how much brighter the screens are now. */
+  private pulse(s: Station, dt: number): number {
+    const loft = this.kit.spec.name === 'loft';
+    const { pool, flare, pulse } = s;
+    pool.material.color.set(this.accent);
+    if (!pulse) return 1;
+    const u = (pulse.age += dt) / PULSE_TIME[pulse.kind];
+    if (u >= 1) {
+      s.pulse = null;
+      flare.visible = false;
+      return 1;
+    }
+    const swell = Math.sin(Math.PI * Math.sqrt(u));
+    if (pulse.kind === 'step') {
+      pool.material.opacity += swell * s.on * (loft ? 0.07 : 0.14);
+      return 1 + swell * s.on * (pulse.calm ? 0.12 : loft ? 0.16 : 0.34);
+    }
+    pool.material.color.lerp(pulse.color, swell);
+    pool.material.opacity += swell * (loft ? 0.12 : 0.22);
+    flare.visible = !pulse.calm;
+    if (!loft) {
+      flare.rotation.y = -u * Math.PI * 2.2;
+      flare.material.color.copy(pulse.color).multiplyScalar(this.kit.spec.glowGain);
+      flare.material.opacity = Math.min(1, u * 6, (1 - u) * 3.5);
+      return 1;
+    }
+    // The lamp: one warm swell for a good end, two blinks for a bad one, and a slow fade for a used up quota.
+    const lamp = pulse.kind === 'ok' ? swell : pulse.kind === 'failed' ? (1 - u) * (Math.cos(u * Math.PI * 4) > 0 ? 1 : 0.12) : (1 - u) ** 1.5;
+    flare.material.color.set('#ffdf9e').lerp(pulse.color, 0.2);
+    flare.material.opacity = lamp * 0.8;
+    return pulse.calm ? 1 : 0.55 + lamp * 0.6;
+  }
+
+  /** Where idle people of this department can be. */
+  idleSpots(): IdleSpot[] {
+    return wingSpots(this.layout, this.wing.kind);
   }
 
   private buildWall(variant: number, edgeX: number): void {
@@ -357,12 +430,13 @@ export class WingView {
     this.stations.forEach((s, i) => {
       const active = s.running && seated(s.key);
       s.on += ((active ? 1 : 0) - s.on) * Math.min(1, dt * 3);
+      s.pool.material.opacity = s.on * (loft ? 0.16 : 0.3);
+      const lift = this.pulse(s, dt);
       s.screens.forEach((m, k) => {
         const flicker = 1 + Math.sin(time * 3.1 + i + k * 2) * 0.03 * s.on;
-        m.material.color.setScalar((loft ? 0.34 + s.on * 0.8 : 0.1 + s.on * 0.95) * flicker);
+        m.material.color.setScalar((loft ? 0.34 + s.on * 0.8 : 0.1 + s.on * 0.95) * flicker * lift);
         s.maps[k].offset.y -= dt * 0.05 * s.on * (k ? 0.55 : 1);
       });
-      s.pool.material.opacity = s.on * (loft ? 0.16 : 0.3);
     });
 
     if (this.leds && this.wall.visible && (this.ledClock += dt) > 0.14) {
@@ -376,6 +450,16 @@ export class WingView {
       this.leds.instanceColor!.needsUpdate = true;
     }
   }
+}
+
+/** An arc on the floor that fades out behind its head. The fade is in the vertex color, for additive light. */
+function comet(inner: number, outer: number, span: number): THREE.BufferGeometry {
+  const g = sector(inner, outer, 0, span, 40);
+  const uv = g.attributes.uv;
+  const col = new Float32Array(uv.count * 3);
+  for (let i = 0; i < uv.count; i++) col.fill((1 - uv.getX(i)) ** 2, i * 3, i * 3 + 3);
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return g;
 }
 
 /** A plaster panel with an optional arched opening. The base sits at y = 0. */

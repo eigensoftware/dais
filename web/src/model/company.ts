@@ -1,3 +1,4 @@
+import { parseTs } from './format';
 import type { FeedEvent, Machine, MachineEdge, PendingApproval, ProjectSnapshot, RoleConfig, RunItem, RunningItem, Snapshot, TaskItem } from '../types';
 
 /** Everything the 3D world and the HUD derive from a snapshot. Pure functions, no DOM. */
@@ -132,6 +133,13 @@ export function findTask(c: Company, id: string): { task: TaskItem; wing: Wing }
 
 export function bandOfState(p: ProjectSnapshot, state: string): string {
   return Object.entries(p.bands ?? {}).find(([, states]) => states.includes(state))?.[0] ?? '';
+}
+
+/** Minutes since a run gave a sign of life. `now` is the time of the snapshot, because the clock of the viewer can be wrong. */
+export function silentMinutes(run: RunningItem, now: string): number {
+  const at = parseTs(now);
+  const signs = [run.heartbeat_at, run.since, run.events?.at(-1)?.ts].map(parseTs).filter((t) => t !== null);
+  return at === null || !signs.length ? 0 : Math.max(0, (at - Math.max(...signs)) / 60_000);
 }
 
 function buildWing(p: ProjectSnapshot, snap: Snapshot, company: string): Wing {
