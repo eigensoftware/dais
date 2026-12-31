@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { Batch } from './batch';
+import { Batch, type MatKey } from './batch';
 import { rng } from './textures';
 import type { Kit } from './kit';
 
@@ -14,6 +14,10 @@ const TITAN = '#8c97a8';
 
 export const SEAT_HEIGHT = 0.44;
 export const DESK_HEIGHT = 0.76;
+/** Middle of the in-tray, in the frame of the sitter, and the height where its first sheet lies. */
+export const TRAY = { x: 0.73, y: DESK_HEIGHT + 0.014, z: 0.96 };
+/** Top of the low stand that carries the pending learnings. */
+export const STAND_HEIGHT = 0.06;
 
 /** Origin at the sitter, who faces +z. */
 export function workstation(b: Batch, kit: Kit, accent: string, role: string, seed: number): void {
@@ -39,7 +43,6 @@ export function workstation(b: Batch, kit: Kit, accent: string, role: string, se
     b.box('satin', '#fffdf8', 0.07, 0.022, 0.1, { x: 0.33, y: DESK_HEIGHT + 0.012, z: z - 0.2 }, 0.01);
     mug(b, -0.62, DESK_HEIGHT, z - 0.12, r() > 0.5 ? '#c96a48' : '#6f8fb0');
     b.at({ x: -0.76, y: DESK_HEIGHT, z: z + 0.22 }, () => (r() > 0.45 ? lamp(b) : pottedSprig(b, r)));
-    books(b, 0.74, DESK_HEIGHT, z + 0.1, r);
     chairLoft(b, accent);
   } else {
     const z = 0.82;
@@ -54,10 +57,100 @@ export function workstation(b: Batch, kit: Kit, accent: string, role: string, se
     b.box('gloss', '#0c131d', 0.52, 0.014, 0.17, { y: DESK_HEIGHT + 0.012, z: z - 0.23 }, 0.006);
     b.box('glow', accent, 0.44, 0.004, 0.1, { y: DESK_HEIGHT + 0.02, z: z - 0.23, gain: 0.42 });
     mug(b, -0.7, DESK_HEIGHT, z - 0.16, '#5b6a80');
-    if (r() > 0.5) b.at({ x: 0.78, y: DESK_HEIGHT, z: z + 0.12, s: 0.9 }, () => pottedSprig(b, r, '#2c3a4c', '#2f7d6c'));
+    if (r() > 0.5) b.at({ x: -0.78, y: DESK_HEIGHT, z: z + 0.25, s: 0.9 }, () => pottedSprig(b, r, '#2c3a4c', '#2f7d6c'));
     chairObsidian(b, accent, kit.spec.glowGain);
   }
+  inTray(b, kit);
   roleProp(b, kit, role, accent);
+}
+
+/** The empty tray. `WingView` puts the queued work in it. */
+function inTray(b: Batch, kit: Kit): void {
+  const loft = kit.spec.name === 'loft';
+  const [mat, color]: [MatKey, string] = loft ? ['wood', WALNUT] : ['metal', '#5c6a80'];
+  b.at({ x: TRAY.x, y: DESK_HEIGHT, z: TRAY.z }, () => {
+    b.box(mat, color, 0.28, 0.012, 0.35, { y: 0.006 });
+    for (const s of [-1, 1]) b.box(mat, color, 0.01, 0.036, 0.35, { x: s * 0.137, y: 0.018 });
+    b.box(mat, color, 0.28, 0.036, 0.01, { y: 0.018, z: -0.17 });
+  });
+}
+
+/** The low stand for the pending learnings. The front is at -z, as for the other props at the wall. */
+export function bookStand(b: Batch, kit: Kit): void {
+  const loft = kit.spec.name === 'loft';
+  b.box(loft ? 'wood' : 'metal', loft ? WALNUT : '#5c6a80', 0.34, 0.03, 0.27, { y: STAND_HEIGHT - 0.015 }, 0.008);
+  for (const s of [-1, 1]) b.box(loft ? 'wood' : 'satin', loft ? WALNUT : '#1b2432', 0.03, STAND_HEIGHT - 0.03, 0.22, { x: s * 0.13, y: (STAND_HEIGHT - 0.03) / 2 });
+}
+
+/** The main camera shows this layer. The camera of the mirror does not, so the reflection pass skips small props. */
+export const PROP_LAYER = 1;
+
+/** Many copies of one small object: one draw call per material, no shadow and no mirror image. */
+export class Prop {
+  readonly group = new THREE.Group();
+  private meshes = new Map<MatKey, THREE.InstancedMesh>();
+
+  constructor(kit: Kit, parts: Batch, readonly capacity: number) {
+    for (const [key, geo] of parts.geometries()) {
+      const mesh = new THREE.InstancedMesh(geo, kit.mats[key], capacity);
+      mesh.layers.set(PROP_LAYER);
+      mesh.receiveShadow = key !== 'glow' && key !== 'glass';
+      mesh.setColorAt(0, new THREE.Color('#ffffff'));
+      this.meshes.set(key, mesh);
+      this.group.add(mesh);
+    }
+    this.commit(0);
+  }
+
+  /** `tint` multiplies the color of the parts that use `only`, or of all parts. */
+  set(i: number, m: THREE.Matrix4, tint: THREE.Color, only?: MatKey): void {
+    for (const [key, mesh] of this.meshes) {
+      mesh.setMatrixAt(i, m);
+      if (!only || only === key) mesh.setColorAt(i, tint);
+    }
+  }
+
+  /** Show the first `n` copies. */
+  commit(n: number): void {
+    for (const mesh of this.meshes.values()) {
+      mesh.count = n;
+      mesh.visible = n > 0;
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.instanceColor!.needsUpdate = true;
+      // The old bounds would hide the new copies at the edge of the picture.
+      mesh.boundingSphere = null;
+    }
+  }
+}
+
+/** One task in the tray. The base is at y = 0. `mark` is the part that carries the color of the priority. */
+export function trayItem(kit: Kit): { sheet: Batch; mark: Batch; pitch: number } {
+  if (kit.spec.name === 'loft') {
+    return {
+      sheet: new Batch().box('matte', '#ffffff', 0.235, 0.012, 0.31, { y: 0.006 }),
+      // The index tab stands out past the edge of the folder.
+      mark: new Batch().box('satin', '#ffffff', 0.066, 0.011, 0.045, { y: 0.0065, z: 0.165 }),
+      pitch: 0.0155,
+    };
+  }
+  return {
+    sheet: new Batch().box('glass', '#ffffff', 0.24, 0.009, 0.31, { y: 0.0045 }),
+    mark: new Batch().box('glow', '#ffffff', 0.24, 0.0085, 0.01, { y: 0.0045, z: 0.16 }).box('glow', '#ffffff', 0.24, 0.0085, 0.006, { y: 0.0045, z: -0.158 }),
+    pitch: 0.0165,
+  };
+}
+
+/** One pending learning. The base is at y = 0 and the spine is at -z. The tint goes to `cover`. */
+export function learningBook(kit: Kit): { parts: Batch; cover: MatKey; pitch: number } {
+  if (kit.spec.name === 'loft') {
+    const parts = new Batch().box('matte', '#f6ecd8', 0.25, 0.026, 0.18, { y: 0.017, z: 0.004 });
+    for (const y of [0.002, 0.032]) parts.box('fabric', '#ffffff', 0.27, 0.004, 0.2, { y });
+    parts.box('fabric', '#ffffff', 0.27, 0.034, 0.008, { y: 0.017, z: -0.098 });
+    return { parts, cover: 'fabric', pitch: 0.035 };
+  }
+  const parts = new Batch().box('satin', '#1c2737', 0.27, 0.022, 0.2, { y: 0.011 }, 0.004);
+  parts.box('glow', '#ffffff', 0.19, 0.007, 0.004, { y: 0.011, z: -0.101 });
+  return { parts, cover: 'glow', pitch: 0.027 };
 }
 
 function chairLoft(b: Batch, accent: string): void {
@@ -103,16 +196,6 @@ function pottedSprig(b: Batch, r: () => number, pot = '#e8d9c3', green = '#5f8f5
   for (let i = 0; i < 7; i++) {
     const a = i * 2.4;
     b.add(leafShape(0.055, 0.17 + r() * 0.06), 'leaf', shade(green, 0.85 + r() * 0.35), { y: 0.08, ry: a, rx: 0.35 + r() * 0.5 });
-  }
-}
-
-function books(b: Batch, x: number, y: number, z: number, r: () => number): void {
-  const cols = ['#c9603f', '#f0e3cc', '#3c62a8', '#7d9b6d', '#d9a441'];
-  let h = 0;
-  for (let i = 0; i < 3; i++) {
-    const t = 0.028 + r() * 0.018;
-    b.box('matte', cols[Math.floor(r() * cols.length)], 0.17, t, 0.23, { x, y: y + h + t / 2, z, ry: (r() - 0.5) * 0.5 }, 0.004);
-    h += t;
   }
 }
 
@@ -268,6 +351,7 @@ export function tripodCamera(b: Batch): void {
   b.ball('glow', '#ff4438', 0.012, { x: 0.09, y: 1.29, z: -0.085, gain: 2 }, 8);
 }
 
+/** The free half of the counter is for the bean jars. See `QuotaJars`. */
 export function espressoBar(b: Batch, kit: Kit): void {
   const loft = kit.spec.name === 'loft';
   const len = 2.5;
@@ -292,11 +376,6 @@ export function espressoBar(b: Batch, kit: Kit): void {
     }
     for (let i = 0; i < 4; i++) mug(b, -0.24 + i * 0.15, 0.5, 0.02, i % 2 ? '#fffaf0' : loft ? '#c7613f' : '#5a6a82');
   });
-  for (let i = 0; i < 2; i++) {
-    b.cyl('glass', '#ffffff', 0.09, 0.08, 0.22, { x: -0.55 - i * 0.26, y: 1.09 }, 18);
-    b.cyl('matte', i ? '#5a3a22' : '#c69c62', 0.08, 0.075, 0.13, { x: -0.55 - i * 0.26, y: 1.05 }, 18);
-    b.cyl('metal', BRASS, 0.095, 0.095, 0.02, { x: -0.55 - i * 0.26, y: 1.21 }, 18);
-  }
 }
 
 export function sofa(b: Batch, kit: Kit, width: number): void {

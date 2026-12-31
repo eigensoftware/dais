@@ -8,10 +8,12 @@ import { companyPlate } from './board';
 import { ringGlow } from './dais';
 import { BRASS, fig, hedge, PLASTER, roundTable, sofa, WALNUT, WOOD } from './furniture';
 import { dust, loungeFurniture, polishedFloor, type Scenery } from './grounds';
+import { QuotaJars } from './jars';
 import type { Kit } from './kit';
 import { BRIDGE_WIDTH, HUB_HEIGHT, HUB_RADIUS, PLAZA_RING, pocketZ, polar, TERRACE, type DeckLayout, type Layout } from './layout';
 import { buildMonument, emblemOf, type Monument } from './monuments';
 import { rng } from './textures';
+import type { T3UsageSnapshot } from '../types';
 
 /** Floor level around the decks: a slate plain in one theme, a model board in the other. */
 const GROUND = { obsidian: -1.7, loft: -3.3 };
@@ -45,11 +47,13 @@ export class Campus implements Scenery {
   private reflect = true;
   private motes: THREE.Points;
   private carriers: THREE.InstancedMesh;
+  private jars: QuotaJars;
   highlighted: string | null = null;
 
   constructor(private kit: Kit, layout: Layout, colors: string[]) {
     const loft = kit.spec.name === 'loft';
     this.land(layout, loft);
+    this.jars = new QuotaJars(kit);
     this.hub(layout, loft);
     const halo = ringGlow();
     for (const d of layout.decks) this.decks.push(this.deck(d, colors[d.index], halo, loft));
@@ -196,7 +200,7 @@ export class Campus implements Scenery {
     }
     for (const s of [-1, 1]) b.at({ x: s * 4.9, y: HUB_HEIGHT, z: 2.5 }, () => fig(b, kit, 6 + s, 1.7));
     this.group.add(b.build(kit.mats));
-    const lounge = loungeFurniture(kit);
+    const lounge = loungeFurniture(kit, this.jars);
     lounge.position.y = HUB_HEIGHT;
     this.group.add(lounge);
   }
@@ -394,6 +398,10 @@ export class Campus implements Scenery {
     }
   }
 
+  updateUsage(usage: T3UsageSnapshot | null | undefined): void {
+    this.jars.update(usage);
+  }
+
   /** Point above the beacon, for the label of the company. */
   mast(company: string): THREE.Vector3 | null {
     const d = this.decks.find((x) => x.layout.company === company);
@@ -416,6 +424,7 @@ export class Campus implements Scenery {
   }
 
   tick(dt: number, time: number): void {
+    this.jars.tick(dt);
     const { spec } = this.kit;
     const loft = spec.name === 'loft';
     this.motes.rotation.y = time * 0.004;

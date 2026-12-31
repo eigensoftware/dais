@@ -10,6 +10,7 @@ import type { OverlayMode, ThemeName } from '../types';
 import { Campus } from './campus';
 import { Character, type Mode } from './character';
 import { DaisView } from './dais';
+import { PROP_LAYER } from './furniture';
 import { Grounds, type Scenery } from './grounds';
 import { Kit } from './kit';
 import { Labels } from './labels';
@@ -92,6 +93,7 @@ export class World {
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     container.append(this.renderer.domElement);
     this.rig = new CameraRig(this.renderer.domElement);
+    this.rig.camera.layers.enable(PROP_LAYER);
     this.rig.reduced = this.reduced.matches;
     this.reduced.addEventListener('change', () => { this.rig.reduced = this.reduced.matches; });
     this.labels = new Labels(labelRoot);
@@ -447,6 +449,7 @@ export class World {
     const company = this.company!;
     this.dais!.update(company);
     this.campus?.update(company);
+    this.grounds!.updateUsage(company.snapshot.t3_usage);
     this.fillPlates(company);
     this.wings.forEach((v) => {
       const wing = company.wings.find((w) => w.name === v.wing.name);

@@ -2,14 +2,18 @@ import * as THREE from 'three';
 import { Reflector } from 'three/addons/objects/Reflector.js';
 import { Batch, boxUv, sector } from './batch';
 import { BRASS, espressoBar, fig, hedge, PLASTER, roundTable, sofa, stool, WOOD } from './furniture';
+import { QuotaJars } from './jars';
 import type { Kit } from './kit';
 import { RING_RADIUS, type Layout } from './layout';
 import { rng } from './textures';
+import type { T3UsageSnapshot } from '../types';
 
 /** What the world needs from the floor around the departments. */
 export interface Scenery {
   readonly group: THREE.Group;
   setReflections(on: boolean): void;
+  /** New provider quotas for the jars on the espresso bar. */
+  updateUsage(usage: T3UsageSnapshot | null | undefined): void;
   tick(dt: number, time: number): void;
   dispose(): void;
 }
@@ -19,12 +23,14 @@ export class Grounds implements Scenery {
   readonly group = new THREE.Group();
   private reflector: Reflector | null = null;
   private motes: THREE.Points;
+  private jars: QuotaJars;
   private pulses: { mesh: THREE.InstancedMesh; tracks: { r: number; from: number; dir: number; speed: number; radial: boolean; len: number }[] } | null = null;
 
   constructor(kit: Kit, layout: Layout) {
     if (kit.spec.name === 'loft') this.loft(kit, layout);
     else this.obsidian(kit, layout);
-    this.group.add(loungeFurniture(kit));
+    this.jars = new QuotaJars(kit);
+    this.group.add(loungeFurniture(kit, this.jars));
     this.garden(kit, layout);
     this.motes = dust(kit, layout.radius, 260);
     this.group.add(this.motes);
@@ -191,7 +197,12 @@ export class Grounds implements Scenery {
     if (this.reflector) this.reflector.visible = on;
   }
 
-  tick(_dt: number, time: number): void {
+  updateUsage(usage: T3UsageSnapshot | null | undefined): void {
+    this.jars.update(usage);
+  }
+
+  tick(dt: number, time: number): void {
+    this.jars.tick(dt);
     this.motes.rotation.y = time * 0.008;
     this.motes.position.y = Math.sin(time * 0.13) * 0.3;
     if (!this.pulses) return;
@@ -217,7 +228,7 @@ export class Grounds implements Scenery {
 }
 
 /** The lounge in front of the dais, in the frame of the dais. */
-export function loungeFurniture(kit: Kit): THREE.Group {
+export function loungeFurniture(kit: Kit, jars: QuotaJars): THREE.Group {
   const loft = kit.spec.name === 'loft';
   const b = new Batch();
   if (loft) {
@@ -234,7 +245,9 @@ export function loungeFurniture(kit: Kit): THREE.Group {
     b.box('matte', loft ? '#f3e8d2' : '#53647d', 0.28, 0.025, 0.2, { x: -0.1, y: 0.395, ry: 0.4 }, 0.004);
     b.cyl('satin', loft ? '#7d9b6d' : '#2f8b86', 0.06, 0.045, 0.12, { x: 0.18, y: 0.44, z: 0.1 }, 16);
   });
-  b.at({ x: -1.6, z: 10.1 }, () => espressoBar(b, kit));
+  const bar = { x: -1.6, z: 10.1 };
+  b.at(bar, () => espressoBar(b, kit));
+  jars.group.position.set(bar.x, 0, bar.z);
   for (const [x, z] of [[0.05, 10.9], [3.3, 9.9]]) b.at({ x, z }, () => fig(b, kit, Math.round(x * 3) + 8, 1.55));
   b.at({ x: 0.9, z: 11.6, ry: 0 }, () => hedge(b, kit, 2.6, 3));
   b.at({ x: 2.95, z: 8.3 }, () => stool(b, kit, loft ? '#7d9b6d' : '#33425a'));
@@ -243,7 +256,7 @@ export function loungeFurniture(kit: Kit): THREE.Group {
     b.cyl('wood', WOOD, 0.03, 0.035, 2.4, { x: -3.05, y: 1.2, z: 9.4 }, 10);
     b.box('satin', '#cf5f3c', 0.55, 0.26, 0.012, { x: -2.76, y: 2.2, z: 9.4 });
   }
-  return b.build(kit.mats);
+  return b.build(kit.mats).add(jars.group);
 }
 
 export function dust(kit: Kit, radius: number, n: number): THREE.Points {
