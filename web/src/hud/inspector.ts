@@ -24,6 +24,8 @@ export interface InspectorHost {
   accepted(task: string, visit: string): void;
   /** Ring the gong without a milestone. Null when the page is neither a demo nor in debug mode. */
   testGong: ((company?: string) => void) | null;
+  /** Let the monument of a company celebrate. Null in the same cases, and when there is no campus. */
+  testCelebrate: ((company: string) => void) | null;
   analytics(): void;
 }
 
@@ -251,6 +253,7 @@ export class Inspector {
         h('span', { class: `dot ${a.status}` }), h('span', { class: 'row-main' }, h('b', {}, `${roleName(a.role)}, ${a.project}`), h('small', {}, a.activity || 'Working')), h('span', { class: 'row-side' }, age(a.run!.since)))), 'Nobody runs at the moment.'),
       section('Add a task', [h('div', { class: 'decide' }, ...g.wings.map((w) => h('button', { class: 'btn', type: 'button', 'data-k': `+${w.name}`, onclick: () => this.host.addTask(w.name) }, icon('plus', 14), w.name)))]),
       section('Latest activity', news.map((e) => feedRow(e, c, go, (x) => this.host.companyColor(x))), 'No activity yet.', cost ? `${money(cost)} in the last runs` : ''),
+      this.host.testCelebrate && h('button', { class: 'btn wide', type: 'button', onclick: () => this.host.testCelebrate?.(g.name) }, 'Preview the celebration'),
     ].filter(Boolean) as Node[];
   }
 

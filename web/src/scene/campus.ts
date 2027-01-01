@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Reflector } from 'three/addons/objects/Reflector.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { ShowClock, type CelebrationReason } from '../model/celebration';
 import type { Company, CompanyGroup } from '../model/company';
 import { hash } from '../model/format';
 import { tierLevel, type ProsperityTier } from '../model/prosperity';
@@ -17,6 +18,7 @@ import type { Kit } from './kit';
 import { buildPad } from './launch';
 import { BRIDGE_WIDTH, gardenPlots, HUB_HEIGHT, HUB_RADIUS, PAD_RADIUS, PAD_RAIL, PLAZA_RING, pocketZ, polar, TERRACE, type DeckLayout, type LaunchPad, type Layout } from './layout';
 import { attachProsperityAura, buildDeckTrim, buildMonument, type DeckTrim, type Monument } from './monuments';
+import { swell } from './shine';
 import type { T3UsageSnapshot } from '../types';
 
 /** Floor level around the decks: a slate plain in one theme, a model board in the other. */
@@ -44,8 +46,10 @@ interface Deck {
   running: number;
   level: number;
   hover: number;
-  /** 1 at a launch, and then it fades. */
+  /** 1 at a launch or a strike of the gong, and then it fades. */
   cheer: number;
+  /** The celebration of the monument itself. */
+  show: ShowClock;
   /** Angles that the name keeps clear of, with half of the arc that each one needs. */
   blocked: { at: number; half: number }[];
 }
@@ -64,6 +68,8 @@ export class Campus implements Scenery {
   readonly pads: LaunchPad[];
   readonly growth: CampusGrowth;
   highlighted: string | null = null;
+  /** The viewer wants less motion: a celebration is then only a soft light. */
+  calm = false;
 
   constructor(private kit: Kit, layout: Layout, colors: string[]) {
     const loft = kit.spec.name === 'loft';
@@ -133,10 +139,21 @@ export class Campus implements Scenery {
     }
   }
 
-  /** The monument of a company beats while its release goes up. */
-  celebrate(company: string): void {
-    const d = this.decks.find((x) => x.layout.company === company);
+  /** The lights of a company beat while its release goes up, or when the gong rings for it. */
+  cheer(company: string): void {
+    const d = this.deckOf(company);
     if (d) d.cheer = 1;
+  }
+
+  /** The monument plays its own celebration. During one, more news only joins it. False without a deck for this company. */
+  celebrate(company: string, reason?: CelebrationReason): boolean {
+    const d = this.deckOf(company);
+    d?.show.start(reason);
+    return !!d;
+  }
+
+  private deckOf(company: string): Deck | undefined {
+    return this.decks.find((x) => x.layout.company === company);
   }
 
   // ------------------------------------------------------------------ land
@@ -337,7 +354,7 @@ export class Campus implements Scenery {
     path.add(new THREE.LineCurve3(landing, to));
     const plateHalf = arc / R / 2;
     const blocked = [{ at: inward, half: plateHalf + (BRIDGE_WIDTH / 2 + 0.5) / R }, { at: pad.theta, half: plateHalf + (PAD_RADIUS + 0.2) / R }];
-    return { layout: d, accent, status, halo, spill, monument, trim, plate, path, length: path.getLength(), gates: 0, running: 0, level: 0, hover: 0, cheer: 0, blocked };
+    return { layout: d, accent, status, halo, spill, monument, trim, plate, path, length: path.getLength(), gates: 0, running: 0, level: 0, hover: 0, cheer: 0, show: new ShowClock(monument.seconds), blocked };
   }
 
   /** The free arc on both sides of the bridge: a pocket lounge, then trees, hedges and benches. */
@@ -486,14 +503,16 @@ export class Campus implements Scenery {
       d.level += ((d.gates ? 1 : 0) - d.level) * ease;
       d.hover += ((this.highlighted === d.layout.company ? 1 : 0) - d.hover) * ease;
       d.cheer = Math.max(0, d.cheer - dt / 7);
+      const show = d.show.tick(dt);
+      const lit = show === null ? 0 : swell(show, 0, 0.2, 0.6, 1);
       const party = Math.min(1, d.cheer * 2) * (0.5 + Math.sin(time * 5) * 0.5);
       // A sleeping deck keeps its decisions in sight, so only the lights of the company go down.
       const awake = 1 - this.wave.dim(k) * 0.55;
       if (d.spill) d.spill.opacity = SPILL * awake;
-      d.status.color.copy(this.kit.glow(d.accent, ((d.running ? 0.75 : 0.4) + d.hover * 0.5 + party * 0.7) * awake)).lerp(amber, d.level);
+      d.status.color.copy(this.kit.glow(d.accent, ((d.running ? 0.75 : 0.4) + d.hover * 0.5 + party * 0.7 + lit * 0.2) * awake)).lerp(amber, d.level);
       d.halo.color.set(d.accent).lerp(new THREE.Color(spec.glow.attention), d.level);
-      d.halo.opacity = (loft ? 0.2 : 0.16) * awake + d.level * pulse * 0.34 + d.hover * 0.3 + party * 0.35;
-      d.monument.tick(time, d.level, pulse, d.hover + party * 1.6);
+      d.halo.opacity = (loft ? 0.2 : 0.16) * awake + d.level * pulse * 0.34 + d.hover * 0.3 + party * 0.35 + lit * 0.18;
+      d.monument.tick(time, d.level, pulse, d.hover + party * 1.6, this.calm ? null : show);
 
       // Dossiers ride to the founder while a decision waits. Otherwise a small sign of life while work runs.
       const active = d.gates ? Math.min(CARRIERS, 2 + d.gates * 2) : Math.min(2, d.running);
