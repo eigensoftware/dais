@@ -78,6 +78,18 @@ class BrandingTest(_Sandbox):
         self.assertEqual(errors, [])
         self.assertEqual(warns, [])
 
+    def test_arena_branding_is_valid_in_goal_and_project_yaml(self):
+        self.assertIn("arena", GL.VALID_EMBLEMS)
+        self.assertIn("arena", GL.VALID_ATRIUMS)
+        self.goal_file("acme", {"version": 1, "company": "Acme", "emblem": "arena", "atrium": "arena"})
+        self.project_line("globex-app", "emblem: arena")
+        self.assertEqual(self.branding(), {"acme": {"emblem": "arena", "atrium": "arena"}, "globex": {"emblem": "arena"}})
+        base = {"version": 1, "company": "Acme", "status": "active", "objective": {"stage": "a"},
+                "stages": [{"id": "a", "kind": "milestone", "target": 1}], "emblem": "arena", "atrium": "arena"}
+        errors, warns = GL.lint_goal_data(self.root, base, "acme")
+        self.assertEqual(errors, [])
+        self.assertEqual(warns, [])
+
     def test_the_front_end_knows_the_same_values(self):
         with open(os.path.join(REPO, "web", "src", "model", "emblem.ts"), encoding="utf-8") as fh:
             src = fh.read()

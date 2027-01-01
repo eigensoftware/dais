@@ -9,7 +9,7 @@ import { rng } from './textures';
 /**
  * The courtyard between the monument and the departments of a large deck. The layout says where the promenade, the
  * crossings, the pods, the trees and the posts are, and a theme says what they look like: a golf course, a marble court,
- * a celestial floor, a market exchange hall, an acoustic language courtyard, or the plain atrium. People walk at y = 0,
+ * a celestial floor, a market exchange hall, an acoustic language courtyard, a stadium arena, or the plain atrium. People walk at y = 0,
  * so everything on a path is flat. Only a pod, a tree or a post stands up.
  */
 
@@ -1132,6 +1132,285 @@ function acousticHuddle(c: Court, seed: number): void {
   });
 }
 
+// ------------------------------------------------------------------ arena (Stadium Arena Courtyard)
+const ARENA = {
+  loft: {
+    court: ['#e7dac2', '#dccaa9'],
+    track: ['#b8543d', '#a64834'],
+    lane: '#f6efe2',
+    band: '#223044',
+    path: '#f1e8d9',
+    edge: '#2b394d',
+    brass: BRASS,
+    ember: '#e06b2b',
+    flood: '#ffe4a3',
+    seat: '#9e3c30',
+    wood: WALNUT,
+  },
+  obsidian: {
+    court: ['#141e2d', '#192538'],
+    track: ['#2c1f2b', '#362332'],
+    lane: '#ff8d4d',
+    band: '#0f1826',
+    path: '#1e2c40',
+    edge: '#32455f',
+    brass: '#d4b36a',
+    ember: '#ff7b3b',
+    flood: '#ffd88a',
+    seat: '#3b2430',
+    wood: '#3d3129',
+  },
+};
+
+function arenaCourt(c: Court): void {
+  const { b, loft, r0, r1, cols, atrium, seed, accent } = c;
+  const ar = ARENA[loft ? 'loft' : 'obsidian'];
+  const laneMat: MatKey = loft ? 'satin' : 'glow';
+  const emberMat: MatKey = loft ? 'satin' : 'glow';
+  const floorMat: MatKey = loft ? 'matte' : 'satin';
+  const edge = (at: number) => () => at;
+
+  // Inner and outer stadium steel-slate framing channels
+  const trim = 0.16;
+  b.add(strip(c, edge(r0), edge(r0 + trim)), 'satin', ar.band, { y: Y.base });
+  b.add(strip(c, edge(r1 - trim), edge(r1)), 'satin', ar.band, { y: Y.base });
+
+  const inner = r0 + trim;
+  const outer = r1 - trim;
+  const trackHalf = Math.min(0.46, Math.max(0.24, (outer - inner) * 0.24));
+  const trackIn = Math.max(inner + 0.1, atrium.ringR - trackHalf);
+  const trackOut = Math.min(outer - 0.1, atrium.ringR + trackHalf);
+
+  // Inner & outer parquet / night-stadium court terrace tiles
+  for (const [a, z] of [[inner, trackIn], [trackOut, outer]]) {
+    if (z - a < 0.08) continue;
+    const rows = Math.max(1, Math.round((z - a) / 0.72));
+    for (let i = 0; i < rows; i++) {
+      const p = a + ((z - a) * i) / rows;
+      const q = a + ((z - a) * (i + 1)) / rows;
+      for (let k = 0; k < cols; k++) {
+        b.add(strip(c, edge(p), edge(q), k / cols, (k + 1) / cols), floorMat, ar.court[(i + k) % 2], { y: Y.base });
+      }
+    }
+  }
+
+  // Concentric 3-lane stadium running track sweeping around the middle of the courtyard
+  const lanes = 3;
+  for (let i = 0; i < lanes; i++) {
+    const p = trackIn + ((trackOut - trackIn) * i) / lanes;
+    const q = trackIn + ((trackOut - trackIn) * (i + 1)) / lanes;
+    b.add(strip(c, edge(p), edge(q)), floorMat, ar.track[i % 2], { y: Y.base });
+    if (i > 0) b.add(ringStrip(c, p, 0.022), laneMat, ar.lane, { y: Y.path + 0.001, gain: loft ? 1 : 0.65 });
+  }
+
+  // Radial stadium yard-line / starting-gate hash marks across the running track
+  const marks = Math.max(12, Math.round((TAU * atrium.ringR) / 1.45));
+  for (let i = 0; i < marks; i++) {
+    const a = angleAt(c, atrium.ringR, (i + 0.5) / marks);
+    const pts = [polar(a, trackIn + 0.03), polar(a, trackOut - 0.03)];
+    b.add(ribbon(pts, i % 2 === 0 ? 0.026 : 0.016), i % 2 === 0 ? laneMat : 'metal', i % 2 === 0 ? ar.lane : ar.brass, {
+      y: Y.path + 0.0016,
+      gain: loft ? 1 : 0.62,
+    });
+  }
+
+  // Crisp concentric brass arena inlay rings (also feed the Loft light wave)
+  for (const r of inlayRadii(c.d)) b.add(ringStrip(c, r, 0.028), 'metal', ar.brass, { y: Y.line });
+
+  // Outer stadium concourse promenade with slate curb, brass trim rails & sprint hash marks
+  const { half } = PROMENADE;
+  const rim = half - 0.048;
+  b.add(lane(c, -half, half), 'satin', ar.edge, { y: Y.path - 0.0006 });
+  b.add(lane(c, 0.05 - half, half - 0.05), floorMat, ar.path, { y: Y.path + 0.0012 });
+  for (const s of [-1, 1]) b.add(lane(c, s * rim - 0.011, s * rim + 0.011), 'metal', ar.brass, { y: Y.line });
+  onLane(c, 0.58, (i) => {
+    const major = i % 2 === 0;
+    b.add(
+      new THREE.PlaneGeometry(0.028, major ? 0.28 : 0.14).rotateX(-Math.PI / 2),
+      major ? emberMat : 'metal',
+      major ? ar.ember : ar.brass,
+      { y: Y.line + 0.0008, gain: loft ? 1 : 0.72 },
+    );
+  });
+
+  // Side crossings matching the concourse promenade with stadium yard-line ticks
+  onWalkways(c, (len) => {
+    b.box('satin', ar.edge, 1.06, 0.003, len, { y: Y.path - 0.0006, z: len / 2 });
+    b.box(floorMat, ar.path, 0.92, 0.003, len, { y: Y.path + 0.0012, z: len / 2 });
+    for (const s of [-1, 1]) b.box('metal', ar.brass, 0.022, 0.003, len, { x: s * 0.48, y: Y.line, z: len / 2 });
+    const n = Math.max(2, Math.round(len / 0.58));
+    for (let i = 0; i < n; i++) {
+      const major = i % 2 === 0;
+      b.add(
+        new THREE.PlaneGeometry(major ? 0.28 : 0.16, 0.028).rotateX(-Math.PI / 2),
+        major ? emberMat : 'metal',
+        major ? ar.ember : ar.brass,
+        { y: Y.line + 0.0008, z: ((i + 0.5) * len) / n, gain: loft ? 1 : 0.72 },
+      );
+    }
+  });
+
+  // Courtyard pods: team dugout huddles, curved mini-arena bleacher amphitheater & torch podiums
+  atrium.pods.forEach((pod, i) => onPod(c, pod, () => {
+    if (pod.kind === 'huddle') arenaDugoutHuddle(c, seed + i * 7);
+    else if (pod.kind === 'feature') arenaScoreboardPit(c, pod, accent);
+    else arenaTorchPod(c, pod, accent);
+  }));
+
+  // Stadium floodlight bollards flanking every crossing
+  onPosts(c, () => arenaFloodBollard(b, ar, loft, 1));
+
+  // Low-profile architectural stadium floodlight pylons at tree positions (max height < 1.06m)
+  for (const t of atrium.trees) onPod(c, t, () => arenaLightMast(b, ar, loft));
+}
+
+/** A compact stadium floodlight bollard with louvered glow lamp & visor hood (max r <= 0.12, h <= 0.56). */
+function arenaFloodBollard(b: Batch, ar: (typeof ARENA)['loft'], loft: boolean, scale: number): void {
+  b.at({ s: scale }, () => {
+    b.cyl('satin', ar.band, 0.1, 0.118, 0.08, { y: 0.04 }, 16);
+    b.cyl('metal', ar.brass, 0.05, 0.062, 0.28, { y: 0.22 }, 14);
+    b.cyl('glow', ar.flood, 0.052, 0.052, 0.12, { y: 0.42, gain: loft ? 1.15 : 1.55 }, 16);
+    for (const y of [0.365, 0.475]) b.torus('metal', ar.brass, 0.068, 0.009, { y, rx: Math.PI / 2 }, TAU, 18);
+    b.cyl('satin', ar.band, 0.036, 0.088, 0.055, { y: 0.515 }, 16);
+    b.ball('metal', ar.brass, 0.02, { y: 0.555 }, 10);
+  });
+}
+
+/** Low-profile architectural mini stadium floodlight mast on a court-key plinth (max r <= 0.35, h <= 0.92). */
+function arenaLightMast(b: Batch, ar: (typeof ARENA)['loft'], loft: boolean): void {
+  const emberMat: MatKey = loft ? 'satin' : 'glow';
+  b.cyl('satin', ar.band, 0.33, 0.35, 0.06, { y: 0.03 }, 32);
+  b.torus('metal', ar.brass, 0.335, 0.012, { y: 0.06, rx: Math.PI / 2 }, TAU, 32);
+  b.add(sector(0.21, 0.238, 0, TAU, 28), emberMat, ar.ember, { y: 0.063, gain: loft ? 1 : 0.85 });
+
+  // Central tapered stadium tower column + 3 tripod base struts
+  b.cyl('satin', ar.edge, 0.042, 0.068, 0.66, { y: 0.39 }, 14);
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * TAU + 0.3;
+    b.at({ ry: a }, () => {
+      b.cyl('metal', ar.brass, 0.012, 0.016, 0.44, { y: 0.24, z: 0.14, rx: -0.44 }, 8);
+    });
+  }
+  b.torus('metal', ar.brass, 0.11, 0.012, { y: 0.68, rx: Math.PI / 2 }, TAU, 22);
+  // 4-lamp stadium floodlight crown head (max y <= 0.91)
+  b.box('satin', ar.band, 0.28, 0.14, 0.12, { y: 0.8 }, 0.016);
+  b.box('metal', ar.brass, 0.3, 0.155, 0.03, { y: 0.8, z: 0.05 }, 0.008);
+  for (const sx of [-0.075, 0.075]) for (const sy of [-0.028, 0.028]) {
+    b.box('glow', ar.flood, 0.095, 0.036, 0.02, { x: sx, y: 0.8 + sy, z: 0.064, gain: loft ? 1.15 : 1.55 });
+    b.box('glow', ar.flood, 0.095, 0.036, 0.02, { x: sx, y: 0.8 + sy, z: -0.064, gain: loft ? 1.15 : 1.55 });
+  }
+}
+
+/** Long feature pod: curved mini-stadium bleacher bowl with inlaid championship court, end goal arches & trophy core. */
+function arenaScoreboardPit(c: Court, pod: AtriumPod, accent: string): void {
+  const { b, loft } = c;
+  const ar = ARENA[loft ? 'loft' : 'obsidian'];
+  const laneMat: MatKey = loft ? 'satin' : 'glow';
+  const emberMat: MatKey = loft ? 'satin' : 'glow';
+
+  const shore: Shore = (a) => [Math.sin(a) * pod.long * 0.94, Math.cos(a) * pod.room * 0.86];
+  // 2-tier sculpted bleacher rim encircling the recessed championship court floor
+  b.add(basin(shore, [[1, Y.base], [0.95, 0.068], [0.89, 0.102], [0.83, 0.096], [0.79, 0.056]], pod.r), 'satin', ar.band);
+  b.add(basin(shore, [[0.89, 0.102], [0.85, 0.104]], pod.r), 'satin', ar.seat);
+  b.add(basin(shore, [[0.79, 0.056], [0.46, 0.054], [0.001, 0.052]], pod.r), loft ? 'matte' : 'satin', ar.court[0]);
+
+  // Inlaid oval running-track & court perimeter ribbons inside the bowl
+  for (const [k, mat, col] of [[0.74, 'metal', ar.brass], [0.58, laneMat, ar.lane]] as [number, MatKey, string][]) {
+    const pts = Array.from({ length: 49 }, (_, i) => {
+      const [sx, sz] = shore((i / 48) * TAU);
+      const t = (sx * k) / pod.r;
+      return new THREE.Vector3(Math.sin(t) * (pod.r + sz * k), 0, Math.cos(t) * (pod.r + sz * k) - pod.r);
+    });
+    b.add(ribbon(pts, 0.018), mat, col, { y: 0.058, gain: loft ? 1 : 0.85 });
+  }
+
+  // Twin miniature stadium score-portal arches at each curved end of the arena bowl
+  const span = Math.min(pod.long - pod.room * 0.85, pod.long * 0.44);
+  const goalW = Math.min(pod.room * 0.46, 0.42);
+  for (const s of [-1, 1]) {
+    const ang = (s * span) / pod.r;
+    const ax = Math.sin(ang) * pod.r;
+    const az = Math.cos(ang) * pod.r - pod.r;
+    b.at({ x: ax, z: az, ry: ang + Math.PI / 2 }, () => {
+      for (const side of [-1, 1]) {
+        b.cyl('metal', ar.brass, 0.02, 0.026, 0.42, { x: side * goalW * 0.5, y: 0.26 }, 10);
+      }
+      b.box('satin', ar.band, goalW + 0.08, 0.11, 0.06, { y: 0.51 }, 0.012);
+      b.box('metal', ar.brass, goalW + 0.1, 0.02, 0.072, { y: 0.568 }, 0.004);
+      b.box('glow', s > 0 ? ar.flood : ar.ember, goalW * 0.72, 0.052, 0.068, { y: 0.51, gain: loft ? 1.15 : 1.45 });
+    });
+  }
+
+  // Central championship cauldron & laurel trophy sculpture on the mid-court circle (h <= 0.64)
+  b.cyl('satin', ar.band, 0.24, 0.28, 0.07, { y: 0.09 }, 28);
+  b.torus('metal', ar.brass, 0.26, 0.012, { y: 0.125, rx: Math.PI / 2 }, TAU, 28);
+  b.cyl('metal', ar.brass, 0.11, 0.06, 0.18, { y: 0.22 }, 18);
+  b.torus('metal', ar.brass, 0.19, 0.014, { y: 0.42, rx: 0.28 }, TAU, 32);
+  b.torus(emberMat, accent, 0.14, 0.01, { y: 0.42, ry: Math.PI / 3, gain: loft ? 1 : 1.1 }, TAU, 28);
+  b.ball('glow', ar.ember, 0.058, { y: 0.42, gain: loft ? 1.15 : 1.45 }, 14);
+}
+
+/** Compact podium pod: circular court dais, 3-tier championship podium blocks & glowing brass stadium brazier (h <= 0.76). */
+function arenaTorchPod(c: Court, pod: AtriumPod, accent: string): void {
+  const { b, loft } = c;
+  const ar = ARENA[loft ? 'loft' : 'obsidian'];
+  const emberMat: MatKey = loft ? 'satin' : 'glow';
+  const R = Math.min(pod.room * 0.86, 0.82);
+
+  b.cyl('satin', ar.band, R, R + 0.03, 0.064, { y: 0.032 }, 40);
+  b.cyl(loft ? 'matte' : 'satin', ar.court[0], R * 0.9, R * 0.9, 0.02, { y: 0.07 }, 40);
+  b.torus('metal', ar.brass, R * 0.92, 0.013, { y: 0.078, rx: Math.PI / 2 }, TAU, 40);
+  b.add(sector(R * 0.56, R * 0.74, 0, TAU, 36), 'matte', ar.track[0], { y: 0.082 });
+  b.add(sector(R * 0.54, R * 0.565, 0, TAU, 36), emberMat, ar.ember, { y: 0.084, gain: loft ? 1 : 0.85 });
+
+  // 3-tier sculpted championship podium (2nd, 1st, 3rd) supporting a central stadium flame brazier
+  const steps = [
+    { x: -0.17, h: 0.22, col: ar.edge },
+    { x: 0, h: 0.34, col: ar.band },
+    { x: 0.17, h: 0.16, col: ar.edge },
+  ];
+  for (const s of steps) {
+    b.box('satin', s.col, 0.155, s.h, 0.16, { x: s.x, y: 0.08 + s.h / 2 }, 0.01);
+    b.box('metal', ar.brass, 0.165, 0.02, 0.17, { x: s.x, y: 0.08 + s.h + 0.01 }, 0.004);
+  }
+  // Brazier chalice & glowing ignition ember crystal atop the 1st-place center podium (top y <= 0.74)
+  b.cyl('metal', ar.brass, 0.11, 0.06, 0.11, { y: 0.495 }, 20);
+  b.torus('metal', ar.brass, 0.115, 0.012, { y: 0.55, rx: Math.PI / 2 }, TAU, 24);
+  b.add(new THREE.OctahedronGeometry(0.082, 0), 'glow', ar.ember, { y: 0.64, sx: 0.8, sy: 1.35, sz: 0.8, gain: loft ? 1.15 : 1.5 });
+  b.torus(emberMat, accent, 0.16, 0.009, { y: 0.63, rx: Math.PI / 2 + 0.3, gain: loft ? 1 : 1.05 }, TAU, 28);
+}
+
+/** Team dugout huddle pod: center-court medallion rug, coaches' playbook table & cushioned stadium dugout benches. */
+function arenaDugoutHuddle(c: Court, seed: number): void {
+  const { b, kit, loft, accent } = c;
+  const ar = ARENA[loft ? 'loft' : 'obsidian'];
+  const emberMat: MatKey = loft ? 'satin' : 'glow';
+
+  b.cyl('fabric', ar.band, HUDDLE_RADIUS, HUDDLE_RADIUS, 0.02, { y: 0.01 }, 48);
+  b.add(sector(HUDDLE_RADIUS - 0.075, HUDDLE_RADIUS - 0.035, 0, TAU, 48), 'metal', ar.brass, { y: 0.021 });
+  b.add(sector(0.75, 0.785, 0, TAU, 40), emberMat, ar.ember, { y: 0.021, gain: loft ? 1 : 0.75 });
+
+  roundTable(b, kit, 0.44, 0.58);
+  // Tabletop tactical playbook court board + mini brass championship cup
+  b.box('satin', ar.band, 0.3, 0.014, 0.2, { x: -0.04, y: 0.588, z: 0.04, ry: 0.22 }, 0.004);
+  b.box(emberMat, ar.lane, 0.25, 0.004, 0.012, { x: -0.04, y: 0.597, z: 0.04, ry: 0.22, gain: loft ? 1 : 0.9 });
+  b.add(sector(0.04, 0.05, 0, TAU, 20), 'metal', ar.brass, { x: -0.04, y: 0.598, z: 0.04 });
+  b.cyl('metal', ar.brass, 0.045, 0.026, 0.09, { x: 0.2, y: 0.625, z: -0.1 }, 16);
+  b.ball('glow', ar.flood, 0.028, { x: 0.2, y: 0.685, z: -0.1, gain: loft ? 1.1 : 1.4 }, 10);
+  if (seed % 2) mug(b, -0.22, 0.58, -0.16, accent);
+
+  benches(b, () => {
+    b.box('fabric', ar.seat, 0.96, 0.1, 0.4, { y: SEAT_HEIGHT - 0.05 }, 0.04);
+    b.box('satin', ar.band, 1.0, 0.045, 0.42, { y: SEAT_HEIGHT - 0.115 }, 0.012);
+    b.box('fabric', shade(ar.seat, 1.08), 0.92, 0.21, 0.08, { y: 0.555, z: -0.2, rx: -0.12 }, 0.034);
+    b.box('metal', ar.brass, 0.94, 0.018, 0.032, { y: 0.665, z: -0.215, rx: -0.12 }, 0.005);
+    for (const x of [-0.42, 0.42]) {
+      b.box('metal', ar.brass, 0.042, SEAT_HEIGHT - 0.12, 0.34, { x, y: (SEAT_HEIGHT - 0.12) / 2 }, 0.01);
+    }
+    b.box(emberMat, ar.ember, 0.84, 0.01, 0.012, { y: SEAT_HEIGHT - 0.13, z: 0.2, gain: loft ? 1 : 0.85 });
+  });
+}
+
 // ------------------------------------------------------------------ beacon
 /** The plain atrium: inlays in the floor, a runner on the promenade and the crossings, pods and planters. */
 function plainAtrium(c: Court): void {
@@ -1171,7 +1450,15 @@ function plainAtrium(c: Court): void {
 }
 
 // ------------------------------------------------------------------ all themes
-const FLOORS: Record<AtriumTheme, (c: Court) => void> = { golf: golfCourse, scales: marbleCourt, orrery: celestialFloor, chart: marketCourt, voice: soundwaveCourt, beacon: plainAtrium };
+const FLOORS: Record<AtriumTheme, (c: Court) => void> = {
+  golf: golfCourse,
+  scales: marbleCourt,
+  orrery: celestialFloor,
+  chart: marketCourt,
+  voice: soundwaveCourt,
+  arena: arenaCourt,
+  beacon: plainAtrium,
+};
 
 /** The floor ends a little below the edge of the promenade. */
 const courtRadii = (d: DeckLayout): [number, number] => [d.ring.r + 0.78, d.atrium!.promenade.r - PROMENADE.half + 0.02];
@@ -1186,6 +1473,7 @@ function inlayRadii(d: DeckLayout): number[] {
     case 'orrery': return [ringR - ORBIT, ringR + ORBIT, (r0 + ringR - ORBIT) / 2, (r1 + ringR + ORBIT) / 2, r0, r1];
     case 'chart': return [r0 + 0.16, r0 + (r1 - r0) * 0.34, ringR, r0 + (r1 - r0) * 0.66, r1 - 0.16];
     case 'voice': return [r0 + 0.14, r0 + (r1 - r0) * 0.36, ringR, r0 + (r1 - r0) * 0.64, r1 - 0.14];
+    case 'arena': return [r0 + 0.16, Math.max(r0 + 0.26, ringR - 0.46), Math.min(r1 - 0.26, ringR + 0.46), r1 - 0.16];
     default: return [ringR - 0.36, ringR + 0.36];
   }
 }
@@ -1237,6 +1525,13 @@ export function islandRug(b: Batch, theme: AtriumTheme, loft: boolean, accent: s
     band(a, z, 'satin', ac.band);
     for (const k of [0.22, 0.5, 0.78]) {
       band(a + (z - a) * k, a + (z - a) * k + 0.018, k === 0.5 && !loft ? 'glow' : 'metal', k === 0.5 && !loft ? ac.wave : ac.brass, 0.002, 0.65);
+    }
+  } else if (theme === 'arena') {
+    const ar = ARENA[loft ? 'loft' : 'obsidian'];
+    band(a, z, 'satin', ar.band);
+    band(a + (z - a) * 0.24, a + (z - a) * 0.76, 'matte', ar.track[0], 0.001);
+    for (const k of [0.24, 0.5, 0.76]) {
+      band(a + (z - a) * k, a + (z - a) * k + 0.018, k === 0.5 && !loft ? 'glow' : 'metal', k === 0.5 && !loft ? ar.ember : ar.brass, 0.002, 0.7);
     }
   } else if (loft) band(a, z, 'fabric', new THREE.Color(accent).lerp(new THREE.Color('#f4e6cf'), 0.62));
 }
@@ -1303,6 +1598,20 @@ export function islandProp(b: Batch, theme: AtriumTheme, loft: boolean, accent: 
       b.cyl('metal', ac.brass, 0.058, 0.058, 0.08, { y: 0.08 }, 20);
       b.torus(waveMat, ac.wave, 0.068, 0.008, { y: 0.04, rx: Math.PI / 2, gain: loft ? 1 : 1.05 }, TAU, 24);
     });
+  } else if (theme === 'arena') {
+    // A sculpted brass championship trophy chalice & glowing stadium ignition torch on a stepped podium
+    const ar = ARENA[loft ? 'loft' : 'obsidian'];
+    b.cyl('satin', ar.band, 0.18, 0.21, 0.05, { y: 0.025 }, 28);
+    b.torus('metal', ar.brass, 0.19, 0.01, { y: 0.052, rx: Math.PI / 2 }, TAU, 28);
+    b.cyl('satin', ar.edge, 0.12, 0.15, 0.22, { y: 0.16 }, 20);
+    b.cyl('metal', ar.brass, 0.036, 0.056, 0.18, { y: 0.36 }, 16);
+    b.cyl('metal', ar.brass, 0.145, 0.072, 0.2, { y: 0.54 }, 24);
+    b.torus('metal', ar.brass, 0.148, 0.013, { y: 0.64, rx: Math.PI / 2 }, TAU, 28);
+    for (const s of [-1, 1]) {
+      b.torus('metal', ar.brass, 0.066, 0.012, { x: s * 0.112, y: 0.55, rz: -s * (Math.PI / 2) }, Math.PI, 16);
+    }
+    b.ball('glow', ar.ember, 0.062, { y: 0.71, gain: loft ? 1.15 : 1.5 }, 14);
+    b.torus(loft ? 'metal' : 'glow', loft ? ar.brass : ar.flood, 0.11, 0.008, { y: 0.71, rx: Math.PI / 2 + 0.3, gain: loft ? 1 : 1.1 }, TAU, 24);
   }
 }
 
