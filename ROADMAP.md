@@ -32,14 +32,13 @@ Public engineering roadmap for Dais v2 and the 3D Dais HQ (`web/`). Historical p
 - [x] **Optional spatial Web Audio soundscape (`M`):** off by default; zero audio files; glass/sine tones (Obsidian) or marimba/wood/brass bell (Loft) panned to each deck, including synthesized gong resonance for Phase 3 milestones.
 
 ## In Progress — Phase 5: Workflow Storytelling & Atmosphere
-- [ ] **QA walks failed work back:** carries a red-tagged folder (one tag per bounce) to the engineer's desk, or walks to the dais on the bounce limit.
+- [x] **QA walks failed work back:** carries a red-tagged folder (one tag per bounce) to the engineer's desk, or walks to the dais on the bounce limit.
 - [x] **Overflow seats for parallel runs:** fold-out desk when one role runs multiple concurrent tasks.
 - [x] **Blocked-task threads:** glowing filaments (Obsidian) or red yarn (Loft) linking blocked work to blockers.
 - [x] **Local-clock daylight:** time-of-day sun/skylight lighting curve (quiet-hours lamp dimming follows once `quiet_hours` is surfaced per project).
 - [x] **Loop heartbeat ring & pause/wake wave:** subtle campus pulse per scheduler tick and sequential dim/wake on pause/resume.
 
-## In Progress — Phase 6: Showstoppers & Sharing
+## Shipped — Phase 6: Showstoppers & Sharing
 - [x] **Launch Day:** greenlight loads encompassed crates onto a deck launch pad, agents gather at the rail, and shipping lifts an illuminated barge (Obsidian) or paper-and-brass balloon (Loft) skyward (settling back on failure), plus smaller outward send-offs.
 - [x] **Director Mode (`C`) & catch-up tour:** hands-free second-monitor camera plus a catch-up tour after returning from time away.
 - [x] **Postcards from the office (`P`):** privacy-safe 1600×1000 framed PNG with daily stats (neutral text mode on by default).
-- [ ] **The Day Reel:** timeline scrubber (`ReplaySource`) replaying a workday in 30 seconds with optional privacy-safe clip export.
