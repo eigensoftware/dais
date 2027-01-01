@@ -20,7 +20,7 @@ const words = (s: string) => s.replace(/_/g, ' ');
 
 const BANDS = ['NEEDS YOU', 'QUEUED', 'WAITING', 'ARCHIVE'];
 const MAX_RUNNING = 7;
-const MAX_GATES = 6;
+const MAX_GATES = 8;
 const CLAIMS = ['claim'];
 const TICK_MS = 2000;
 /** An idle scheduler still ticks this often. A tick that starts a run comes at once. */
@@ -501,7 +501,7 @@ export class DemoSource implements DataSource {
       t3_usage: this.usage.snapshot(now, midnight(), this.history, this.live.map((r) => r.project.roles[r.role].provider)),
       last_tick: tick(this.lastTick.text), watch: { state: this.paused ? 'paused' : 'running', interval: HEARTBEAT_MS / 1000, parallel: MAX_RUNNING }, over_budget: [],
       branding: this.branding,
-      goals: buildGoals(now, (project, key) => this.metric(project, key)), milestones: this.milestoneSnapshot(now), shipped: this.done,
+      goals: buildGoals(now, this.projects, (project, key) => this.metric(project, key)), milestones: this.milestoneSnapshot(now), shipped: this.done,
     };
   }
 
@@ -543,7 +543,7 @@ export class DemoSource implements DataSource {
       return { ...m, reached, progress: reached ? 1 : Math.max(0, Math.min(0.999, ratio)), celebrated_at: at === undefined ? null : stamp(at) };
     };
     const items = this.milestones.map((m) => item({ ...m, key: `custom:${m.id}`, source: 'custom', current: this.metric(m.project, m.metric_key) }));
-    for (const g of Object.values(buildGoals(now, (project, key) => this.metric(project, key)))) {
+    for (const g of Object.values(buildGoals(now, this.projects, (project, key) => this.metric(project, key)))) {
       for (const s of g.stages ?? []) items.push(item({ key: `goal:${g.slug}:${s.id}`, id: null, source: 'goal', company: g.company, metric_key: s.id, label: s.label, op: '>=', current: s.current, target: s.target ?? 0 }));
     }
     for (const company of new Set(this.projects.map((p) => p.company))) {

@@ -1,15 +1,19 @@
 import type { Company, CompanyGroup } from '../model/company';
-import { age, sentence } from '../model/format';
+import { age } from '../model/format';
+import { amount, gmWing } from '../model/goal';
 import { metricsOf } from '../model/metrics';
-import type { Comparator, DataSource, GoalDiagnosis, GoalStage, MilestoneItem } from '../types';
+import type { Selection } from '../scene/world';
+import type { Comparator, DataSource, MilestoneItem } from '../types';
 import { h, icon, liveSlot, toast } from './dom';
+import { bar, goalName, goalPercent, goalPill } from './goals';
 
-/** What the gong stands for: the goal of each company, the milestones on the way, and the times that it rang. */
+/** What the gong rings for: the milestones, and the times that it rang. A goal lives with its company and its general manager. */
 
 export interface MilestoneHost {
   source(): DataSource;
   company(): Company | null;
   companyColor(name?: string): string;
+  select(s: Selection | null): void;
   /** Ring the gong without a milestone. Null hides the button. */
   testGong: ((company?: string) => void) | null;
 }
@@ -19,22 +23,7 @@ const OPS: [Comparator, string][] = [['>=', 'at least'], ['<=', 'at most'], ['>'
 const OTHER = '#other';
 const RECENT = 8;
 
-const KINDS: Record<string, [label: string, tone: string]> = {
-  goal_met: ['Goal met', 'good'], bottleneck: ['Bottleneck', 'warn'], waiting_on_founder: ['Waits for you', 'warn'],
-  unmeasured: ['No data yet', 'quiet'], constraint_breach: ['Limit broken', 'bad'],
-};
-
 // ------------------------------------------------------------------ words and numbers
-/** `$7,500`, `7.4%` or `24 mo`. */
-export function amount(n: number | null | undefined, unit?: string | null): string {
-  if (n === null || n === undefined || !Number.isFinite(n)) return 'no data';
-  const text = n.toLocaleString('en-US', { maximumFractionDigits: 2 });
-  const u = (unit ?? '').trim();
-  if (/^(\$|usd|dollars?)$/i.test(u)) return `$${text}`;
-  if (/^(%|percent|pct)$/i.test(u)) return `${text}%`;
-  return u ? `${text} ${u}` : text;
-}
-
 const percent = (x: number) => Math.round(Math.max(0, Math.min(1, x)) * 100);
 /** A milestone that is not there yet never shows 100%. */
 const share = (m: MilestoneItem) => (m.reached ? 100 : Math.min(99, percent(m.progress)));
@@ -46,6 +35,9 @@ function distance(m: MilestoneItem): string {
 
 /** The open milestone that is nearest to its target. */
 export const closest = (items: MilestoneItem[]): MilestoneItem | undefined => items.filter((m) => !m.reached).sort((a, b) => b.progress - a.progress)[0];
+
+/** Without the stages of a goal: the scorecard of the company shows them. */
+export const thresholds = (items: MilestoneItem[]) => items.filter((m) => m.source !== 'goal');
 
 /** The milestones that the list shows: all custom ones, and the next shipped count of each company. */
 const tracked = (items: MilestoneItem[]) => items.filter((m) => m.source === 'custom' || (m.source === 'shipped' && !m.reached))
@@ -61,39 +53,9 @@ function parseTarget(text: string): number | null {
 const unitOf = (value: string): string | null => (value.includes('$') ? '$' : value.trim().endsWith('%') ? '%' : null);
 
 // ------------------------------------------------------------------ parts
-const bar = (pct: number, label: string, cls = '') => h('span', { class: `track ${cls}`, role: 'progressbar', 'aria-label': label, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': Math.round(pct) }, h('i', { style: { width: `${Math.max(0, Math.min(100, pct))}%` } }));
-
-export function goalPill(goal: GoalDiagnosis): HTMLElement {
-  const [label, tone] = goal.status === 'draft' ? ['Draft', 'quiet'] : KINDS[goal.kind ?? ''] ?? [sentence(goal.kind ?? goal.status ?? 'unmeasured'), 'quiet'];
-  return h('span', { class: `chip ${tone}` }, label);
-}
-
-const goalPercent = (goal: GoalDiagnosis) => goal.objective?.progress_pct ?? 0;
-
-function stageRow(s: GoalStage): HTMLElement {
-  const met = s.status === 'met';
-  const now = met || s.status === 'in_progress' ? `${amount(s.current)} of ${amount(s.target)}` : s.status === 'stale' ? 'Old data' : 'No data';
-  return h('li', { class: met ? 'met' : s.status }, h('span', { class: 'tick', 'aria-hidden': 'true' }, met && icon('end', 11)), h('span', {}, s.label), h('span', { class: 'sr' }, met ? ' is met' : ' is open'), h('em', {}, now));
-}
-
-/** The short card at the top of a company. */
-export function goalCard(goal: GoalDiagnosis): HTMLElement {
-  const bets = goal.bets?.active.length ?? 0;
-  const pct = goalPercent(goal);
-  const name = goal.objective?.name || 'Goal';
-  return h('section', { class: 'goal-card' },
-    h('h3', {}, 'Goal Engine', goalPill(goal)),
-    h('p', { class: 'goal-name' }, name),
-    h('div', { class: 'goal-bar' }, bar(pct, name, goal.kind === 'goal_met' ? 'done' : ''), h('b', {}, `${Math.round(pct)}%`)),
-    h('p', { class: 'muted small' }, [
-      goal.kind === 'goal_met' ? 'Goal met' : goal.bottleneck_label ? `Bottleneck: ${goal.bottleneck_label}` : goal.reason,
-      `${bets} active ${bets === 1 ? 'bet' : 'bets'}`,
-    ].filter(Boolean).join(' · ')));
-}
-
 /** One line that leads to the gong. */
 export function milestoneRow(g: CompanyGroup, open: () => void): HTMLElement | null {
-  const items = g.milestones;
+  const items = thresholds(g.milestones);
   if (!items.length) return null;
   const next = closest(items);
   return h('button', { class: 'row milestones-row', type: 'button', 'data-k': 'milestones', onclick: open },
@@ -133,10 +95,11 @@ export class MilestonePanel {
       field('Label (optional)', this.label), this.now, this.error, this.submit);
     this.keyField.append(h('span', {}, 'Key of the metric'), this.key);
     this.el = h('div', { class: 'gong-panel' },
-      h('header', { class: 'insp-head' }, h('h2', {}, 'Milestones and goals'), this.sub),
-      this.goals, this.list,
+      h('header', { class: 'insp-head' }, h('h2', {}, 'Milestones'), this.sub),
+      this.list,
       h('section', {}, h('h3', {}, 'Add a milestone'), form),
       this.recent,
+      this.goals,
       this.test);
   }
   private keyField = h('label', { class: 'field', hidden: true });
@@ -161,11 +124,11 @@ export class MilestonePanel {
     const { items, recent_celebrations: rang } = c.milestones;
     const goals = c.companies.filter((g) => g.goal);
     const rows = tracked(items);
-    const open = items.filter((m) => !m.reached).length;
-    this.sub.textContent = items.length ? `${open} ${open === 1 ? 'milestone is' : 'milestones are'} ahead. The gong rings when one is reached.` : 'The gong rings when a company reaches a milestone.';
+    const open = rows.filter((m) => !m.reached).length;
+    this.sub.textContent = rows.length ? `${open} ${open === 1 ? 'milestone is' : 'milestones are'} ahead. The gong rings when one is reached.` : 'The gong rings when a company reaches a milestone.';
     const minute = Math.floor(Date.now() / 60_000);
-    this.draw('goals', [goals.map((g) => [g.name, g.goal?.error, g.goal?.objective, g.goal?.kind, g.goal?.reason, g.goal?.status, g.goal?.stages])], () =>
-      (goals.length ? [h('section', {}, h('h3', {}, 'Objectives'), h('div', { class: 'cards' }, ...goals.map((g) => this.goal(g))))] : []));
+    this.draw('goals', goals.map((g) => [g.name, g.goal!.error, g.goal!.objective?.name, goalPercent(g.goal!), g.goal!.kind, g.goal!.status, gmWing(g)?.name]), () =>
+      (goals.length ? [h('section', {}, h('h3', {}, 'Goals'), ...goals.map((g) => this.goal(g)))] : []));
     this.draw('list', rows, () => [h('section', {}, h('h3', {}, 'Milestones', rows.length > 0 && h('span', {}, `${rows.filter((m) => m.reached).length} of ${rows.length} reached`)),
       ...(rows.length ? rows.map((m) => this.row(m, c.campus)) : [h('p', { class: 'muted' }, 'No milestones yet. Add the first one below.')]))]);
     this.draw('recent', [rang, minute], () => [h('section', {}, h('h3', {}, 'Recent celebrations'),
@@ -181,18 +144,13 @@ export class MilestonePanel {
     this.paint[part](nodes);
   }
 
+  /** One line that leads to the scorecard: with the general manager, or else with the company. */
   private goal(g: CompanyGroup): HTMLElement {
     const goal = g.goal!;
-    const style = { '--co': this.host.companyColor(g.name) };
-    const head = h('header', {}, h('i', { class: 'swatch' }), h('span', {}, g.name), !goal.error && goalPill(goal));
-    if (goal.error) return h('article', { class: 'goal-block', style }, head, h('p', { class: 'form-error' }, `The goal did not load. ${goal.error}`));
-    const pct = goalPercent(goal);
-    const name = goal.objective?.name || 'Goal';
-    return h('article', { class: 'goal-block', style }, head,
-      h('p', { class: 'goal-name' }, name),
-      h('div', { class: 'goal-bar' }, bar(pct, name, goal.kind === 'goal_met' ? 'done' : ''), h('b', {}, `${Math.round(pct)}%`)),
-      goal.reason && h('p', { class: 'muted small' }, goal.reason),
-      !!goal.stages?.length && h('ul', { class: 'stages' }, ...goal.stages.map(stageRow)));
+    const gm = gmWing(g);
+    return h('button', { class: 'row goal-link', type: 'button', 'data-k': `g${g.name}`, style: { '--co': this.host.companyColor(g.name) }, onclick: () => this.host.select(gm ? { type: 'wing', project: gm.name } : { type: 'company', company: g.name }) },
+      h('i', { class: 'swatch' }), h('span', { class: 'row-main' }, h('b', {}, g.name), h('small', {}, goal.error ? 'The goal did not load' : goalName(goal))),
+      !goal.error && goalPill(goal), h('span', { class: 'row-side' }, goal.error ? '' : `${Math.round(goalPercent(goal))}%`), icon('chevron', 14));
   }
 
   private row(m: MilestoneItem, campus: boolean): HTMLElement {
