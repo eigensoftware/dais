@@ -711,6 +711,10 @@ td b { font-weight: 580; }
   border-radius: 8px;
   background: color-mix(in srgb, var(--ink) 4%, transparent);
 }
+.peek-quota { display: grid; grid-template-columns: 84px 1fr auto; align-items: center; gap: 10px; }
+.peek-quota > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.peek-quota b { font-weight: 640; font-variant-numeric: tabular-nums; }
+.peek-quota .t3-qbar-track { display: block; }
 .t3-qbar { display: flex; flex-direction: column; gap: 4px; }
 .t3-reset { font-style: normal; opacity: .78; }
 .t3-qbar-track {

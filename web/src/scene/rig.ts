@@ -29,14 +29,16 @@ export interface Drift {
 }
 
 const HOME_AZIMUTH = -0.36;
+/** How close the wheel can go. A shot that is closer lowers the limit until the next flight ends. */
+const CLOSEST = 5;
 
 /** Orbit camera with damping, limits and tweened shots. */
 export class CameraRig {
   readonly camera = new THREE.PerspectiveCamera(27, 1, 0.5, 700);
   readonly controls: OrbitControls;
   private tween: { from: Shot; to: Shot; t: number; time: number } | null = null;
-  private inset = { left: 0, right: 0 };
-  private insetNow = { left: 0, right: 0 };
+  private inset = { left: 0, right: 0, bottom: 0 };
+  private insetNow = { left: 0, right: 0, bottom: 0 };
   private size = { w: 1, h: 1 };
   private overviewNow = true;
   private floor: Floor = { radius: 16, wings: 4, discs: null };
@@ -51,7 +53,7 @@ export class CameraRig {
     c.dampingFactor = 0.07;
     c.minPolarAngle = 0.25;
     c.maxPolarAngle = 1.38;
-    c.minDistance = 5;
+    c.minDistance = CLOSEST;
     c.maxDistance = 78;
     c.zoomSpeed = 0.7;
     c.rotateSpeed = 0.62;
@@ -95,9 +97,10 @@ export class CameraRig {
   }
 
   /** Space that the panels cover. The picture shifts, so the subject stays centered in the free part. */
-  setInsets(left: number, right: number): void {
-    if (left === this.inset.left && right === this.inset.right) return;
-    this.inset = { left, right };
+  setInsets(left: number, right: number, bottom = 0): void {
+    const { inset } = this;
+    if (left === inset.left && right === inset.right && bottom === inset.bottom) return;
+    this.inset = { left, right, bottom };
     this.homeDistance = 0;
     if (this.overviewNow) this.flyOverview();
   }
@@ -204,6 +207,9 @@ export class CameraRig {
     if (d > Math.PI) d -= Math.PI * 2;
     if (d < -Math.PI) d += Math.PI * 2;
     const goal = { ...to, azimuth: from.azimuth + d, distance: Math.max(to.distance, (to.span ?? 0) / this.view().h) };
+    // The controls push the camera back to their limit, also in the middle of a flight.
+    const near = Math.min(CLOSEST, goal.distance * 0.8);
+    this.controls.minDistance = this.reduced ? near : Math.min(near, from.distance);
     if (this.reduced) this.apply(goal);
     else this.tween = { from, to: goal, t: 0, time };
   }
@@ -256,16 +262,18 @@ export class CameraRig {
   private applyInset(): void {
     const { w, h } = this.size;
     const shift = (this.insetNow.right - this.insetNow.left) / 2;
-    if (Math.abs(shift) < 0.25) this.camera.clearViewOffset();
-    else this.camera.setViewOffset(w, h, shift, 0, w, h);
+    const lift = this.insetNow.bottom / 2;
+    if (Math.abs(shift) < 0.25 && Math.abs(lift) < 0.25) this.camera.clearViewOffset();
+    else this.camera.setViewOffset(w, h, shift, lift, w, h);
   }
 
   tick(dt: number): void {
     const { inset, insetNow } = this;
-    if (Math.abs(inset.left - insetNow.left) + Math.abs(inset.right - insetNow.right) > 0.5) {
+    if (Math.abs(inset.left - insetNow.left) + Math.abs(inset.right - insetNow.right) + Math.abs(inset.bottom - insetNow.bottom) > 0.5) {
       const k = this.reduced ? 1 : Math.min(1, dt * 7);
       insetNow.left += (inset.left - insetNow.left) * k;
       insetNow.right += (inset.right - insetNow.right) * k;
+      insetNow.bottom += (inset.bottom - insetNow.bottom) * k;
       this.applyInset();
     }
     if (this.tween) {
@@ -276,7 +284,10 @@ export class CameraRig {
       this.apply({
         target: w.from.target.clone().lerp(w.to.target, k), azimuth: mix(w.from.azimuth, w.to.azimuth), polar: mix(w.from.polar, w.to.polar), distance: mix(w.from.distance, w.to.distance),
       });
-      if (w.t >= 1) this.tween = null;
+      if (w.t >= 1) {
+        this.tween = null;
+        this.controls.minDistance = Math.min(CLOSEST, w.to.distance * 0.8);
+      }
     } else if (this.drift && !this.reduced) this.sway(this.drift, dt);
     else {
       // Keep the target over the floor, so the studio never leaves the picture.

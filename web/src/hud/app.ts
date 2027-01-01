@@ -4,6 +4,7 @@ import { DemoSource } from '../demo/demoSource';
 import { allTasks, buildCompany, companyOfProject, diffTransitions, findTask, type Company, type Transition } from '../model/company';
 import { compact, money, parseTs, roleName, safeLink, words } from '../model/format';
 import { MomentBus } from '../model/moments';
+import { withQuota } from '../model/quota';
 import { missed, type DirectorView } from '../scene/director';
 import { companyColor } from '../scene/themes';
 import { sameTarget, World, type Selection } from '../scene/world';
@@ -82,7 +83,7 @@ export class App {
   private running = h('b', {}, '0');
   private gates = h('b', {}, '0');
   private gatesBtn = h('button', { class: 'counter gates', type: 'button', title: 'Open your inbox (I)', onclick: () => this.pick({ type: 'dais' }) }, icon('gate', 13), this.gates, h('span', {}, 'need you'));
-  private spend = h('button', { class: 'counter spend', type: 'button', title: 'Open the analytics (S)', onclick: () => this.stats.toggle() });
+  private spend = h('button', { class: 'counter spend', type: 'button', title: 'Open the analytics (S)', onclick: () => this.openUsage() });
   private loopState = h('span', { class: 'loop-state' });
   private loopBtn = h('button', { class: 'icon-btn', type: 'button' });
   private tickBtn = h('button', { class: 'icon-btn', type: 'button', title: 'Run one tick now', 'aria-label': 'Run one tick now', onclick: () => this.loop('tick') }, icon('tick'));
@@ -119,6 +120,7 @@ export class App {
         stamp: (task: string, tone: 'approved' | 'rejected') => this.world?.stampDossier(task, tone),
         release: (task: string) => this.world?.releaseDossier(task),
       },
+      analytics: () => this.stats.toggle(true),
       accepted: (task: string, visit: string) => this.triage.accepted(task, visit),
       get testGong() { return app.world && (app.source?.kind === 'demo' || new URLSearchParams(location.search).has('debug')) ? (company?: string) => { app.world?.testGong(company); } : null; },
     };
@@ -314,6 +316,13 @@ export class App {
     this.ops.refresh();
   }
 
+  /** The pill with the quotas leads to the jars that show them. Without a quota there is only the analytics. */
+  private openUsage(): void {
+    if (!withQuota(this.company?.snapshot.t3_usage).length) return this.stats.toggle();
+    if (this.stats.open) this.stats.toggle(false);
+    this.pick({ type: 'coffee' });
+  }
+
   private toggleOps(on = !this.ops.open): void {
     this.opsWanted = on;
     store.set('ops', on ? 'open' : 'closed');
@@ -334,7 +343,10 @@ export class App {
     document.body.classList.toggle('ops-open', left);
     document.body.style.setProperty('--pad-l', `${l}px`);
     document.body.style.setProperty('--pad-r', `${r}px`);
-    this.world?.rig.setInsets(l, r);
+    // A sheet covers the lower part of a phone. Move the jars up between the bars and the sheet.
+    const sheetOverJars = sheet && this.selection?.type === 'coffee';
+    const bars = this.switcher.hidden ? document.querySelector('.bar') : this.switcher;
+    this.world?.rig.setInsets(l, r, sheetOverJars ? Math.max(0, this.inspector.el.offsetHeight + EDGE - (bars?.getBoundingClientRect().bottom ?? 0)) : 0);
   }
 
   /** The department in view, so that a new task starts in the right place. */
@@ -348,7 +360,7 @@ export class App {
   /** The company that the current view belongs to. */
   private get activeCompany(): string | null {
     const [c, s] = [this.company, this.selection];
-    if (!c?.campus || !s || s.type === 'dais' || s.type === 'gong') return null;
+    if (!c?.campus || !s || s.type === 'dais' || s.type === 'gong' || s.type === 'coffee') return null;
     if (s.type === 'company') return s.company;
     if (s.type === 'shipped') return s.item.company;
     const project = s.type === 'wing' ? s.project : s.type === 'agent' ? c.agents.get(s.key)?.project : findTask(c, s.task)?.wing.name;
@@ -591,7 +603,7 @@ export class App {
         const d = Math.floor(sec / 86400), hr = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
         return d > 0 ? `${d}d ${hr}h` : hr > 0 ? `${hr}h ${m}m` : `${Math.max(1, m)}m`;
       };
-      const quotaProvs = t3u.providers.filter((p) => p.quota && p.quota.buckets.length > 0);
+      const quotaProvs = withQuota(t3u);
       const tightestQuota = quotaProvs.slice().sort((a, z) => (a.quota!.min_remaining_pct - z.quota!.min_remaining_pct))[0] ?? null;
       const tightestBudget = [
         td.budget,
@@ -648,7 +660,7 @@ export class App {
         parts.push(h('b', {}, compact(td.total_tokens)), h('span', { class: 'spend-totals' }, td.cost_usd !== null ? money(td.cost_usd) : 'T3 today'));
       }
       const tipLines = [
-        `T3 Live Usage & Quotas (S)`,
+        quotaProvs.length ? 'Go to the quota jars on the espresso bar' : 'T3 Live Usage (S)',
         ...quotaProvs.map((p) => {
           const bs = p.quota!.buckets.map((bk) => `${bk.label} ${Math.round(bk.remaining_pct)}% left${bk.reset_in_s ? ` (resets ${fmtEta(bk.reset_in_s)})` : ''}`).join(' · ');
           return `${p.label} quota: ${bs}`;

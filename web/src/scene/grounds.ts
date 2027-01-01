@@ -20,6 +20,8 @@ export interface Scenery {
   setReflections(on: boolean): void;
   /** New provider quotas for the jars on the espresso bar. */
   updateUsage(usage: T3UsageSnapshot | null | undefined): void;
+  /** The bean jars, and the bar that they stand on. */
+  readonly jars: QuotaJars;
   /** Where releases take off. */
   readonly pads: LaunchPad[];
   /** The finished work of all companies. */
@@ -168,7 +170,7 @@ export class Grounds implements Scenery {
   readonly growth: CampusGrowth;
   private trim: DeckTrim | null = null;
   private motes: THREE.Points;
-  private jars: QuotaJars;
+  readonly jars: QuotaJars;
   private wave: FloorWave;
   private pulses: { mesh: THREE.InstancedMesh; tracks: { r: number; from: number; dir: number; speed: number }[] } | null = null;
 
