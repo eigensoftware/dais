@@ -617,66 +617,183 @@ function buildMusicMonument(kit: Kit, accent: string, status: THREE.MeshBasicMat
   };
 }
 
-// ------------------------------------------------------------------ chart (Ascending Crystal Market Columns)
+// ------------------------------------------------------------------ chart (Exchange Spire: Ascending Market Columns, Live Trendline & Breakout Crest)
 function buildChartMonument(kit: Kit, accent: string, status: THREE.MeshBasicMaterial, loft: boolean): Monument {
   const group = new THREE.Group();
+  const brass = loft ? BRASS : '#d4b36a';
+  const slate = loft ? '#243734' : '#141f2e';
+  const emerald = loft ? '#2b8a5b' : '#34e69a';
+  const foot = 0.36;
+  const barFoot = foot + 0.06;
+  const xs = [-0.52, -0.26, 0, 0.26, 0.52];
+  const heights = [0.56, 0.96, 0.8, 1.38, 1.88];
+  const surgeTargets = [1.26, 1.3, 1.56, 1.36, 1.38];
+
   const b = new Batch();
   addBaseSteps(b, loft, true);
-  const foot = 0.24;
-  const bars = new Batch();
-  const heights = [0.65, 1.05, 0.88, 1.48, 1.95];
-  heights.forEach((h, i) => {
-    const x = (i - 2) * 0.26;
-    bars.box(loft ? 'satin' : 'glass', loft ? ['#d9c7aa', '#ccb38d', '#d9c7aa', '#c9a978', accent][i] : '#89c4f4', 0.17, h, 0.17, { x, y: h / 2 }, 0.02);
-    bars.box('metal', loft ? BRASS : '#9db0c8', 0.18, 0.03, 0.18, { x, y: h + 0.015 });
-  });
-  group.add(b.build(kit.mats));
-  // They grow from the foot.
-  const columns = bars.build(kit.mats);
-  columns.position.y = foot;
-  group.add(columns);
 
+  // Architectural dark-slate & brushed-brass exchange dais with concentric ticker dial rings
+  b.cyl('satin', slate, 0.8, 0.86, 0.12, { y: 0.3 }, 56);
+  b.torus('metal', brass, 0.82, 0.02, { y: foot, rx: Math.PI / 2 }, TAU, 56);
+  b.add(sector(0.67, 0.695, 0, TAU, 48), 'metal', brass, { y: foot + 0.003 });
+  b.add(sector(0.73, 0.755, 0, TAU, 48), loft ? 'satin' : 'glow', emerald, { y: foot + 0.004, gain: loft ? 1 : 1.15 });
+
+  // Horizontal brass baseline cradle, five column sockets & rear elevation reference frame
+  b.box('metal', brass, 1.38, 0.04, 0.26, { y: foot + 0.02 }, 0.008);
+  for (const x of xs) {
+    b.box('metal', brass, 0.19, 0.036, 0.19, { x, y: foot + 0.052 }, 0.006);
+  }
+  const railZ = -0.11;
+  const stanchionH = 1.54;
+  for (const s of [-1, 1]) {
+    b.cyl('metal', brass, 0.014, 0.018, stanchionH, { x: s * 0.66, y: foot + stanchionH / 2, z: railZ }, 10);
+    b.ball('metal', brass, 0.028, { x: s * 0.66, y: foot + stanchionH, z: railZ }, 10);
+  }
+  for (const dy of [0.5, 0.98, 1.46]) {
+    b.cyl('metal', brass, 0.008, 0.008, 1.32, { y: foot + dy, z: railZ, rz: Math.PI / 2 }, 8);
+  }
+  group.add(b.build(kit.mats));
+
+  // Five individually animated market columns (unit-height shaft + non-distorting brass crown cap)
+  const loftCols = ['#dfd1b7', '#d4be96', '#c8b28d', '#3e9669', accent];
+  const darkCols = ['#4ca6d8', '#48c4cf', '#3fa3b8', '#34e09b', accent];
+  const shafts: THREE.Group[] = [];
+  const caps: THREE.Group[] = [];
+  const trendNodes: THREE.Mesh[] = [];
+  const nodeGeo = new THREE.SphereGeometry(0.03, 12, 10);
+  const capWaferGeo = new THREE.BoxGeometry(0.132, 0.012, 0.132);
+
+  xs.forEach((x, i) => {
+    const shaft = new THREE.Group();
+    shaft.position.set(x, barFoot, 0);
+    const sb = new Batch();
+    sb.box(loft ? 'satin' : 'glass', loft ? loftCols[i] : darkCols[i], 0.152, 1, 0.152, { y: 0.5 });
+    sb.box(loft ? 'metal' : 'glow', loft ? brass : emerald, 0.022, 1, 0.014, { y: 0.5, z: 0.076, gain: loft ? 1 : 0.85 });
+    shaft.add(sb.build(kit.mats));
+    group.add(shaft);
+    shafts.push(shaft);
+
+    const cap = new THREE.Group();
+    cap.position.set(x, barFoot + heights[i], 0);
+    const cb = new Batch();
+    cb.box('metal', brass, 0.176, 0.032, 0.176, { y: 0.016 }, 0.004);
+    cb.cyl('metal', brass, 0.009, 0.012, 0.076, { y: 0.068 }, 8);
+    cap.add(cb.build(kit.mats));
+    const wafer = new THREE.Mesh(capWaferGeo, status);
+    wafer.position.y = 0.036;
+    cap.add(wafer);
+    group.add(cap);
+    caps.push(cap);
+
+    const node = new THREE.Mesh(nodeGeo, status);
+    node.position.set(x, barFoot + heights[i] + 0.06, 0.12);
+    group.add(node);
+    trendNodes.push(node);
+  });
+
+  // Articulated ascending trendline segments connecting consecutive bar peaks
+  const segGeo = new THREE.CylinderGeometry(0.012, 0.012, 1, 8).translate(0, 0.5, 0);
+  const trendSegs: THREE.Mesh[] = [];
+  for (let i = 0; i < xs.length - 1; i++) {
+    const seg = new THREE.Mesh(segGeo, status);
+    group.add(seg);
+    trendSegs.push(seg);
+  }
+
+  // Sculpted apex breakout arrow crest + counter-tilted orbital status rings above the tallest column
   const crest = new THREE.Group();
-  crest.position.set(0.52, 2.55, 0);
-  const arrow = new THREE.Mesh(new THREE.OctahedronGeometry(0.22), status);
-  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.014, 8, 36), status);
-  ring.rotation.x = Math.PI / 2 + 0.35;
-  crest.add(arrow, ring);
+  const crestBaseGap = 0.34;
+  crest.position.set(xs[4], barFoot + heights[4] + crestBaseGap, 0);
+  const upperTip = new THREE.Mesh(new THREE.ConeGeometry(0.145, 0.28, 4), status);
+  upperTip.position.y = 0.09;
+  const lowerTail = new THREE.Mesh(new THREE.ConeGeometry(0.145, 0.13, 4), status);
+  lowerTail.rotation.x = Math.PI;
+  lowerTail.position.y = -0.115;
+  const crestTrim = new Batch()
+    .torus('metal', brass, 0.155, 0.014, { y: -0.05, rx: Math.PI / 2, rz: Math.PI / 4 }, TAU, 4)
+    .build(kit.mats);
+  const ringOuter = new THREE.Mesh(new THREE.TorusGeometry(0.35, 0.014, 8, 36), status);
+  ringOuter.rotation.x = Math.PI / 2 + 0.35;
+  const ringInner = new THREE.Mesh(new THREE.TorusGeometry(0.26, 0.011, 8, 32), status);
+  ringInner.rotation.set(Math.PI / 2 - 0.42, 0.3, 0);
+  crest.add(upperTip, lowerTail, crestTrim, ringOuter, ringInner);
   group.add(crest);
 
-  // The bars surge, a light runs up each of them in turn, and the peak flares.
+  // Milestone surge celebration: consolidation dip -> staggered bullish cascade -> apex breakout ignition
   const shine = new Shine(group, kit, loft);
-  const glows = new THREE.InstancedMesh(new THREE.BoxGeometry(0.2, 1, 0.2).translate(0, 0.5, 0), undefined, heights.length);
-  glows.position.y = foot;
+  const glows = new THREE.InstancedMesh(new THREE.BoxGeometry(0.19, 1, 0.19).translate(0, 0.5, 0), undefined, heights.length);
+  glows.position.y = barFoot;
   glows.frustumCulled = false;
-  const glow = shine.wrap(glows, shine.gold, 0.22);
+  const glow = shine.wrap(glows, shine.gold, 0.25);
   const m = new THREE.Matrix4();
-  const peak = shine.flare([[0, 0, 0]], 2.8, shine.gold, crest);
-  const ripple = shine.hoop();
+  const peakGold = shine.flare([[0, 0.04, 0]], 3.0, shine.gold, crest);
+  const peakEmerald = shine.flare([[0, 0.04, 0]], 1.85, emerald, crest);
+  const apexHoop = shine.hoop(shine.gold, 0.018);
+  const daisRipple = shine.ripple(emerald, 0.11);
+  daisRipple.obj.position.y = foot + 0.012;
+
+  const upAxis = new THREE.Vector3(0, 1, 0);
+  const tmpDir = new THREE.Vector3();
+  const curHeights = new Float64Array(heights.length);
 
   return {
     group,
-    seconds: 3.2,
+    seconds: 3.6,
     tick(time, level, pulse, hover, show) {
-      crest.rotation.y = time * 0.6;
       const p = show ?? 0;
-      const surge = keys(p, [[0, 1], [0.14, 0.72], [0.48, 1.24], [0.56, 1.18], [0.72, 1.2], [1, 1]]);
-      columns.scale.y = surge;
-      // The crest rides on the tallest bar.
-      crest.position.y = 2.55 + Math.sin(time * 1.8) * 0.04 + (surge - 1) * heights[4];
-      crest.scale.setScalar(1 + level * (pulse - 0.7) * 0.45 + hover * 0.14 + swell(p, 0.44, 0.52, 0.64, 0.9) * 0.3);
+      const apexFlash = swell(p, 0.42, 0.52, 0.66, 0.9);
+      const lift = swell(p, 0.38, 0.52, 0.72, 0.96) * 0.26;
+
+      for (let i = 0; i < heights.length; i++) {
+        const lag = i * 0.055;
+        const surge = show === null
+          ? 1
+          : keys(p, [
+              [0, 1],
+              [0.12 + i * 0.012, 0.8],
+              [0.34 + lag, surgeTargets[i]],
+              [0.44 + lag, surgeTargets[i] * 0.96],
+              [0.72, surgeTargets[i] * 0.97],
+              [0.98, 1],
+            ]);
+        const breath = Math.sin(time * 1.45 - i * 0.58) * 0.022 * (1 + level * 0.8 + hover * 0.4);
+        const h = heights[i] * (surge + breath);
+        curHeights[i] = h;
+        shafts[i].scale.y = h;
+        caps[i].position.y = barFoot + h;
+        trendNodes[i].position.y = barFoot + h + 0.06;
+        trendNodes[i].scale.setScalar(1 + level * (pulse - 0.7) * 0.35 + (show === null ? 0 : swell(p, 0.16 + lag, 0.28 + lag, 0.68, 0.92) * 0.45));
+      }
+
+      for (let i = 0; i < trendSegs.length; i++) {
+        const a = trendNodes[i].position;
+        const z = trendNodes[i + 1].position;
+        tmpDir.subVectors(z, a);
+        const len = tmpDir.length();
+        trendSegs[i].position.copy(a);
+        trendSegs[i].scale.set(1, len, 1);
+        trendSegs[i].quaternion.setFromUnitVectors(upAxis, tmpDir.divideScalar(len));
+      }
+
+      crest.rotation.y = time * 0.55 + ramp(p, 0.06, 0.96) * TAU * 2;
+      ringInner.rotation.z = -time * 0.75;
+      crest.position.y = barFoot + curHeights[4] + crestBaseGap + Math.sin(time * 1.8) * 0.035 + lift;
+      crest.scale.setScalar(1 + level * (pulse - 0.7) * 0.45 + hover * 0.14 + apexFlash * 0.32);
+
       if (show === null) return shine.rest();
-      heights.forEach((h, i) => {
-        const up = ramp(p, 0.16 + i * 0.07, 0.34 + i * 0.07);
-        glows.setMatrixAt(i, m.makeScale(1, Math.max(0.001, h * surge * up), 1).setPosition((i - 2) * 0.26, 0, 0));
-      });
+      for (let i = 0; i < heights.length; i++) {
+        const up = ramp(p, 0.14 + i * 0.06, 0.34 + i * 0.06);
+        glows.setMatrixAt(i, m.makeScale(1, Math.max(0.001, curHeights[i] * up), 1).setPosition(xs[i], 0, 0));
+      }
       glows.instanceMatrix.needsUpdate = true;
-      glow.set(swell(p, 0.16, 0.24, 0.66, 0.9) * 0.55);
-      peak.set(swell(p, 0.44, 0.52, 0.64, 0.9));
-      ripple.obj.position.y = crest.position.y;
-      ripple.obj.position.x = crest.position.x;
-      ripple.obj.scale.setScalar(mix(0.3, 1.5, ramp(p, 0.48, 0.84)));
-      ripple.set(swell(p, 0.48, 0.54, 0.66, 0.84) * 0.9);
+      glow.set(swell(p, 0.14, 0.24, 0.68, 0.92) * 0.52);
+      peakGold.set(apexFlash);
+      peakEmerald.set(swell(p, 0.44, 0.54, 0.64, 0.86) * 0.95);
+      apexHoop.obj.position.set(crest.position.x, crest.position.y, 0);
+      apexHoop.obj.scale.setScalar(mix(0.28, 1.65, ramp(p, 0.46, 0.86)));
+      apexHoop.set(swell(p, 0.46, 0.52, 0.68, 0.86) * 0.92);
+      daisRipple.obj.scale.setScalar(mix(0.22, 1.38, ramp(p, 0.38, 0.88)));
+      daisRipple.set(swell(p, 0.38, 0.48, 0.68, 0.88) * 0.88);
     },
   };
 }

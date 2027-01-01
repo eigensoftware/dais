@@ -259,6 +259,52 @@ describe('the celebration of each monument', () => {
     }
   });
 
+  it('surges the chart columns in a staggered cascade, lifts the breakout crest, and keeps the trendline connected', () => {
+    for (const look of ['obsidian', 'loft']) {
+      const chart = build('chart', look);
+      // 5 shafts live at y = 0.42 (foot 0.36 + 0.06), 5 trend nodes sit at z = 0.12, 4 trend rods connect them.
+      const shafts = chart.group.children.filter((o) => Math.abs(o.position.y - 0.42) < 1e-9 && o.isGroup);
+      const nodes = chart.group.children.filter((o) => o.isMesh && Math.abs(o.position.z - 0.12) < 1e-9 && o.geometry.type === 'SphereGeometry');
+      const segs = chart.group.children.filter((o) => o.isMesh && o.geometry.type === 'CylinderGeometry');
+      const crest = chart.group.children.find((o) => o.isGroup && Math.abs(o.position.x - 0.52) < 1e-9 && o.position.y > 2.4);
+      assert.equal(shafts.length, 5, `${look}: expected 5 animated chart columns`);
+      assert.equal(nodes.length, 5, `${look}: expected 5 trend nodes`);
+      assert.equal(segs.length, 4, `${look}: expected 4 trend segments`);
+      assert.ok(crest, `${look}: expected breakout crest`);
+
+      chart.tick(5, 0, 0.7, 0, null);
+      const restH = shafts.map((s) => s.scale.y);
+      const restCrestY = crest.position.y;
+
+      // Early consolidation dip before breakout
+      chart.tick(5, 0, 0.7, 0, 0.12);
+      assert.ok(shafts[0].scale.y < restH[0] * 0.9, `${look}: bar 0 did not dip before breakout`);
+
+      // Mid-cascade: bar 0 has already surged ahead of bar 4 relative to rest
+      chart.tick(5, 0, 0.7, 0, 0.3);
+      assert.ok(shafts[0].scale.y / restH[0] > shafts[4].scale.y / restH[4] + 0.1, `${look}: cascade not staggered`);
+
+      // Peak surge: every bar rises well above rest and the breakout crest climbs cleanly
+      chart.tick(5, 0, 0.7, 0, 0.58);
+      shafts.forEach((s, i) => assert.ok(s.scale.y > restH[i] * 1.2, `${look}: bar ${i} did not surge`));
+      assert.ok(crest.position.y > restCrestY + 0.8, `${look}: breakout crest did not lift`);
+
+      // Articulated trend segments connect consecutive nodes at rest and throughout the surge
+      for (const p of [null, 0.12, 0.3, 0.58, 0.85]) {
+        chart.tick(5, 0, 0.7, 0, p);
+        chart.group.updateMatrixWorld(true);
+        for (let i = 0; i < 4; i++) {
+          const a = nodes[i].position;
+          const b = nodes[i + 1].position;
+          const start = segs[i].position;
+          const end = new THREE.Vector3(0, 1, 0).applyMatrix4(segs[i].matrix);
+          assert.ok(start.distanceTo(a) < 1e-6, `${look} p=${p}: seg ${i} start detached`);
+          assert.ok(end.distanceTo(b) < 1e-6, `${look} p=${p}: seg ${i} end detached`);
+        }
+      }
+    }
+  });
+
   it('connects every voice monument finial to its prong and seats each ring bead on its arc', () => {
     /** Split a merged non-indexed BufferGeometry into triangle-connected vertex components. */
     function components(geo) {
