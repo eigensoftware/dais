@@ -23,7 +23,7 @@
   - playbook: frontmatter → legacy roles file col 6 → project.yaml `playbook:` → `code`
 - Secrets never in config files; `auth: api` reads `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` from process env, `~/.dais/env`, or `$DAIS_HOME/.env` (that precedence: process env wins).
 - Full test suite green after every task: `cd harness && python3 -m unittest discover tests`.
-- Work in `~/Desktop/dais` (the tool repo). The eigen workspace conversion is Task 13's checklist, not tool code.
+- Work in `~/src/dais` (the tool repo). The live workspace conversion is Task 13's checklist, not tool code.
 - The FINAL commit's message must contain the user migration instructions (Task 12, verbatim text included there).
 
 ---
@@ -80,7 +80,7 @@ Also add the needed imports at the top of the test file if absent: `import tempf
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `cd ~/Desktop/dais/harness && python3 -m unittest tests.test_router.TestFrontmatter -v`
+Run: `cd ~/src/dais/harness && python3 -m unittest tests.test_router.TestFrontmatter -v`
 Expected: ERROR ×6 — `AttributeError: module 'router' has no attribute 'frontmatter'`
 
 - [ ] **Step 3: Implement** — in `harness/router.py`, after `parse_roles` (line ~38):
@@ -111,13 +111,13 @@ def frontmatter(path):
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cd ~/Desktop/dais/harness && python3 -m unittest tests.test_router.TestFrontmatter -v`
+Run: `cd ~/src/dais/harness && python3 -m unittest tests.test_router.TestFrontmatter -v`
 Expected: PASS ×6. Then full suite: `python3 -m unittest discover tests` → OK.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-cd ~/Desktop/dais && git add harness/router.py harness/tests/test_router.py
+cd ~/src/dais && git add harness/router.py harness/tests/test_router.py
 git commit -m "config: frontmatter() — flat key:value block in agents/<role>.md"
 ```
 
@@ -223,7 +223,7 @@ Add `import sys` to the test file imports if absent.
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `cd ~/Desktop/dais/harness && python3 -m unittest tests.test_router.TestAgentSetup -v`
+Run: `cd ~/src/dais/harness && python3 -m unittest tests.test_router.TestAgentSetup -v`
 Expected: ERROR ×8 — `no attribute 'agent_setup'`
 
 - [ ] **Step 3: Implement** — in `harness/router.py` after `frontmatter()`:
@@ -295,12 +295,12 @@ And extend `__main__` (before the `--lint` branch):
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cd ~/Desktop/dais/harness && python3 -m unittest tests.test_router.TestAgentSetup -v` → PASS ×8; full suite OK.
+Run: `cd ~/src/dais/harness && python3 -m unittest tests.test_router.TestAgentSetup -v` → PASS ×8; full suite OK.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-cd ~/Desktop/dais && git add harness/router.py harness/tests/test_router.py
+cd ~/src/dais && git add harness/router.py harness/tests/test_router.py
 git commit -m "config: agent_setup() — one resolution authority + --agent-config CLI mode"
 ```
 
@@ -347,7 +347,7 @@ Follow the file's existing helper conventions: if the class has no `_show_config
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `cd ~/Desktop/dais/harness && python3 -m unittest tests.test_cli -k frontmatter -v`
+Run: `cd ~/src/dais/harness && python3 -m unittest tests.test_cli -k frontmatter -v`
 Expected: FAIL (frontmatter not honored; `provider=` absent).
 
 - [ ] **Step 3: Implement** — in `harness/run-agent.sh`:
@@ -409,7 +409,7 @@ Expected: new tests PASS; the pre-existing `model=`/`effort=` assertions at test
 - [ ] **Step 5: Commit**
 
 ```bash
-cd ~/Desktop/dais && git add harness/run-agent.sh harness/tests/test_cli.py
+cd ~/src/dais && git add harness/run-agent.sh harness/tests/test_cli.py
 git commit -m "run-agent: resolve per-agent config through agent_setup; strip persona frontmatter"
 ```
 
@@ -507,7 +507,7 @@ And in `decide()` replace lines 59-61:
 - [ ] **Step 5: Commit**
 
 ```bash
-cd ~/Desktop/dais && git add harness/router.py harness/tests/test_router.py
+cd ~/src/dais && git add harness/router.py harness/tests/test_router.py
 git commit -m "router: the agents/ directory is the cast — roles file contributes as legacy"
 ```
 
@@ -581,7 +581,7 @@ Then sweep for any other roles-file-keyed detection: `grep -rn "'roles'\|\"roles
 - [ ] **Step 5: Commit**
 
 ```bash
-cd ~/Desktop/dais && git add harness/board.py harness/router.py harness/tests/
+cd ~/src/dais && git add harness/board.py harness/router.py harness/tests/
 git commit -m "config: project.yaml (not the roles file) marks a configured project"
 ```
 
@@ -699,7 +699,7 @@ git commit -m "config: project.yaml (not the roles file) marks a configured proj
 - [ ] **Step 5: Commit**
 
 ```bash
-cd ~/Desktop/dais && git add harness/router.py harness/tests/test_router.py
+cd ~/src/dais && git add harness/router.py harness/tests/test_router.py
 git commit -m "lint: warn on legacy config locations, orphan cast members, secret-shaped values"
 ```
 
@@ -920,7 +920,7 @@ Also add the usage line to the `usage()` heredoc: `dais migrate [--config <proje
 - [ ] **Step 5: Commit**
 
 ```bash
-cd ~/Desktop/dais && git add harness/migrate_config.py harness/tests/test_migrate_config.py dais
+cd ~/src/dais && git add harness/migrate_config.py harness/tests/test_migrate_config.py dais
 git commit -m "migrate --config: mechanical conversion to frontmatter agents + machine-owned access"
 ```
 
@@ -1010,12 +1010,12 @@ playbook: plan
 
 `dais role new` — in the generation prompt (dais:~323-397): replace the roles-row instructions with frontmatter: ask Claude to output a fenced block starting `---` with `trigger:`/`prec:`/`playbook:` (+ optional `model:`/`effort:`) followed by the persona body; the write step creates `agents/<name>.md` with that content and NO roles-file append. Read the current block in full before editing (`awk '/^  role\)/,/^  learn\)/' dais`) and keep its confirm flow; change only what's generated and where it's written.
 
-- [ ] **Step 4: Run tests** — targeted PASS; full suite OK; manual: `dais project winterbraid | head -15` still renders (legacy path via roles file).
+- [ ] **Step 4: Run tests** — targeted PASS; full suite OK; manual: `dais project acme | head -15` still renders (legacy path via roles file).
 
 - [ ] **Step 5: Commit**
 
 ```bash
-cd ~/Desktop/dais && git add -A
+cd ~/src/dais && git add -A
 git commit -m "templates + role new + project view: the agents/ directory is the cast"
 ```
 
@@ -1109,7 +1109,7 @@ fi
 - [ ] **Step 5: Commit**
 
 ```bash
-cd ~/Desktop/dais && git add harness/run-agent.sh dais harness/tests/test_cli.py
+cd ~/src/dais && git add harness/run-agent.sh dais harness/tests/test_cli.py
 git commit -m "providers: env-file secrets transport + auth:api preflight; init gitignores .env"
 ```
 
@@ -1158,7 +1158,7 @@ Both `if run_claude` call sites (:168, :172) become `if run_agent`.
 - [ ] **Step 5: Commit**
 
 ```bash
-cd ~/Desktop/dais && git add harness/run-agent.sh harness/tests/test_cli.py
+cd ~/src/dais && git add harness/run-agent.sh harness/tests/test_cli.py
 git commit -m "run-agent: provider adapter dispatch — anthropic verbatim, unknown fails named"
 ```
 
@@ -1179,7 +1179,7 @@ git commit -m "run-agent: provider adapter dispatch — anthropic verbatim, unkn
 ```bash
 codex --version && codex exec --help | head -40
 codex exec --json --skip-git-repo-check "Reply with exactly: hello from codex" \
-  | tee ~/Desktop/dais/harness/tests/fixtures/codex-exec.jsonl
+  | tee ~/src/dais/harness/tests/fixtures/codex-exec.jsonl
 ```
 
 Inspect the captured events. Expected shape (verify and adjust the mapping in Step 4 to what is ACTUALLY captured): JSONL with event objects carrying a `type` (e.g. `thread.started`, `turn.started`, `item.completed`, `turn.completed`) where `item.completed` items have an `item_type`/`type` of `agent_message` (text), `command_execution` (command + aggregated_output), or `reasoning`. Commit the fixture as captured.
@@ -1240,7 +1240,7 @@ def handle_openai(e):
 - [ ] **Step 6: Commit**
 
 ```bash
-cd ~/Desktop/dais && git add harness/fmt-stream.py harness/tests/
+cd ~/src/dais && git add harness/fmt-stream.py harness/tests/
 git commit -m "fmt-stream: --provider openai — codex exec --json maps onto the shared markers"
 ```
 
@@ -1330,7 +1330,7 @@ Suite green, then the one real end-to-end (dev machine, codex CLI installed): in
 - [ ] **Step 5: Commit — THE MIGRATION-INSTRUCTIONS COMMIT.** This is the commit whose message existing users will read; use exactly this body (update only if implementation details changed):
 
 ```bash
-cd ~/Desktop/dais && git add -A && git commit -m "$(cat <<'EOF'
+cd ~/src/dais && git add -A && git commit -m "$(cat <<'EOF'
 providers: per-agent anthropic/openai adapters — run codex agents beside claude
 
 Any agent can now run on a different provider and model: `provider:` +
@@ -1363,11 +1363,11 @@ EOF
 
 ---
 
-### Task 13: docs + eigen workspace conversion
+### Task 13: docs + live workspace conversion
 
 **Files:**
 - Modify: `README.md` (config section: frontmatter agents, provider/auth table, secrets; roles file removed from Layout), `design/machine-model.md` (roles section: access authoritative in machine roles)
-- Workspace (NOT the tool repo): convert the six eigen projects
+- Workspace (NOT the tool repo): convert the six live projects
 
 - [ ] **Step 1: README** — update the Playbooks/roles example (drop the roles-file table, show frontmatter), the Layout section (remove `roles` from the project listing, add frontmatter mention), add a short **Providers** subsection (provider/auth keys, the env-file secrets rule, the v1 openai sandbox caveat), and the CLI table row for `dais migrate --config`.
 
@@ -1376,24 +1376,24 @@ EOF
 - [ ] **Step 3: Commit docs**
 
 ```bash
-cd ~/Desktop/dais && git add README.md design/machine-model.md
+cd ~/src/dais && git add README.md design/machine-model.md
 git commit -m "docs: frontmatter agent config, providers, machine-owned access"
 ```
 
-- [ ] **Step 4: Convert the eigen workspace** (founder's board — do this with the watch loop paused):
+- [ ] **Step 4: Convert the live workspace** (founder's board — do this with the watch loop paused):
 
 ```bash
 dais pause
-for p in winterbraid counsel-os eigen-legal lyrello puttflow dais-site; do
+for p in acme northstar sundial meridian fairway dais-site; do
   dais migrate --config "$p"
 done
-# also any newer projects: jackwangdotcom, puttflow-web — check: ls ~/Desktop/eigen-software-llc/projects/
+# also any newer projects: fairway-web — check: ls "$DAIS_HOME/projects/"
 dais lint            # expect: clean, no legacy warnings
 dais status          # renders
 dais resume
 ```
 
-Commit the workspace changes in the eigen repo (its own commit, not the tool's).
+Commit the workspace changes in the workspace repo (its own commit, not the tool's).
 
 - [ ] **Step 5: Final verification** — full tool suite green; `dais top` opened once against the converted workspace (cast renders, an edge fires); push both repos only when the founder says push.
 

@@ -662,7 +662,7 @@ def pending_for(conn, m, project, role, excluded_tasks=frozenset()):
 def role_awaits_verify(m, role):
     """True if `role` dispatches for a state whose outbound edge (owned by `role`) carries a
     `verify:` guard — the machine's OWN signal that resolving this state may legitimately take
-    several polling runs (e.g. winterbraid's `releasing -> shipped` gated on
+    several polling runs (e.g. acme's `releasing -> shipped` gated on
     `verify:migrations_live`, or a `releasing` task that stays put across runs while an async
     EAS/CI build finishes: each poll can only report progress via a task-set note, verb='touch',
     since no edge fires until the external process is actually done).
@@ -847,8 +847,8 @@ def set_meta(conn, m, tid, patch, commit=True):
 
 def _prefix_candidates(name):
     """Deterministic prefix candidates for a project name, most distinctive first: for a
-    multi-word name, first-word[:3] + the next word's initial (puttflow-web -> putw, so it
-    can't be misread as a puttflow id); then name[:4]; then letter-substitution variants;
+    multi-word name, first-word[:3] + the next word's initial (fairway-web -> faiw, so it
+    can't be misread as a fairway id); then name[:4]; then letter-substitution variants;
     then a numbered fallback. Always lowercase alphanumeric."""
     import re as _re
     words = [w for w in _re.split(r"[^a-z0-9]+", name.lower()) if w]
@@ -860,7 +860,7 @@ def _prefix_candidates(name):
     for c in base[4:] + "".join(words[1:]):
         out.append(base[:3] + c)
     if len(words) > 1:                       # stem taken entirely? initial + next word reads
-        out.append((base[0] + words[1][:3]))  # far better than a char-drop: puttflow-web -> pweb
+        out.append((base[0] + words[1][:3]))  # far better than a char-drop: fairway-web -> fweb
     head = base[:4]
     for i in range(len(head) - 1, -1, -1):   # char-dropped variants: escape a taken stem
         out.append(head[:i] + head[i + 1:])  # entirely (dais with dai- taken -> das)

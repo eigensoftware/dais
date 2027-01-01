@@ -108,7 +108,7 @@ function buildGolfMonument(kit: Kit, accent: string, status: THREE.MeshBasicMate
   cupGlow.position.set(cupX, greenY + 0.018, cupZ);
   group.add(cupGlow);
 
-  // Animated waving triangular red pennant flag (iconically evokes Puttflow's red flag #1)
+  // Animated waving flag: the classic triangular red pennant
   const flagPivot = new THREE.Group();
   flagPivot.position.set(cupX, greenY + poleH - 0.28, cupZ);
   const flagShape = new THREE.Shape([
