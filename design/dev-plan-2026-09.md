@@ -15,8 +15,8 @@ fires an edge.
 | Baseline context per turn, personal Claude Code config | ~36K tokens |
 | Same, settings and MCP stripped | ~23K tokens |
 | Dais standing prompt | ~4K tokens |
-| Largest CONTEXT.md files, read every run | 40KB showtime, 39KB counsel-os |
-| Lead no-op rate: eigen-legal / counsel-os / lyrello | 87% / 78% / 75% |
+| Largest CONTEXT.md files, read every run | 40KB and 39KB, in two projects |
+| Lead no-op rate, three projects | 87% / 78% / 75% |
 | Typical QA run | 25–35 tool calls |
 | Longest average run (voice/strategist) | 49 minutes, unbounded |
 | Cost telemetry recorded by dais | none |

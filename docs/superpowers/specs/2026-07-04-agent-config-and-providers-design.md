@@ -72,9 +72,9 @@ The `agents/` directory listing is the cast. Lint reconciles it against the mach
 ### project.yaml — project-level facts only
 
 ```yaml
-project: winterbraid
-repo: ~/Desktop/winterbraid
-github: jw2856/winterbraid       # convention/docs; not read by the tool
+project: acme
+repo: ~/src/acme
+github: your-org/acme            # convention/docs; not read by the tool
 machine: coding                  # optional selector when no local machine.json
 priority: 1                      # cross-project dispatch order
 stage_goal: …
@@ -165,7 +165,7 @@ hidden.
 3. `dais migrate --config <project>` mechanically converts one project: frontmatter
    written into agents/*.md, machine roles made authoritative, project.yaml cleaned,
    roles file deleted.
-4. Scaffold templates + the six eigen workspace projects convert immediately.
+4. Scaffold templates + the six live workspace projects convert immediately.
 5. The roles-file reader and suffix-key fallbacks retire one release later.
 
 ## Out of scope (flagged, deliberate)

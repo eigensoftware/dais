@@ -1023,8 +1023,8 @@ class TestNoteGuard(unittest.TestCase):
 class TestIdPrefixes(unittest.TestCase):
     """Auto-id prefixes are unique per project: a project KEEPS the prefix it owns (has the
     oldest task using it — ids are identity, history never re-labels), a collision loser
-    re-derives, and fresh derivation is 4 chars with word-aware variation (puttflow-web
-    prefers put+w over putt, which would read like a puttflow id)."""
+    re-derives, and fresh derivation is 4 chars with word-aware variation (fairway-web
+    prefers fai+w over fair, which would read like a fairway id)."""
     def setUp(self):
         self.conn = _db()
         self.m = M.load(CODING)
@@ -1035,26 +1035,26 @@ class TestIdPrefixes(unittest.TestCase):
                               (tid, project, tid))
 
     def test_new_project_gets_four_chars(self):
-        tid = M.create_task(self.conn, self.m, "winterbraid", "t")
-        self.assertEqual(tid, "wint-1")
+        tid = M.create_task(self.conn, self.m, "northstar", "t")
+        self.assertEqual(tid, "nort-1")
 
     def test_established_prefix_is_kept(self):
-        self._seed("winterbraid", "win-1", "win-2")
-        self.assertEqual(M.create_task(self.conn, self.m, "winterbraid", "t"), "win-3")
+        self._seed("northstar", "nor-1", "nor-2")
+        self.assertEqual(M.create_task(self.conn, self.m, "northstar", "t"), "nor-3")
 
     def test_hyphenated_name_borrows_next_word_initial(self):
         # uniqueness is EXACT-match (founder decision 2026-07-04: dai- vs dais- is fine) —
-        # putw is unique against put, so the readable word-initial variant wins.
-        self._seed("puttflow", "put-1", "put-2")
-        self.assertEqual(M.create_task(self.conn, self.m, "puttflow-web", "t"), "putw-1")
+        # faiw is unique against fai, so the readable word-initial variant wins.
+        self._seed("fairway", "fai-1", "fai-2")
+        self.assertEqual(M.create_task(self.conn, self.m, "fairway-web", "t"), "faiw-1")
 
     def test_collision_loser_rederives_but_history_stays(self):
-        # puttflow owns put- (oldest); puttflow-web got bumped ids under the old scheme
-        self._seed("puttflow", "put-1", "put-2")
-        self._seed("puttflow-web", "put-7", "put-8")
-        self.assertEqual(M.create_task(self.conn, self.m, "puttflow", "t"), "put-3")
+        # fairway owns fai- (oldest); fairway-web got bumped ids under the old scheme
+        self._seed("fairway", "fai-1", "fai-2")
+        self._seed("fairway-web", "fai-7", "fai-8")
+        self.assertEqual(M.create_task(self.conn, self.m, "fairway", "t"), "fai-3")
         # numbering continues from the project's task COUNT (2 tasks -> -3), prefix re-derives
-        self.assertEqual(M.create_task(self.conn, self.m, "puttflow-web", "t"), "putw-3")
+        self.assertEqual(M.create_task(self.conn, self.m, "fairway-web", "t"), "faiw-3")
 
     def test_derived_prefix_avoids_other_projects(self):
         self._seed("dais-site", "dais-1")               # dais-site owns "dais"
