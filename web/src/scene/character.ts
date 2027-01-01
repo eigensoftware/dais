@@ -157,7 +157,7 @@ export class Character {
   protected ringArcs: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   protected ringFull: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   private marker: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
-  private shadow: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+  protected shadow: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   protected pose: Pose = { ...REST };
   private path: THREE.Vector3[] = [];
   private lengths: number[] = [];
