@@ -1,9 +1,12 @@
 import type {
-  ActionResult, AddTaskBody, DataSource, Edge, EdgePrompt, EdgesResponse, FeedEvent, FireBody, Machine, MachineEdge, MachineResponse, ProjectSnapshot,
+  ActionResult, AddMilestoneBody, AddTaskBody, DataSource, Edge, EdgePrompt, EdgesResponse, FeedEvent, FireBody, Machine, MachineEdge, MachineResponse, MilestoneItem, MilestoneSnapshot, ProjectSnapshot,
   ProjectStatsToday, RunDetail, RunItem, RunStep, Series, Settings, Snapshot, TaskItem,
 } from '../types';
 import { sendsBack } from '../model/company';
-import { activities, buildHistory, buildProjects, gateStats, historicDetail, openingLinks, openingRuns, spendHistory, stamp, stepsFor, summaries, type DemoProject } from './demoData';
+import {
+  activities, buildGoals, buildHistory, buildProjects, CLIMB, gateStats, historicDetail, metricNumber, openingLinks, openingMilestones, openingRuns, SHIPPED_STEPS, shippedBefore, spendHistory, stamp, stepsFor,
+  summaries, type DemoProject,
+} from './demoData';
 import { DemoUsage } from './demoUsage';
 
 /**
@@ -45,6 +48,15 @@ interface LiveRun {
   events: RunStep[];
   transitions: RunDetail['transitions'];
 }
+
+/** A milestone that somebody typed in. The rest of `MilestoneItem` follows from the metric. */
+interface CustomMilestone extends AddMilestoneBody { id: number; label: string }
+
+const slug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+
+/** This department rests at night, on the clock of the viewer. */
+const QUIET = { project: 'harbor-advisory', hours: '23:00-07:00' };
+const inQuietHours = (p: DemoProject) => p.name === QUIET.project && (new Date().getHours() >= 23 || new Date().getHours() < 7);
 
 /** The demo day starts at midnight on the clock of the viewer. */
 const midnight = () => new Date().setHours(0, 0, 0, 0);
@@ -111,6 +123,12 @@ export class DemoSource implements DataSource {
   private nextTrain: number;
   private version = 9;
   private timer = 0;
+  private born = Date.now();
+  private shipped = new Map(Object.entries(shippedBefore));
+  private milestones: CustomMilestone[] = [];
+  private nextMilestone = 1;
+  /** When the gong rang, by the key of the milestone. */
+  private rung = new Map<string, { company: string; label: string; at: number }>();
   private emit: (s: Snapshot) => void = () => {};
 
   constructor() {
@@ -130,6 +148,7 @@ export class DemoSource implements DataSource {
     // QA sent one piece of work back before the demo starts. Its fix waits in the queue.
     for (const p of this.projects) for (const t of p.tasks) if (t.status === 'blocked') this.countFire(t, 'fail');
     this.nextTrain = now + TRAIN.first;
+    this.openMilestones(now);
     this.log = this.openingLog();
     this.lastTick = { at: now - 12_000, text: this.idleText() };
   }
@@ -247,6 +266,7 @@ export class DemoSource implements DataSource {
       }
       if (now >= r.endsAt) this.finish(r, now);
     }
+    this.climb(now);
     if (this.paused) return;
     if (now >= this.nextTrain) this.releaseTrain(now);
     this.dispatch(now);
@@ -254,6 +274,8 @@ export class DemoSource implements DataSource {
   }
 
   private move(task: TaskItem, to: string, now = Date.now()): void {
+    const owner = to === 'done' && task.status !== 'done' ? this.projects.find((p) => p.tasks.includes(task))?.name : undefined;
+    if (owner) this.shipped.set(owner, (this.shipped.get(owner) ?? 0) + 1);
     task.status = to;
     task.updated_at = task.state_entered_at = stamp(now);
     task.assignee = null;
@@ -342,6 +364,7 @@ export class DemoSource implements DataSource {
     if (this.live.length >= MAX_RUNNING) return;
     const ready: { p: DemoProject; t: TaskItem; role: string; score: number }[] = [];
     for (const p of this.projects) {
+      if (inQuietHours(p)) continue;
       const busy = this.live.filter((r) => r.project === p);
       for (const t of p.tasks) {
         const role = dispatchRole(p.machine, t.status);
@@ -451,6 +474,7 @@ export class DemoSource implements DataSource {
         recent_runs: this.history.filter((r) => r.project === p.name).slice(0, 12),
         last_tick: this.live.some((r) => r.project === p) ? null : tick(this.idleReason(p)), pending_learnings: p.name === 'sundial-app' ? 2 : 0,
         yolo: null, metrics: { updated_at: this.metricsAt, items: p.metrics }, stats_today: this.statsToday(p),
+        shipped_total: this.shipped.get(p.name) ?? 0, quiet_hours: p.name === QUIET.project ? QUIET.hours : null, in_quiet_hours: inQuietHours(p),
       };
     });
     return {
@@ -459,7 +483,61 @@ export class DemoSource implements DataSource {
       budget: { limit: 14_000_000, unit: 'tokens', spent, over: false },
       t3_usage: this.usage.snapshot(now, midnight(), this.history, this.live.map((r) => r.project.roles[r.role].provider)),
       last_tick: tick(this.lastTick.text), watch: { state: this.paused ? 'paused' : 'running', interval: HEARTBEAT_MS / 1000, parallel: MAX_RUNNING }, over_budget: [],
+      goals: buildGoals(now, (project, key) => this.metric(project, key)), milestones: this.milestoneSnapshot(now),
     };
+  }
+
+  // ------------------------------------------------------------------ milestones
+  private openMilestones(now: number): void {
+    const day = 86_400_000;
+    for (const { celebrated, ...m } of openingMilestones) {
+      const id = this.nextMilestone++;
+      this.milestones.push({ ...m, id });
+      if (celebrated !== null) this.rung.set(`custom:${id}`, { company: m.company, label: m.label, at: now - celebrated * day });
+    }
+    // What the companies reached before the visitor came in rang long ago.
+    this.milestoneSnapshot(now).items.filter((m) => m.reached && !m.celebrated_at && m.source !== 'custom')
+      .forEach((m, i) => this.rung.set(m.key, { company: m.company, label: m.label, at: now - (4.3 + i * 5.1) * day }));
+  }
+
+  /** The users of one product grow while the visitor looks. */
+  private climb(now: number): void {
+    const m = this.projects.find((p) => p.name === CLIMB.project)?.metrics.find((x) => x.key === CLIMB.key);
+    if (!m) return;
+    const t = now - this.born;
+    const users = t < CLIMB.ms ? CLIMB.from + Math.floor(((CLIMB.to - CLIMB.from) * t) / CLIMB.ms) : CLIMB.to + Math.floor((t - CLIMB.ms) / CLIMB.then);
+    const value = users.toLocaleString('en-US');
+    if (m.value === value) return;
+    m.value = value;
+    this.metricsAt = stamp(now);
+  }
+
+  private metric(project: string | null | undefined, key: string): number | null {
+    return metricNumber(this.projects.find((p) => p.name === project)?.metrics.find((m) => m.key === key)?.value);
+  }
+
+  private milestoneSnapshot(now: number): MilestoneSnapshot {
+    const item = (m: Omit<MilestoneItem, 'progress' | 'reached' | 'celebrated_at'>): MilestoneItem => {
+      const { current: c, target: t, op } = m;
+      const reached = c !== null && (op === '>=' ? c >= t : op === '<=' ? c <= t : op === '>' ? c > t : op === '<' ? c < t : c === t);
+      const ratio = c === null ? 0 : op.startsWith('<') ? t / Math.max(c, 1e-9) : t ? c / t : 0;
+      const at = this.rung.get(m.key)?.at;
+      return { ...m, reached, progress: reached ? 1 : Math.max(0, Math.min(0.999, ratio)), celebrated_at: at === undefined ? null : stamp(at) };
+    };
+    const items = this.milestones.map((m) => item({ ...m, key: `custom:${m.id}`, source: 'custom', current: this.metric(m.project, m.metric_key) }));
+    for (const g of Object.values(buildGoals(now, (project, key) => this.metric(project, key)))) {
+      for (const s of g.stages ?? []) items.push(item({ key: `goal:${g.slug}:${s.id}`, id: null, source: 'goal', company: g.company, metric_key: s.id, label: s.label, op: '>=', current: s.current, target: s.target ?? 0 }));
+    }
+    for (const company of new Set(this.projects.map((p) => p.company))) {
+      const total = this.projects.filter((p) => p.company === company).reduce((n, p) => n + (this.shipped.get(p.name) ?? 0), 0);
+      // The steps that are behind this company, and the next one.
+      const next = SHIPPED_STEPS.findIndex((n) => n > total);
+      for (const n of SHIPPED_STEPS.slice(0, next < 0 ? undefined : next + 1)) {
+        items.push(item({ key: `shipped:${slug(company)}:${n}`, id: null, source: 'shipped', company, label: `${n} tasks shipped`, op: '>=', current: total, target: n, unit: 'tasks' }));
+      }
+    }
+    const recent = [...this.rung].sort(([, a], [, b]) => b.at - a.at).slice(0, 8).map(([key, { company, label, at }]) => ({ key, company, label, celebrated_at: stamp(at) }));
+    return { items, recent_celebrations: recent };
   }
 
   private find(id: string): { p: DemoProject; t: TaskItem } {
@@ -605,6 +683,33 @@ export class DemoSource implements DataSource {
     this.record(p, 'founder', 'transition', `Added “${t.title}”`, Date.now(), t);
     this.emit(this.snapshot());
     return { ok: true, output: `Added ${t.id}` };
+  }
+
+  async addMilestone(body: AddMilestoneBody): Promise<ActionResult> {
+    const key = body.metric_key.trim();
+    const company = this.projects.find((p) => p.company === body.company)?.company;
+    if (!company) throw new Error(`No company ${body.company}.`);
+    if (!key) throw new Error('A milestone needs a metric.');
+    if (!Number.isFinite(body.target)) throw new Error('A milestone needs a target number.');
+    const project = body.project ?? this.projects.find((p) => p.company === company && p.metrics.some((m) => m.key === key))?.name ?? null;
+    const name = this.projects.find((p) => p.name === project)?.metrics.find((m) => m.key === key)?.label ?? words(key);
+    const label = body.label?.trim() || `${name} ${body.op.replace('>=', '≥').replace('<=', '≤').replace('==', '=')} ${body.target.toLocaleString('en-US')}`;
+    this.milestones.push({ ...body, company, project, metric_key: key, label, id: this.nextMilestone++ });
+    this.emit(this.snapshot());
+    return { ok: true, output: `Added ${label}` };
+  }
+
+  async deleteMilestone(id: number): Promise<ActionResult> {
+    if (!this.milestones.some((m) => m.id === id)) throw new Error(`No milestone ${id}.`);
+    this.milestones = this.milestones.filter((m) => m.id !== id);
+    this.emit(this.snapshot());
+    return { ok: true };
+  }
+
+  /** It does not send a snapshot: the page calls this while it reads one. The next one has the time. */
+  async ackMilestone(key: string, company: string, label: string): Promise<ActionResult> {
+    if (!this.rung.has(key)) this.rung.set(key, { company, label, at: Date.now() });
+    return { ok: true };
   }
 
   async chatTask(task: string): Promise<ActionResult> {

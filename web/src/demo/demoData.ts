@@ -1,4 +1,4 @@
-import type { GateStat, Machine, MachineEdge, MetricItem, RoleConfig, RunDetail, RunItem, RunStep, TaskItem } from '../types';
+import type { GateStat, GoalDiagnosis, GoalStage, Machine, MachineEdge, MetricItem, MilestoneItem, RoleConfig, RunDetail, RunItem, RunStep, TaskItem } from '../types';
 
 /** The demo portfolio: three fictional companies, six departments, thirteen roles. */
 
@@ -455,5 +455,68 @@ export function historicDetail(run: RunItem, project: DemoProject): RunDetail {
   return {
     run, transitions, events: events.map((e, i) => ({ ...e, id: id * 100 + i })),
     tasks: run.task_id ? [{ task_id: run.task_id, verb: ok ? done?.verb ?? null : claim?.verb ?? null }] : [],
+  };
+}
+
+// ------------------------------------------------------------------ goals and milestones
+/** The number in a metric that people read: `$42.8k` is 42,800 and `7.4%` is 7.4. */
+export function metricNumber(value: string | null | undefined): number | null {
+  const m = /(-?[\d,]*\.?\d+)\s*([kKMB]\b)?/.exec(value ?? '');
+  const n = m ? Number(m[1].replace(/,/g, '')) : NaN;
+  return Number.isFinite(n) ? n * ({ k: 1e3, K: 1e3, M: 1e6, B: 1e9 }[m![2]] ?? 1) : null;
+}
+
+/** Active users climb from the number in `buildProjects` to the first milestone in this time. A visitor sees the gong ring. */
+export const CLIMB = { project: 'sundial-app', key: 'active_users', from: 1284, to: 1300, ms: 50_000, then: 24_000 };
+
+/** Work that each project shipped before the demo starts. */
+export const shippedBefore: Record<string, number> = {
+  'sundial-app': 21, 'sundial-growth': 9, 'sundial-care': 7, 'meridian-core': 12, 'meridian-ops': 5, 'harbor-advisory': 6,
+};
+/** A shipped count worth a strike. */
+export const SHIPPED_STEPS = [5, 10, 25, 50, 100, 250, 500, 1000];
+
+/** The custom milestones. `celebrated` is in days before now, or null for one that is still open. */
+export const openingMilestones: (Pick<MilestoneItem, 'company' | 'label' | 'op' | 'target' | 'unit'> & { project: string; metric_key: string; celebrated: number | null })[] = [
+  { company: 'Sundial Studio', project: 'sundial-app', metric_key: 'active_users', label: '1,300 active users', op: '>=', target: 1300, unit: 'users', celebrated: null },
+  { company: 'Sundial Studio', project: 'sundial-growth', metric_key: 'mrr', label: '$7,500 in monthly revenue', op: '>=', target: 7500, unit: '$', celebrated: null },
+  { company: 'Meridian Capital', project: 'meridian-core', metric_key: 'volume_24h', label: '$50k volume in one day', op: '>=', target: 50_000, unit: '$', celebrated: null },
+  { company: 'Harbor Counsel', project: 'harbor-advisory', metric_key: 'portfolio_mrr', label: 'Portfolio revenue above $11k', op: '>=', target: 11_000, unit: '$', celebrated: 2.2 },
+];
+
+/** The goals of the three companies, as the Goal Engine reports them. `read` gives the metric of a project as a number. */
+export function buildGoals(now: number, read: (project: string, key: string) => number | null): Record<string, GoalDiagnosis> {
+  const stage = (id: string, label: string, project: string, target: number, over: Partial<GoalStage> = {}): GoalStage => {
+    const current = read(project, id);
+    const progress = current === null ? 0 : Math.min(1, current / target);
+    return { id, label, kind: 'metric', source: `${project}/${id}`, current, target, direction: 'up', progress, status: progress >= 1 ? 'met' : 'in_progress', stale: false, observed_at: stamp(now - 12 * min), requires: [], wings: [project], ...over };
+  };
+  const goal = (company: string, slug: string, name: string, horizon: string, stages: GoalStage[], rest: Partial<GoalDiagnosis>): GoalDiagnosis => {
+    const end = stages[stages.length - 1];
+    return {
+      company, slug, status: 'active', ts: stamp(now), constraints_ok: true, stages,
+      objective: { name, stage: end.id, horizon, current: end.current, target: end.target, progress_pct: Math.round((end.progress ?? 0) * 1000) / 10 }, ...rest,
+    };
+  };
+  const bet = (id: string, project: string, title: string, status: string, target_stage: string, ageDays: number) => ({ id, project, title, status, target_stage, target_metric: target_stage, window_days: 14, verdict: null, updated_at: stamp(now - ageDays * 1440 * min) });
+  return {
+    'sundial-studio': goal('Sundial Studio', 'sundial-studio', 'Reach $10,000 in monthly revenue', 'This quarter', [
+      stage('active_users', 'Active users', 'sundial-app', 1200),
+      stage('trial_to_pro', 'Trials that become paid', 'sundial-growth', 9, { requires: ['active_users'] }),
+      stage('mrr', 'Monthly revenue', 'sundial-growth', 10_000, { requires: ['trial_to_pro'] }),
+    ], {
+      kind: 'bottleneck', reason: 'Enough people arrive, but too few trials become paid.', bottleneck_label: 'Trials that become paid',
+      bets: { active: [bet('sundial-growth-b2', 'sundial-growth', 'Show the sync benchmark on day three of the trial', 'measuring', 'trial_to_pro', 4), bet('sundial-app-b1', 'sundial-app', 'Import from two other apps', 'active', 'trial_to_pro', 2)], waiting: [], recent_closed: [] },
+    }),
+    'meridian-capital': goal('Meridian Capital', 'meridian-capital', 'Hold 99.95% uptime for 30 days', '30 days', [stage('uptime_30d', 'Uptime in 30 days', 'meridian-ops', 99.95)], {
+      kind: 'goal_met', reason: 'The objective is met and all constraints hold.', bottleneck_label: null, bets: { active: [], waiting: [], recent_closed: [] },
+    }),
+    'harbor-counsel': goal('Harbor Counsel', 'harbor-counsel', 'Bring the portfolio to $15k in monthly revenue', 'Two quarters', [
+      stage('runway', 'Months of runway', 'harbor-advisory', 24),
+      stage('portfolio_mrr', 'Portfolio revenue', 'harbor-advisory', 15_000, { requires: ['runway'] }),
+    ], {
+      kind: 'waiting_on_founder', reason: 'One bet waits for your answer.', bottleneck_label: 'Portfolio revenue',
+      bets: { active: [bet('harbor-advisory-b3', 'harbor-advisory', 'Move both products to annual plans', 'active', 'portfolio_mrr', 6)], waiting: [bet('harbor-advisory-b4', 'harbor-advisory', 'Raise the team price by 10%', 'proposal_review', 'portfolio_mrr', 1)], recent_closed: [] },
+    }),
   };
 }

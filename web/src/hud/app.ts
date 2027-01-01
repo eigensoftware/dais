@@ -12,6 +12,7 @@ import { openAddTask } from './actions';
 import { fadeEnds, h, icon, s, s as svg, setText, toast } from './dom';
 import { FeedLog } from './feed';
 import { Inspector } from './inspector';
+import { CelebrationBanner } from './milestones';
 import { counts, OpsDrawer } from './ops';
 import { Peek } from './peek';
 import { openPostcard } from './postcard';
@@ -24,6 +25,7 @@ const ONE_PANEL = 1150;
 const SHEET = 700;
 const EDGE = 14;
 const NOTICE = 48;
+const BANNER = 78;
 /** Milliseconds without a look at the floor that count as away. */
 const AWAY = 30 * 60_000;
 const CAMERA = {
@@ -100,10 +102,14 @@ export class App {
   /** What the director films, or the offer to catch up. */
   private reel = h('div', { class: 'reel', role: 'status', hidden: true });
   private offering = false;
+  private banner = new CelebrationBanner(() => this.pick({ type: 'gong' }), () => this.fitHeadroom());
+  /** Keys of the milestones that are reached and need no gong any more. Null before the first snapshot. */
+  private seenReached: Set<string> | null = null;
   /** The last look at the floor before this one. Null when there is nothing to catch up. */
   private awaySince: number | null = Number(store.get('lastVisit')) || null;
 
   constructor() {
+    const app = this;
     const host = {
       source: () => this.source!, company: () => this.company, select: (s: Selection | null) => this.pick(s),
       addTask: (project: string | null) => this.addTask(project), closed: () => document.body.classList.remove('stats-open'),
@@ -114,11 +120,12 @@ export class App {
         release: (task: string) => this.world?.releaseDossier(task),
       },
       accepted: (task: string, visit: string) => this.triage.accepted(task, visit),
+      get testGong() { return app.world && (app.source?.kind === 'demo' || new URLSearchParams(location.search).has('debug')) ? (company?: string) => { app.world?.testGong(company); } : null; },
     };
     this.ops = new OpsDrawer({ company: host.company, selection: () => this.selection, theme: () => this.theme, log: this.log, select: (s) => this.pick(s), close: () => this.toggleOps(false) });
     this.inspector = new Inspector(host);
     this.stats = new StatsDrawer({ ...host, closed: host.closed });
-    this.peek = new Peek({ company: host.company, companyColor: host.companyColor, blocked: () => this.stats.open || !!document.querySelector('dialog[open]') });
+    this.peek = new Peek({ company: host.company, companyColor: host.companyColor, blocked: () => this.stats.open || !!document.querySelector('dialog[open]'), neutral: () => this.world?.privacyMode ?? false });
     this.triage = new Triage({
       company: host.company, selection: () => this.selection, decide: (d) => this.decide(d), leave: () => this.world?.focusEnvoy(null),
       go: (d) => { this.pick(d?.at ?? null, { fly: false, byUser: true }); if (d) this.world?.focusEnvoy(d.at); },
@@ -134,6 +141,7 @@ export class App {
         // The inspector already tells more about the open section than a peek can.
         onHover: (s) => this.peek.hover(sameTarget(s, this.selection) ? null : s),
         onTake: () => this.takeCamera(),
+        onGong: (company, label) => this.celebrate(company, label),
       });
       this.world.director.onChange = (v) => this.paintReel(v);
       this.world.director.listen(this.moments);
@@ -192,6 +200,8 @@ export class App {
     this.company = null;
     this.moments.reset();
     this.events = [];
+    this.seenReached = null;
+    this.banner.hide();
     this.cost = null;
     this.log.clear();
     this.ops.reset();
@@ -247,8 +257,45 @@ export class App {
     this.stats.onSnapshot();
     // Last, so that each subscriber finds the floor and the panels up to date.
     this.moments.emit(moments);
+    this.followMilestones(next);
     // The snapshot has the last few events. Ask once for the longer story; an older server has none.
     if (first) void this.pullFeed().then(() => this.offerCatchUp());
+  }
+
+  // ------------------------------------------------------------------ milestones
+  /** Ring the gong once for each milestone that is new. What was reached before this session stays quiet. */
+  private followMilestones(c: Company): void {
+    const reached = c.milestones.items.filter((m) => m.reached);
+    const seen = this.seenReached;
+    this.seenReached = new Set([...(seen ?? []), ...reached.map((m) => m.key)]);
+    // A target that the founder set can fall overnight, so it rings on the first look. The server remembers that it rang.
+    const fresh = reached.filter((m) => !m.celebrated_at && (seen ? !seen.has(m.key) : m.source === 'custom'));
+    if (!fresh.length) return;
+    for (const m of fresh) {
+      // An older server cannot store this. `seenReached` still keeps this session quiet.
+      this.source?.ackMilestone?.(m.key, m.company, m.label).catch((e: Error) => console.warn('dais: the milestone was not stored', e.message));
+      this.events.unshift({ text: `${m.company} reached a milestone: ${m.label}`, at: Date.now(), target: { type: 'gong' } });
+    }
+    this.paintTicker();
+    // On the first look, one strike stands for all of them.
+    if (seen) for (const m of fresh) this.ring(m.company, m.label);
+    else this.ring(fresh[0].company, fresh.length === 1 ? fresh[0].label : `${fresh[0].label}, and ${fresh.length - 1} more`);
+  }
+
+  private ring(company: string, label: string): void {
+    const { epoch } = this;
+    // The walk to the gong takes a few seconds, and the founder can change to other data in that time.
+    const name = this.company?.companies.find((g) => g.milestones.some((m) => m.company === company))?.name ?? company;
+    const hit = () => { if (epoch === this.epoch) this.celebrate(name, label); };
+    if (this.world) this.world.ringGong(name, label, hit);
+    else hit();
+  }
+
+  /** The mallet hits the disc. */
+  private celebrate(company: string, label: string): void {
+    const g = this.company?.companies.find((x) => x.name === company);
+    if (this.audio.enabled) this.audio.playGong(g?.wings[0] ? this.world?.panOf(g.wings[0].name) ?? 0 : 0);
+    this.banner.show(company, label, companyColor(this.theme, g?.index ?? 0));
   }
 
   // ------------------------------------------------------------------ selection
@@ -301,8 +348,9 @@ export class App {
   /** The company that the current view belongs to. */
   private get activeCompany(): string | null {
     const [c, s] = [this.company, this.selection];
-    if (!c?.campus || !s || s.type === 'dais') return null;
+    if (!c?.campus || !s || s.type === 'dais' || s.type === 'gong') return null;
     if (s.type === 'company') return s.company;
+    if (s.type === 'shipped') return s.item.company;
     const project = s.type === 'wing' ? s.project : s.type === 'agent' ? c.agents.get(s.key)?.project : findTask(c, s.task)?.wing.name;
     return project ? companyOfProject(c, project)?.name ?? null : null;
   }
@@ -385,7 +433,7 @@ export class App {
 
   /** The labels of the floor stay below the lines that stand under the top bar. */
   private fitHeadroom(): void {
-    if (this.world) this.world.headroom = (this.notice.hidden ? 0 : NOTICE) + (this.reel.hidden ? 0 : NOTICE);
+    if (this.world) this.world.headroom = (this.notice.hidden ? 0 : NOTICE) + (this.reel.hidden ? 0 : NOTICE) + (this.banner.el.hidden ? 0 : BANNER);
   }
 
   private postcard(): void {
@@ -494,7 +542,7 @@ export class App {
           this.directorBtn,
           h('button', { class: 'icon-btn', type: 'button', title: 'Postcard (P)', 'aria-label': 'Make a postcard', onclick: () => this.postcard() }, cameraIcon('postcard')),
           h('button', { class: 'icon-btn', type: 'button', title: 'Analytics (S)', 'aria-label': 'Analytics', onclick: () => this.stats.toggle() }, icon('chart')))),
-      this.switcher, this.notice, this.triage.el, this.reel,
+      this.switcher, this.notice, this.triage.el, this.reel, this.banner.el,
       h('div', { class: 'foot' }, this.ticker, this.dock),
       this.ops.el, this.inspector.el, this.stats.el, this.peek.el);
     fadeEnds(this.switcher);

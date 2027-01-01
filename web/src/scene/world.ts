@@ -6,7 +6,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { escalationTags, isCalled, silentMinutes, vetoOf, type Agent, type Company, type Transition } from '../model/company';
 import { modelName, parseTs, roleName, sentence } from '../model/format';
 import { isFounderDecision, type Moment } from '../model/moments';
-import type { OverlayMode, ThemeName } from '../types';
+import type { OverlayMode, ShippedItem, ThemeName } from '../types';
 import { neutralCompany, setPrivacyMode as maskSigns } from './board';
 import { Campus } from './campus';
 import { Character, type Mode, type Reaction } from './character';
@@ -15,6 +15,7 @@ import { Director, type Stage } from './director';
 import { Errands } from './errands';
 import type { Gesture } from './founder';
 import { PROP_LAYER } from './furniture';
+import { MilestoneGong } from './gong';
 import { Grounds, type Scenery } from './grounds';
 import { hubSpots, IdleLife } from './idle';
 import { Kit } from './kit';
@@ -33,6 +34,8 @@ export type Selection =
   | { type: 'wing'; project: string }
   | { type: 'company'; company: string }
   | { type: 'task'; task: string }
+  | { type: 'gong' }
+  | { type: 'shipped'; item: ShippedItem }
   | { type: 'dais' };
 
 export interface WorldEvents {
@@ -40,6 +43,8 @@ export interface WorldEvents {
   onHover(s: Selection | null): void;
   /** The pointer or the wheel moved the camera. */
   onTake(): void;
+  /** A test strike of the gong hit the disc. */
+  onGong(company: string, label: string): void;
 }
 
 export const sameTarget = (a: Selection | null, b: Selection | null) => JSON.stringify(a) === JSON.stringify(b);
@@ -86,6 +91,7 @@ export class World implements Stage {
   private launch: LaunchDay | null = null;
   private threads: Threads | null = null;
   private errands: Errands | null = null;
+  private gong: MilestoneGong | null = null;
   private desks = new Map<string, Spot>();
   private waits = new Map<string, Spot>();
   private idle = new IdleLife();
@@ -206,6 +212,29 @@ export class World implements Stage {
     return this.errands?.test(count) ?? null;
   }
 
+  // ------------------------------------------------------------------ the gong
+  /** Somebody from this company walks to the gong and rings it. `onStrike` runs when the mallet hits. */
+  ringGong(company: string, label: string, onStrike: () => void): void {
+    if (!this.gong) return onStrike();
+    this.gong.strike(company, label, () => {
+      this.campus?.celebrate(company);
+      onStrike();
+    });
+  }
+
+  /** For the debug console and the test button: one whole ceremony. The server does not hear of it. */
+  testGong(company?: string, label = 'A test of the gong'): string | null {
+    const names = this.companyNames();
+    const who = names.find((n) => n.toLowerCase() === company?.toLowerCase()) ?? names[0];
+    if (!who || !this.gong) return null;
+    this.ringGong(who, label, () => this.events.onGong(who, label));
+    return who;
+  }
+
+  get privacyMode(): boolean {
+    return this.privacy;
+  }
+
   /** The middle of the company deck, or of the department when there is only one deck. */
   private floorOf(project: string): THREE.Vector3 | null {
     const { campus, decks, wings } = this.layout!;
@@ -277,6 +306,12 @@ export class World implements Stage {
     if (s.type === 'dais' || s.type === 'task') {
       return { shot: { target: new THREE.Vector3(0, layout.hubY + 1.15, 0), azimuth: -0.3, polar: 1.1, distance: 15.5, span: 4.1 } };
     }
+    if (s.type === 'gong') {
+      if (!this.gong) return null;
+      // Past the shoulder of the person who strikes, on the side away from the plants.
+      return { shot: { target: this.gong.center.setY(layout.hubY + 1.05), azimuth: this.gong.place.theta + Math.PI - 0.62, polar: 1.2, distance: 9.2, span: 2.3 } };
+    }
+    if (s.type === 'shipped') return this.shotOf({ type: 'wing', project: s.item.project });
     if (s.type === 'company') {
       const d = layout.decks.find((x) => x.company === s.company);
       if (!d) return null;
@@ -509,6 +544,7 @@ export class World implements Stage {
     const company = this.company!;
     const first = !this.layout;
     const old = this.characters;
+    const unrung = this.gong?.handOver() ?? [];
     this.disposeStage();
     if (this.privacy) this.maskSigns();
     this.kit = this.kitFor(this.theme);
@@ -579,6 +615,12 @@ export class World implements Stage {
     });
     this.stage.add(this.launch.group, this.threads.group, this.errands.group);
     this.companyOf = new Map(company.wings.map((w) => [w.name, w.company]));
+    this.gong = new MilestoneGong(this.kit, layout, {
+      characters: this.characters, companyOf: (project) => this.companyOf.get(project), home: (c) => this.placeFor(c.agent, [], false),
+      release: (key) => { this.idle.release(key); this.launch?.leave(key); },
+    });
+    this.stage.add(this.gong.group);
+    for (const x of unrung) this.gong.strike(x.company, x.label, x.onImpact);
     this.idle.stage([...this.wings.flatMap((w) => w.idleSpots()), ...(this.campus?.idleSpots() ?? []), ...hubSpots(layout)], layout.campus, company.agents);
     this.detailed.clear();
     this.addPlates(company);
@@ -734,7 +776,7 @@ export class World implements Stage {
     const home = rig.distance / reach;
     const atHub = Math.hypot(aim.x, aim.z) < HUB_RADIUS;
     const shot = this.selection ?? this.filmed;
-    const hubShot = !!this.round || shot?.type === 'dais' || shot?.type === 'task';
+    const hubShot = !!this.round || shot?.type === 'dais' || shot?.type === 'task' || shot?.type === 'gong';
     const target = layout.decks.find((d) => Math.hypot(aim.x - d.origin.x, aim.z - d.origin.z) < d.radius * 1.15);
     for (const d of layout.decks) {
       const limit = DETAIL[this.detailed.has(d.company) ? 1 : 0];
@@ -784,6 +826,7 @@ export class World implements Stage {
     this.dais!.update(company);
     this.campus?.update(company);
     this.grounds!.updateUsage(company.snapshot.t3_usage);
+    this.gong!.readiness = company.milestones.items.some((m) => !m.reached && m.progress >= 0.8) ? 1 : 0;
     this.fillPlates(company);
     this.wings.forEach((v) => {
       const wing = company.wings.find((w) => w.name === v.wing.name);
@@ -1021,8 +1064,9 @@ export class World implements Stage {
     for (const w of this.wings) targets.push(...w.pickables);
     if (this.dais) targets.push(...this.dais.pickables);
     if (this.campus) targets.push(...this.campus.pickables);
+    if (this.gong) targets.push(...this.gong.pickables);
     const hits = this.ray.intersectObjects(targets, false);
-    const rank = (s: Selection) => ['task', 'agent', 'dais', 'wing', 'company'].indexOf(s.type);
+    const rank = (s: Selection) => ['task', 'agent', 'gong', 'shipped', 'dais', 'wing', 'company'].indexOf(s.type);
     // The dais volume wraps the dossiers, so a more specific target wins over a nearer wrapper.
     const best = hits.map((h) => h.object.userData as Selection).sort((a, b) => rank(a) - rank(b))[0];
     return best ? { ...best } : null;
@@ -1085,6 +1129,8 @@ export class World implements Stage {
       c.tick(dt, this.time, calm);
     }
     this.errands!.tick(dt, calm);
+    this.gong!.highlighted = h?.type === 'gong' || s?.type === 'gong';
+    this.gong!.tick(dt, this.time, calm);
     this.tickExtras(dt, calm, rested ? this.rig.camera.position : null);
     this.launch!.tick(dt, this.time, calm);
     for (const w of this.wings) {

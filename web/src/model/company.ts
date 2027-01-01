@@ -1,5 +1,5 @@
 import { parseTs } from './format';
-import type { FeedEvent, Machine, MachineEdge, PendingApproval, ProjectSnapshot, RoleConfig, RunItem, RunningItem, Snapshot, TaskItem } from '../types';
+import type { FeedEvent, GoalDiagnosis, Machine, MachineEdge, MilestoneItem, MilestoneSnapshot, PendingApproval, ProjectSnapshot, RoleConfig, RunItem, RunningItem, Snapshot, TaskItem } from '../types';
 
 /** Everything the 3D world and the HUD derive from a snapshot. Pure functions, no DOM. */
 
@@ -53,6 +53,9 @@ export interface CompanyGroup {
   approvals: PendingApproval[];
   running: number;
   kindSummary: string;
+  /** What the Goal Engine says. Null without a goal, and with an older server. */
+  goal: GoalDiagnosis | null;
+  milestones: MilestoneItem[];
 }
 
 /** The whole portfolio that one workspace runs. */
@@ -68,6 +71,8 @@ export interface Company {
   gates: { task: TaskItem; project: string }[];
   approvals: PendingApproval[];
   running: number;
+  /** Of all companies. Empty with an older server. */
+  milestones: MilestoneSnapshot;
 }
 
 export const kindLabel: Record<WingKind, string> = {
@@ -263,6 +268,9 @@ function buildWing(p: ProjectSnapshot, snap: Snapshot, company: string): Wing {
 
 const companyOf = (p: ProjectSnapshot, snap: Snapshot) => p.company?.trim() || snap.workspace?.trim() || 'HQ';
 
+/** The same slug as `company_slug` in harness/machine.py. */
+const slugOf = (name: string | null | undefined) => (name ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+
 function groupWings(snapshot: Snapshot): CompanyGroup[] {
   // `Nimbus` and `nimbus` are the same company. The first spelling wins.
   const byKey = new Map<string, { name: string; wings: Wing[] }>();
@@ -283,6 +291,8 @@ function groupWings(snapshot: Snapshot): CompanyGroup[] {
       approvals: allApprovals.filter((a) => (a.project && projSet.has(a.project)) || a.company?.toLowerCase() === name.toLowerCase()),
       running: wings.reduce((n, w) => n + (w.project.running?.length ?? 0), 0),
       kindSummary: [...new Set(wings.map((w) => kindLabel[w.kind]))].join(', '),
+      goal: snapshot.goals?.[slugOf(name)] ?? Object.values(snapshot.goals ?? {}).find((x) => slugOf(x.company) === slugOf(name)) ?? null,
+      milestones: (snapshot.milestones?.items ?? []).filter((m) => slugOf(m.company) === slugOf(name)),
     };
   });
 }
@@ -299,6 +309,7 @@ export function buildCompany(snapshot: Snapshot): Company {
     gates: companies.flatMap((c) => c.gates),
     approvals: snapshot.pending_approvals ?? [],
     running: companies.reduce((n, c) => n + c.running, 0),
+    milestones: { items: snapshot.milestones?.items ?? [], recent_celebrations: snapshot.milestones?.recent_celebrations ?? [] },
   };
 }
 
