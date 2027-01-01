@@ -1,4 +1,4 @@
-import type { GateStat, Machine, MachineEdge, MetricItem, RoleConfig, RunDetail, RunItem, RunStep, TaskItem } from '../types';
+import type { GateStat, GoalDiagnosis, Machine, MachineEdge, MetricItem, RoleConfig, RunDetail, RunItem, RunStep, ShippedItem, TaskItem } from '../types';
 
 /** The demo portfolio: three fictional companies, six departments, thirteen roles. */
 
@@ -148,6 +148,8 @@ export interface DemoProject {
   roles: Record<string, RoleConfig>;
   tasks: TaskItem[];
   metrics: MetricItem[];
+  /** Scheduled roles sleep in these hours. */
+  quiet_hours?: string;
   /** Titles the simulation uses for new work, so the floor never runs dry. */
   backlog: { status: string; title: string; priority: string }[];
 }
@@ -205,10 +207,11 @@ export function buildProjects(now: number): DemoProject[] {
       stage_goal: 'Fill the 2.4 launch week with clear product guides',
       metrics: [M('mrr', 'MRR', '$6,420', '+14%', 'up', true), M('trial_to_pro', 'Trial→Pro', '7.4%', '+0.6%', 'up')],
       machine: marketingMachine,
+      quiet_hours: '23-7',
       roles: {
-        strategist: { ...opus, access: 'draft', trigger: 'proposed' },
+        strategist: { ...opus, access: 'draft', trigger: 'every:24h' },
         writer: { ...sonnet, access: 'edit', trigger: 'writing' },
-        editor: { ...opus, access: 'review', trigger: 'brand_review' },
+        editor: { ...opus, access: 'review', trigger: 'every:6h' },
       },
       tasks: [
         T('sundial-growth-31', 'Launch week campaign: “Work offline, sync cleanly”', 'awaiting_publish', 'high', 132, {
@@ -325,6 +328,72 @@ export function buildProjects(now: number): DemoProject[] {
       ],
     },
   ];
+}
+
+/** Work from before the demo, oldest first, by project. The finished tasks on the board come on top of it. */
+const PAST: Record<string, string[]> = {
+  'sundial-app': [
+    'First sync engine behind a flag', 'Workspaces with up to 50 members', 'Presence dots in the sidebar', 'Undo for a deleted page', 'Dark theme', 'Import from CSV',
+    'Search inside attachments', 'Release 2.2: shared library', 'Passkey sign-in', 'Drag a page between folders', 'Release 2.3: comments and mentions', 'Crash on a rotated photo',
+  ],
+  'sundial-growth': ['Landing page for field teams', 'Pricing page with three plans', 'Case study: a museum archive', 'Welcome email series', 'Product tour video'],
+  'sundial-care': ['Help center: first 20 articles', 'Saved replies for billing questions', 'Guide: move to a new device'],
+  'meridian-core': ['Usage events land in the ledger once', 'Invoices close at the end of the month', 'Credit notes', 'Settlement report for finance'],
+  'meridian-ops': ['Failover test for the ledger', 'Alerts with a runbook link', 'Status page'],
+  'harbor-advisory': ['Annual pricing', 'Hiring plan', 'Cloud contract', 'Customer churn', 'Second product line', 'Payment fees', 'Office lease', 'Support hours', 'Data retention', 'Partner program', 'Currency risk', 'Free plan', 'Insurance']
+    .flatMap((topic) => ['Options for', 'Risks of', 'Decision brief:', 'Review after 30 days:'].map((form) => `${form} ${topic.toLowerCase()}`)).slice(0, 51),
+};
+
+/** Everything that the companies finished before the demo starts: about three months, and a few pieces from today. */
+export function buildShipped(projects: DemoProject[], now: number): ShippedItem[] {
+  return projects.flatMap((p) => {
+    const base = { project: p.name, company: p.company, status: 'done' };
+    const past = PAST[p.name] ?? [];
+    return [
+      // Never on the same day, and the last one a day or more before the finished work on the board.
+      ...past.map((title, i): ShippedItem => ({ ...base, id: `${p.name}-h${i + 1}`, title, shipped_at: stamp(now - (3 + ((past.length - i) * 88) / past.length) * 1440 * min) })),
+      ...p.tasks.filter((t) => t.status === 'done').map((t): ShippedItem => ({ ...base, id: t.id, title: t.title, shipped_at: t.updated_at! })),
+    ];
+  });
+}
+
+/** What the Goal Engine says about each company: on its way, at the start, and done. */
+export function buildGoals(now: number): Record<string, GoalDiagnosis> {
+  const ts = stamp(now);
+  return {
+    'sundial-studio': {
+      company: 'Sundial Studio', slug: 'sundial-studio', status: 'active', ts, kind: 'bottleneck', reason: "earliest unmet stage 'Trials that become paid' (7.4 / 10.0)",
+      objective: { name: 'Reach $9,500 in monthly revenue', stage: 'mrr', horizon: 'this quarter', current: 6420, target: 9500, progress_pct: 67.6 },
+      stages: [
+        { id: 'active', label: 'Active users', status: 'met', current: 1284, target: 1200, progress: 1, wings: ['sundial-app'] },
+        { id: 'trial', label: 'Trials that become paid', status: 'in_progress', current: 7.4, target: 10, progress: 0.74, wings: ['sundial-growth'] },
+        { id: 'mrr', label: 'Monthly revenue', status: 'in_progress', current: 6420, target: 9500, progress: 0.676, wings: ['sundial-growth', 'sundial-care'] },
+      ],
+      bets: {
+        active: [{ id: 'sundial-growth-b4', title: 'Show the offline demo before sign-up', status: 'measuring', target_stage: 'trial' }],
+        waiting: [],
+        recent_closed: [
+          { id: 'sundial-growth-b3', title: 'Shorter onboarding email', status: 'done', target_stage: 'trial', verdict: 'worked' },
+          { id: 'sundial-growth-b2', title: 'Discount in the first week', status: 'done', target_stage: 'trial', verdict: 'flat' },
+        ],
+      },
+    },
+    'meridian-capital': {
+      company: 'Meridian Capital', slug: 'meridian-capital', status: 'active', ts, kind: 'bottleneck', reason: "earliest unmet stage 'Invoices without manual work' (35.0 / 100.0)",
+      objective: { name: 'Close each month without a manual invoice', stage: 'auto', horizon: 'two quarters', current: 35, target: 100, progress_pct: 35 },
+      stages: [
+        { id: 'auto', label: 'Invoices without manual work', status: 'in_progress', current: 35, target: 100, progress: 0.35, wings: ['meridian-core'] },
+        { id: 'uptime', label: 'Uptime on the settlement path', status: 'in_progress', current: 99.98, target: 99.99, progress: 0.9999, wings: ['meridian-ops'] },
+      ],
+      bets: { active: [], waiting: [{ id: 'meridian-core-b1', title: 'Prorate seats by the minute', status: 'proposal_review', target_stage: 'auto' }], recent_closed: [] },
+    },
+    'harbor-counsel': {
+      company: 'Harbor Counsel', slug: 'harbor-counsel', status: 'active', ts, kind: 'goal_met', reason: "objective 'Decision briefs' reached target (50.0 / 50.0)",
+      objective: { name: 'Fifty decision briefs for the portfolio', stage: 'briefs', horizon: 'this year', current: 50, target: 50, progress_pct: 100 },
+      stages: [{ id: 'briefs', label: 'Decision briefs', status: 'met', current: 50, target: 50, progress: 1, wings: ['harbor-advisory'] }],
+      bets: { active: [], waiting: [], recent_closed: [{ id: 'harbor-advisory-b1', title: 'One page for each brief', status: 'done', target_stage: 'briefs', verdict: 'worked' }] },
+    },
+  };
 }
 
 /** Links between the opening tasks, as the server sends them: parent, child, relation. A `blocks_parent` child holds its parent back. */

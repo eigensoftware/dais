@@ -1,12 +1,16 @@
 import * as THREE from 'three';
 import { Reflector } from 'three/addons/objects/Reflector.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { tierLevel, type ProsperityTier } from '../model/prosperity';
 import { Batch, boxUv, sector } from './batch';
 import { BRASS, espressoBar, fig, hedge, PLASTER, PROP_LAYER, roundTable, sofa, stool, WOOD } from './furniture';
+import { CampusGrowth } from './growth';
 import { QuotaJars } from './jars';
 import type { Kit } from './kit';
-import { RING_RADIUS, type LaunchPad, type Layout } from './layout';
+import { PAD_RAIL, RING_RADIUS, type LaunchPad, type Layout } from './layout';
 import { buildPad } from './launch';
+import { buildDeckTrim, type DeckTrim } from './monuments';
+import { companyColor } from './themes';
 import { rng } from './textures';
 import type { T3UsageSnapshot } from '../types';
 
@@ -18,6 +22,10 @@ export interface Scenery {
   updateUsage(usage: T3UsageSnapshot | null | undefined): void;
   /** Where releases take off. */
   readonly pads: LaunchPad[];
+  /** The finished work of all companies. */
+  readonly growth: CampusGrowth;
+  /** How well each company does, by its name. */
+  setProsperity(tiers: Map<string, ProsperityTier>): void;
   /** The loop went round: a ring of light runs out from the dais. */
   beat(): void;
   /** The loop sleeps or wakes, one deck after the other. `jump` skips the wave. */
@@ -157,13 +165,17 @@ export class Grounds implements Scenery {
   readonly group = new THREE.Group();
   private reflector: Reflector | null = null;
   readonly pads: LaunchPad[];
+  readonly growth: CampusGrowth;
+  private trim: DeckTrim | null = null;
   private motes: THREE.Points;
   private jars: QuotaJars;
   private wave: FloorWave;
-  private pulses: { mesh: THREE.InstancedMesh; tracks: { r: number; from: number; dir: number; speed: number; radial: boolean; len: number }[] } | null = null;
+  private pulses: { mesh: THREE.InstancedMesh; tracks: { r: number; from: number; dir: number; speed: number }[] } | null = null;
 
-  constructor(kit: Kit, layout: Layout) {
-    if (kit.spec.name === 'loft') this.loft(kit, layout);
+  constructor(kit: Kit, private layout: Layout) {
+    const R = layout.radius;
+    const loft = kit.spec.name === 'loft';
+    if (loft) this.loft(kit, layout);
     else this.obsidian(kit, layout);
     this.jars = new QuotaJars(kit);
     this.group.add(loungeFurniture(kit, this.jars));
@@ -177,6 +189,18 @@ export class Grounds implements Scenery {
     this.group.add(pad.build(kit.mats));
     this.wave = this.floorWave(kit, layout);
     this.group.add(this.wave.mesh);
+
+    const colors = layout.decks.map((d) => companyColor(kit.spec.name, d.index));
+    this.growth = new CampusGrowth(kit, layout, colors, 0, loft ? R : R + 10);
+    this.group.add(this.growth.group);
+    if (!layout.decks.length) return;
+    const side = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b))) * R;
+    this.trim = buildDeckTrim(kit, colors[0], loft, { radius: R, ring: RING_RADIUS, collar: [3.1, 3.85], free: (a) => this.pads.every((p) => side(a, p.theta) > PAD_RAIL + 0.3) });
+    this.group.add(this.trim.group);
+  }
+
+  setProsperity(tiers: Map<string, ProsperityTier>): void {
+    this.trim?.setTier(tierLevel(tiers.get(this.layout.decks[0].company) ?? 'seed'));
   }
 
   /** The shared floor goes to sleep first, and then one department after the other. */
@@ -260,7 +284,7 @@ export class Grounds implements Scenery {
     floor.receiveShadow = true;
     this.group.add(floor);
 
-    // Circuit inlays: rings, then traces that jog between radii and end in a pad.
+    // Circuit inlays. The traces outside the rings are finished work: see `CampusGrowth`.
     const g = kit.spec.glowGain;
     const cool = '#2a7fae';
     const b = new Batch();
@@ -269,23 +293,6 @@ export class Grounds implements Scenery {
     line(RING_RADIUS + 0.5, 0.018, 0.75);
     line(R - 0.35, 0.03, 0.9);
     line(R + 0.15, 0.014, 0.5);
-    const r = rng(21);
-    const seg = (a: number, r0: number, r1: number, gain: number) => {
-      const m = (r0 + r1) / 2;
-      b.box('glow', cool, 0.02, 0.003, r1 - r0, { x: Math.sin(a) * m, y: 0.006, z: Math.cos(a) * m, ry: a, gain });
-    };
-    for (let i = 0; i < 84; i++) {
-      const a = (i / 84) * Math.PI * 2;
-      const fade = 0.3 + r() * 0.35;
-      const r1 = R + 0.9 + r() * 5;
-      seg(a, R + 0.15, r1, fade);
-      const da = (r() - 0.5) * 0.16;
-      const span = Math.abs(da);
-      b.add(sector(r1 - 0.01, r1 + 0.01, a + da / 2, span, 10), 'glow', cool, { y: 0.006, gain: fade });
-      const r2 = r1 + 2 + r() * 9;
-      seg(a + da, r1, r2, fade * 0.7);
-      b.cyl('glow', cool, 0.06, 0.06, 0.006, { x: Math.sin(a + da) * r2, y: 0.006, z: Math.cos(a + da) * r2, gain: fade * 1.6 }, 12);
-    }
     for (const w of layout.wings) for (let k = -2; k <= 2; k++) {
       const a = w.theta + k * 0.045;
       const m = (RING_RADIUS + 0.5 + w.inner) / 2;
@@ -305,8 +312,9 @@ export class Grounds implements Scenery {
     this.group.add(b.build(kit.mats));
 
     // Signals that run along the inlays
+    const r = rng(21);
     const tracks = Array.from({ length: 34 }, (_, i) => ({
-      r: i % 3 === 0 ? RING_RADIUS + (i % 2 ? 0.5 : -0.5) : R - 0.35, from: r() * 6.28, dir: r() > 0.5 ? 1 : -1, speed: 0.6 + r() * 1.4, radial: i % 3 === 1, len: 6 + r() * 6,
+      r: i % 3 === 0 ? RING_RADIUS + (i % 2 ? 0.5 : -0.5) : R - 0.35, from: r() * 6.28, dir: r() > 0.5 ? 1 : -1, speed: 0.6 + r() * 1.4,
     }));
     const mesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.045, 8, 6), new THREE.MeshBasicMaterial({ color: kit.glow('#7fdcff', 1.1) }), tracks.length);
     mesh.frustumCulled = false;
@@ -368,26 +376,21 @@ export class Grounds implements Scenery {
   tick(dt: number, time: number): void {
     this.jars.tick(dt);
     this.wave.tick(dt);
+    this.growth.tick(dt);
     this.motes.rotation.y = time * 0.008;
     this.motes.position.y = Math.sin(time * 0.13) * 0.3;
     if (!this.pulses) return;
     const m = new THREE.Matrix4();
     this.pulses.tracks.forEach((t, i) => {
-      if (t.radial) {
-        const k = ((time * t.speed * 0.16 + t.from) % 1 + 1) % 1;
-        const a = (Math.round((t.from / 6.28) * 84) / 84) * Math.PI * 2;
-        const r = t.r + 0.5 + k * t.len * 0.12;
-        m.makeTranslation(Math.sin(a) * r, 0.02, Math.cos(a) * r);
-      } else {
-        const a = t.from + (time * t.speed * t.dir) / t.r;
-        m.makeTranslation(Math.sin(a) * t.r, 0.02, Math.cos(a) * t.r);
-      }
+      const a = t.from + (time * t.speed * t.dir) / t.r;
+      m.makeTranslation(Math.sin(a) * t.r, 0.02, Math.cos(a) * t.r);
       this.pulses!.mesh.setMatrixAt(i, m);
     });
     this.pulses.mesh.instanceMatrix.needsUpdate = true;
   }
 
   dispose(): void {
+    this.growth.dispose();
     this.reflector?.dispose();
   }
 }

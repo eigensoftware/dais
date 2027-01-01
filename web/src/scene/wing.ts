@@ -36,7 +36,17 @@ interface Station {
   /** Hidden until a run ends: a comet that circles the desk, or the light of the desk lamp. */
   flare: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   pulse: { kind: PulseKind; color: THREE.Color; age: number; calm: boolean } | null;
+  /** A clock starts this role (`every:`), so it sleeps in the quiet hours. */
+  scheduled: boolean;
+  /** 1 is asleep: dark screens, and only the small lamp is on. */
+  sleep: number;
+  /** Null for a role that never sleeps. */
+  lamp: { bulb: THREE.MeshBasicMaterial; light: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial> } | null;
 }
+
+/** The light of a desk lamp at night, and the color of screens that sleep. */
+const LAMPLIGHT = '#ffaa48';
+const isScheduled = (a: Agent | undefined) => /\bevery:/.test(a?.config.trigger ?? '');
 
 /** A fold-out desk for one more run of a role. */
 interface Extra {
@@ -80,6 +90,7 @@ export class WingView {
   private folding: Prop;
   private folded = true;
   private hover = 0;
+  private quiet = false;
   highlighted = false;
   /** Where the stat plate stands: on top of the back wall, or over the floor when the wall is down. */
   readonly anchor = new THREE.Vector3();
@@ -253,7 +264,56 @@ export class WingView {
     this.pickables.push(pick);
     this.group.add(g);
     g.updateMatrix();
-    this.stations.push({ key, frame: g.matrix.clone(), screens, maps, pool, on: 0, running: false, flare: this.addFlare(g), pulse: null });
+    const scheduled = isScheduled(wing.agents.find((a) => a.key === key));
+    this.stations.push({ key, frame: g.matrix.clone(), screens, maps, pool, on: 0, running: false, flare: this.addFlare(g), pulse: null, scheduled, sleep: 0, lamp: scheduled ? this.addLamp(g) : null });
+  }
+
+  /** A small lamp on the far corner of the desk, and the light that it throws on the top. */
+  private addLamp(g: THREE.Group): Station['lamp'] {
+    const loft = this.kit.spec.name === 'loft';
+    const metal = loft ? BRASS : '#93a0b4';
+    const b = new Batch();
+    b.cyl('metal', metal, 0.05, 0.06, 0.016, { y: 0.008 }, 18);
+    b.cyl('metal', metal, 0.008, 0.008, 0.34, { x: 0.018, y: 0.18, rz: -0.1 }, 8);
+    b.cyl('satin', loft ? '#5f7f6d' : '#26344a', 0.03, 0.085, 0.09, { x: 0.06, y: 0.36, rz: 0.24 }, 18);
+    const lamp = b.build(this.kit.mats, false);
+    const bulb = new THREE.MeshBasicMaterial();
+    lamp.add(new THREE.Mesh(new THREE.SphereGeometry(0.036, 10, 8).translate(0.07, 0.315, 0), bulb));
+    lamp.position.set(-0.83, DESK_HEIGHT, 0.86);
+    lamp.traverse((o) => o.layers.set(PROP_LAYER));
+    const light = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 0.95).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: this.kit.blob, color: LAMPLIGHT, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
+    light.position.set(-0.28, DESK_HEIGHT + 0.008, 0.82);
+    light.renderOrder = 3;
+    light.visible = false;
+    light.layers.set(PROP_LAYER);
+    g.add(lamp, light);
+    return { bulb, light };
+  }
+
+  /** The quiet hours of this department start or end. `jump` skips the slow change of the light. */
+  setQuiet(quiet: boolean, jump = false): void {
+    this.quiet = quiet;
+    if (jump) for (const s of this.stations) s.sleep = this.asleep(s) ? 1 : 0;
+  }
+
+  private asleep(s: Station): boolean {
+    return this.quiet && s.scheduled && !s.running;
+  }
+
+  /** Turn one desk down to the light of its lamp. It runs after the desk has its daytime light. */
+  private dim(s: Station, dt: number): void {
+    const goal = this.asleep(s) ? 1 : 0;
+    s.sleep = THREE.MathUtils.clamp(s.sleep + Math.sign(goal - s.sleep) * dt * 0.9, Math.min(s.sleep, goal), Math.max(s.sleep, goal));
+    if (!s.lamp) return;
+    const loft = this.kit.spec.name === 'loft';
+    const k = THREE.MathUtils.smoothstep(s.sleep, 0, 1);
+    s.lamp.bulb.color.set(loft ? '#efe3cc' : '#2b3646').lerp(new THREE.Color(LAMPLIGHT).multiplyScalar(loft ? 1.25 : 2.1), k);
+    s.lamp.light.visible = k > 0;
+    s.lamp.light.material.opacity = k * (loft ? 0.42 : 0.5);
+    if (!k) return;
+    s.pool.material.color.lerp(new THREE.Color(LAMPLIGHT), k);
+    s.pool.material.opacity = Math.max(s.pool.material.opacity, k * (loft ? 0.34 : 0.3));
+    for (const m of s.screens) m.material.color.lerp(new THREE.Color('#ffd9ae').multiplyScalar(loft ? 0.15 : 0.12), k);
   }
 
   /** Fold the extra desk of a role out or away. `jump` skips the movement. */
@@ -493,8 +553,9 @@ export class WingView {
   }
 
   /** New snapshot: refresh the walls, the trays, the learnings and the state of each monitor. */
-  update(wing: Wing, agents: Map<string, Agent>): void {
+  update(wing: Wing, agents: Map<string, Agent>, quiet = false): void {
     this.wing = wing;
+    this.quiet = quiet;
     this.board.draw(wing);
     this.notes?.draw(wing);
     for (const s of this.stations) s.running = agents.get(s.key)?.status === 'running';
@@ -615,6 +676,7 @@ export class WingView {
         m.material.color.setScalar((loft ? 0.34 + s.on * 0.8 : 0.1 + s.on * 0.95) * flicker * lift);
         s.maps[k].offset.y -= dt * 0.05 * s.on * (k ? 0.55 : 1);
       });
+      this.dim(s, dt);
     });
   }
 }

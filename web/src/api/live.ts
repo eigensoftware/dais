@@ -1,4 +1,4 @@
-import type { ActionResult, AddTaskBody, DataSource, EdgesResponse, FeedEvent, FireBody, MachineResponse, RunDetail, Series, Settings, Snapshot } from '../types';
+import type { ActionResult, AddTaskBody, DataSource, EdgesResponse, FeedEvent, FireBody, MachineResponse, RunDetail, Series, Settings, ShippedItem, ShippedResponse, Snapshot } from '../types';
 
 const url = (path: string) => `./api/${path}`;
 
@@ -43,14 +43,22 @@ export function isEmptySnapshot(s: Snapshot): boolean {
   return !tasks && !runs;
 }
 
+/** Milliseconds until the next try, when the server did not send the shipped work. */
+const SHIPPED_RETRY = 30_000;
+
 export class LiveSource implements DataSource {
   readonly kind = 'live' as const;
   private es: EventSource | null = null;
   private poll = 0;
   private stopped = false;
+  private done: { items?: ShippedItem[]; key: string; next: number } = { key: '', next: 0 };
 
-  start(onSnapshot: (s: Snapshot) => void, onStatus: (ok: boolean) => void): void {
+  start(receive: (s: Snapshot) => void, onStatus: (ok: boolean) => void): void {
     this.stopped = false;
+    const onSnapshot = (s: Snapshot) => {
+      void this.pullShipped(s);
+      receive(this.done.items ? { ...s, shipped: this.done.items } : s);
+    };
     const es = new EventSource(url('events'));
     this.es = es;
     es.onmessage = (e) => {
@@ -97,6 +105,21 @@ export class LiveSource implements DataSource {
 
   async feed(limit: number): Promise<FeedEvent[]> {
     return (await getJson<{ events: FeedEvent[] }>(`feed?limit=${limit}`)).events ?? [];
+  }
+
+  shipped(limit = 500) { return getJson<ShippedResponse>(`shipped?limit=${limit}`); }
+
+  /** The list is long, so ask for it only when a total changes. The next snapshot carries it. An older server sends no totals. */
+  private async pullShipped(s: Snapshot): Promise<void> {
+    const key = s.projects.map((p) => `${p.name}:${p.shipped_total ?? ''}`).join('|');
+    if (key === this.done.key || Date.now() < this.done.next || !s.projects.some((p) => p.shipped_total !== undefined)) return;
+    this.done.next = Date.now() + SHIPPED_RETRY;
+    try {
+      const { items } = await this.shipped();
+      this.done = { items: items ?? [], key, next: 0 };
+    } catch (err) {
+      console.warn('dais: no shipped work', err);
+    }
   }
 
   async brief(task: string): Promise<string> {

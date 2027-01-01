@@ -1,5 +1,6 @@
 import { parseTs } from './format';
-import type { FeedEvent, Machine, MachineEdge, PendingApproval, ProjectSnapshot, RoleConfig, RunItem, RunningItem, Snapshot, TaskItem } from '../types';
+import { computeProsperity, type ProsperityInfo } from './prosperity';
+import type { FeedEvent, GoalDiagnosis, Machine, MachineEdge, PendingApproval, ProjectSnapshot, RoleConfig, RunItem, RunningItem, Snapshot, TaskItem } from '../types';
 
 /** Everything the 3D world and the HUD derive from a snapshot. Pure functions, no DOM. */
 
@@ -53,6 +54,10 @@ export interface CompanyGroup {
   approvals: PendingApproval[];
   running: number;
   kindSummary: string;
+  goal: GoalDiagnosis | null;
+  /** All work that the company ever finished. */
+  shippedTotal: number;
+  prosperity: ProsperityInfo;
 }
 
 /** The whole portfolio that one workspace runs. */
@@ -164,7 +169,7 @@ export function allTasks(p: ProjectSnapshot): TaskItem[] {
   return Object.values(p.tasks_by_status ?? {}).flat();
 }
 
-export function findTask(c: Company, id: string): { task: TaskItem; wing: Wing } | null {
+export function findTask(c: Company, id: string | undefined): { task: TaskItem; wing: Wing } | null {
   for (const wing of c.wings) {
     const task = allTasks(wing.project).find((t) => t.id === id);
     if (task) return { task, wing };
@@ -263,6 +268,12 @@ function buildWing(p: ProjectSnapshot, snap: Snapshot, company: string): Wing {
 
 const companyOf = (p: ProjectSnapshot, snap: Snapshot) => p.company?.trim() || snap.workspace?.trim() || 'HQ';
 
+/** The same slug as `company_slug` in harness/machine.py. */
+const slugOf = (name: string) => name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+
+/** An older server sends no total. Then only the finished work on the board counts. */
+const shippedOf = (p: ProjectSnapshot) => p.shipped_total ?? p.tasks_by_status?.done?.length ?? 0;
+
 function groupWings(snapshot: Snapshot): CompanyGroup[] {
   // `Nimbus` and `nimbus` are the same company. The first spelling wins.
   const byKey = new Map<string, { name: string; wings: Wing[] }>();
@@ -276,8 +287,10 @@ function groupWings(snapshot: Snapshot): CompanyGroup[] {
   const allApprovals = snapshot.pending_approvals ?? [];
   return [...byKey.values()].map(({ name, wings }, index) => {
     const projSet = new Set(wings.map((w) => w.name));
+    const goal = snapshot.goals?.[slugOf(name)] ?? null;
+    const shippedTotal = wings.reduce((n, w) => n + shippedOf(w.project), 0);
     return {
-      name, index, wings,
+      name, index, wings, goal, shippedTotal, prosperity: computeProsperity(shippedTotal, goal, wings),
       agents: wings.flatMap((w) => w.agents),
       gates: wings.flatMap((w) => w.gates.map((task) => ({ task, project: w.name }))),
       approvals: allApprovals.filter((a) => (a.project && projSet.has(a.project)) || a.company?.toLowerCase() === name.toLowerCase()),

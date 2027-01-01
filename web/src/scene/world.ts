@@ -3,10 +3,10 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { escalationTags, isCalled, silentMinutes, vetoOf, type Agent, type Company, type Transition } from '../model/company';
+import { escalationTags, isCalled, silentMinutes, vetoOf, type Agent, type Company, type Transition, type Wing } from '../model/company';
 import { modelName, parseTs, roleName, sentence } from '../model/format';
 import { isFounderDecision, type Moment } from '../model/moments';
-import type { OverlayMode, ThemeName } from '../types';
+import type { OverlayMode, ShippedItem, ThemeName } from '../types';
 import { neutralCompany, setPrivacyMode as maskSigns } from './board';
 import { Campus } from './campus';
 import { Character, type Mode, type Reaction } from './character';
@@ -24,7 +24,7 @@ import { buildLayout, HUB_RADIUS, layoutKey, OVERFLOW, polar, RING_RADIUS, TERRA
 import { Packets } from './packets';
 import { CompanyPlate, WingPlate } from './plates';
 import { CameraRig, type Drift, type Shot } from './rig';
-import { companyColor, daylight, THEMES } from './themes';
+import { companyColor, daylight, inQuietHours, THEMES } from './themes';
 import { Threads } from './threads';
 import { WingView } from './wing';
 
@@ -33,7 +33,9 @@ export type Selection =
   | { type: 'wing'; project: string }
   | { type: 'company'; company: string }
   | { type: 'task'; task: string }
-  | { type: 'dais' };
+  | { type: 'dais' }
+  /** Only the pointer finds it. A click goes to its company. It has no task on the board, because old work leaves the board. */
+  | { type: 'shipped'; item: ShippedItem; task?: undefined };
 
 export interface WorldEvents {
   onPick(s: Selection | null): void;
@@ -140,6 +142,7 @@ export class World implements Stage {
     container.append(this.renderer.domElement);
     this.rig = new CameraRig(this.renderer.domElement);
     this.rig.camera.layers.enable(PROP_LAYER);
+    this.ray.layers.enable(PROP_LAYER);
     this.rig.reduced = this.reduced.matches;
     this.reduced.addEventListener('change', () => { this.rig.reduced = this.reduced.matches; });
     this.labels = new Labels(labelRoot);
@@ -277,6 +280,10 @@ export class World implements Stage {
     if (s.type === 'dais' || s.type === 'task') {
       return { shot: { target: new THREE.Vector3(0, layout.hubY + 1.15, 0), azimuth: -0.3, polar: 1.1, distance: 15.5, span: 4.1 } };
     }
+    if (s.type === 'shipped') {
+      const owner = this.ownerOf(s.item);
+      return owner && this.shotOf(owner, atDesk);
+    }
     if (s.type === 'company') {
       const d = layout.decks.find((x) => x.company === s.company);
       if (!d) return null;
@@ -342,6 +349,17 @@ export class World implements Stage {
   setDaylightHour(hour: number | null): void {
     this.hour = hour !== null && Number.isFinite(hour) ? hour : null;
     this.applyDaylight();
+    for (const v of this.wings) v.setQuiet(this.quietIn(v.wing), this.reduced.matches);
+  }
+
+  /** The short name for the debug console. */
+  setHour(hour: number | null): void {
+    this.setDaylightHour(hour);
+  }
+
+  /** The server knows its own clock. Only an hour from the debug console goes before it. */
+  private quietIn(w: Wing): boolean {
+    return this.hour !== null ? inQuietHours(w.project.quiet_hours, this.hour) : !!w.project.in_quiet_hours;
   }
 
   /** Only the lamps change. The environment map and the background stay as they are. */
@@ -787,8 +805,12 @@ export class World implements Stage {
     this.fillPlates(company);
     this.wings.forEach((v) => {
       const wing = company.wings.find((w) => w.name === v.wing.name);
-      if (wing) v.update(wing, company.agents);
+      if (!wing) return;
+      v.update(wing, company.agents, this.quietIn(wing));
+      if (jump) v.setQuiet(this.quietIn(wing), true);
     });
+    this.grounds!.setProsperity(new Map(company.companies.map((g) => [g.name, g.prosperity.tier])));
+    this.grounds!.growth.setShipped(company.snapshot.shipped, !jump && !this.reduced.matches, parseTs(company.snapshot.ts) ?? Date.now());
     const waiting = [...company.agents.values()].filter((a) => a.status === 'gate');
     const timers: VetoTimer[] = [];
     for (const [key, c] of this.characters) {
@@ -987,7 +1009,8 @@ export class World implements Stage {
       this.down = null;
       if (!d || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 5 || e.button !== 0) return;
       aim(e);
-      this.events.onPick(d.plate ?? this.hit());
+      const to = d.plate ?? this.hit();
+      this.events.onPick(to?.type === 'shipped' ? this.ownerOf(to.item) : to);
     });
 
     // Labels give their pointer to the canvas. It captures the pointer, so a drag turns the camera and a click still picks the label.
@@ -1015,13 +1038,26 @@ export class World implements Stage {
     root.addEventListener('pointerleave', () => this.setHover(null));
   }
 
+  /** The company that finished this work, when it still has a deck. */
+  private ownerOf(item: ShippedItem): Selection | null {
+    const { companies } = this.company!;
+    const g = companies.find((x) => x.wings.some((w) => w.name === item.project)) ?? companies.find((x) => x.name.toLowerCase() === item.company?.trim().toLowerCase());
+    return g ? { type: 'company', company: g.name } : null;
+  }
+
   private hit(): Selection | null {
     this.ray.setFromCamera(this.pointer, this.rig.camera);
     const targets: THREE.Object3D[] = [...this.characters.values(), ...[...this.extras.values()].map((x) => x.c)].map((c) => c.pick);
     for (const w of this.wings) targets.push(...w.pickables);
     if (this.dais) targets.push(...this.dais.pickables);
     if (this.campus) targets.push(...this.campus.pickables);
-    const hits = this.ray.intersectObjects(targets, false);
+    const growth = this.grounds?.growth;
+    if (growth) targets.push(...growth.pickables);
+    const all = this.ray.intersectObjects(targets, false);
+    // Finished work counts only when nothing stands in front of it.
+    const item = all[0] && growth?.itemAt(all[0]);
+    if (item) return { type: 'shipped', item };
+    const hits = all.filter((h) => !growth?.pickables.includes(h.object));
     const rank = (s: Selection) => ['task', 'agent', 'dais', 'wing', 'company'].indexOf(s.type);
     // The dais volume wraps the dossiers, so a more specific target wins over a nearer wrapper.
     const best = hits.map((h) => h.object.userData as Selection).sort((a, b) => rank(a) - rank(b))[0];
@@ -1104,6 +1140,7 @@ export class World implements Stage {
     this.dais!.hovered = h?.type === 'task' ? h.task : s?.type === 'task' ? s.task : null;
     this.lightEnvoy();
     this.dais!.tick(dt, this.time, calm, this.rig.camera.position);
+    this.grounds!.growth.hovered = h?.type === 'shipped' ? h.item.id : null;
     this.grounds!.tick(dt, calm ? 0 : this.time);
     this.packets!.tick(dt);
     if (this.ambient && this.time > this.nextAmbient) this.ambientPacket();
