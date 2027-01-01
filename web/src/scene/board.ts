@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { allTasks, bandTasks, byPriority, kindLabel, type Wing, type WingKind } from '../model/company';
-import { clock, duration, hash, parseTs, roleName, sentence, words } from '../model/format';
+import { clock, duration, hash, parseTs, roleName, sentence, wingLabel, words } from '../model/format';
 import { canvas, FONT, rng, toTexture } from './textures';
 import type { TaskItem, ThemeName } from '../types';
 
@@ -100,13 +100,14 @@ export class WallBoard {
     this.real = real;
     const wing = hidden ? neutralWing(real) : real;
     const p = wing.project;
+    const title = hidden ? p.name : wingLabel(p.name, wing.company);
     const queued = bandTasks(p, 'QUEUED');
     const archive = wing.kind === 'marketing' ? bandTasks(p, 'ARCHIVE') : [];
     const runs = p.recent_runs.slice(0, 40);
     // Everything that the layouts below draw, and nothing else.
     const brief = (list: TaskItem[]) => [list.length, list.slice(0, 5 + p.running.length).map((t) => [t.id, t.title, t.status])];
     const sig = JSON.stringify([
-      p.name, brief(wing.gates), brief(queued), brief(archive), p.running.map((r) => [r.agent, r.task_id]), runs.map((r) => [r.id, r.status, r.dur_min, r.started_at]),
+      title, brief(wing.gates), brief(queued), brief(archive), p.running.map((r) => [r.agent, r.task_id]), runs.map((r) => [r.id, r.status, r.dur_min, r.started_at]),
     ]);
     if (sig === this.signature && !force) return;
     this.signature = sig;
@@ -135,7 +136,7 @@ export class WallBoard {
       g.fill();
     };
 
-    text(sentence(p.name.replace(/-/g, ' ')), 44, 78, 46, 680);
+    text(title, 44, 78, 46, 680);
     g.fillStyle = this.accent;
     g.fillRect(44, 100, 84, 6);
 
