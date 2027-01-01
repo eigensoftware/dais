@@ -9,7 +9,7 @@ import {
 } from './furniture';
 import { wingSpots, type IdleSpot } from './idle';
 import type { Kit } from './kit';
-import { FRONT_PAD, polar, ROW_GAP, toWorld, type WingLayout } from './layout';
+import { FRONT_PAD, OVERFLOW, polar, ROW_GAP, toWorld, type WingLayout } from './layout';
 
 const TRAY_MAX = 8;
 const BOOKS_MAX = 12;
@@ -38,6 +38,18 @@ interface Station {
   pulse: { kind: PulseKind; color: THREE.Color; age: number; calm: boolean } | null;
 }
 
+/** A fold-out desk for one more run of a role. */
+interface Extra {
+  /** From the frame of the sitter to the frame of the wing, folded out. */
+  frame: THREE.Matrix4;
+  /** From the folded desk to the open one: it comes out of the side of the main desk. */
+  slide: THREE.Vector3;
+  out: boolean;
+  /** 0 is folded away and 1 is open. */
+  on: number;
+}
+const FOLD_TIME = 0.55;
+
 /** A step of a live run, or how the run ended. */
 export type PulseKind = 'step' | 'ok' | 'failed' | 'capped';
 const PULSE_TIME: Record<PulseKind, number> = { step: 0.9, ok: 1.5, failed: 1.7, capped: 2.2 };
@@ -64,6 +76,9 @@ export class WingView {
   private trayKey = '';
   private books: { prop: Prop; at: THREE.Matrix4; cover: MatKey; pitch: number } | null = null;
   private bookCount = -1;
+  private extras = new Map<string, Extra[]>();
+  private folding: Prop;
+  private folded = true;
   private hover = 0;
   highlighted = false;
   /** Where the stat plate stands: on top of the back wall, or over the floor when the wall is down. */
@@ -119,8 +134,9 @@ export class WingView {
     const seed = hash(wing.name);
     const cornerX = (r: number) => r * Math.tan(span / 2) - 0.75;
     for (const s of [-1, 1]) {
-      const zc = outer - 2.4;
-      fixed.at({ x: s * cornerX(zc), y: platform, z: zc, ry: s * 0.4 }, () => fig(fixed, kit, (seed % 97) + s + 2, loft ? 1.75 : 1.45));
+      // With a single row, this corner is where the fold-out desks go, so the plant stands farther back.
+      const zc = outer - (layout.rows > 1 ? 2.4 : 1.85);
+      fixed.at({ x: s * (cornerX(zc) + (layout.rows > 1 ? 0 : 0.35)), y: platform, z: zc, ry: s * 0.4 }, () => fig(fixed, kit, (seed % 97) + s + 2, loft ? 1.75 : 1.45));
     }
     if (wing.agents.length <= 2 && layout.rows > 1) {
       // A small team leaves its second row free: give it a meeting spot.
@@ -141,6 +157,16 @@ export class WingView {
     const room = layout.stations.length * TRAY_MAX;
     this.trays = { sheet: new Prop(kit, sheet, room), mark: new Prop(kit, mark, room), pitch };
     this.group.add(this.trays.sheet.group, this.trays.mark.group);
+
+    this.folding = new Prop(kit, foldingDesk(kit, this.accent), layout.stations.length * OVERFLOW);
+    for (const m of this.folding.group.children) m.castShadow = m.receiveShadow;
+    this.group.add(this.folding.group);
+    for (const st of layout.stations) {
+      this.extras.set(st.key, st.overflow.map((spot) => ({
+        frame: new THREE.Matrix4().makeRotationY(spot.yaw).setPosition(spot.pos.clone().sub(layout.origin)),
+        slide: st.spot.pos.clone().sub(spot.pos).multiplyScalar(0.6), out: false, on: 0,
+      })));
+    }
 
     this.buildWall(variant, cornerX(outer - 0.8));
     this.group.add(this.wall);
@@ -228,6 +254,39 @@ export class WingView {
     this.group.add(g);
     g.updateMatrix();
     this.stations.push({ key, frame: g.matrix.clone(), screens, maps, pool, on: 0, running: false, flare: this.addFlare(g), pulse: null });
+  }
+
+  /** Fold the extra desk of a role out or away. `jump` skips the movement. */
+  deploy(key: string, seat: number, out: boolean, jump: boolean): void {
+    const e = this.extras.get(key)?.[seat];
+    if (!e || (e.out === out && !jump)) return;
+    e.out = out;
+    if (jump) e.on = out ? 1 : 0;
+    this.folded = false;
+  }
+
+  /** Only the desks that are out take a slot, so a department without them costs no draw call. */
+  private fold(dt: number): void {
+    if (this.folded) return;
+    this.folded = true;
+    const loft = this.kit.spec.name === 'loft';
+    const m = new THREE.Matrix4();
+    const t = new THREE.Matrix4();
+    const white = new THREE.Color('#ffffff');
+    let n = 0;
+    for (const e of [...this.extras.values()].flat()) {
+      const goal = e.out ? 1 : 0;
+      e.on = THREE.MathUtils.clamp(e.on + Math.sign(goal - e.on) * (dt / FOLD_TIME), Math.min(e.on, goal), Math.max(e.on, goal));
+      if (e.on !== goal) this.folded = false;
+      if (!e.on) continue;
+      const k = THREE.MathUtils.smootherstep(e.on, 0, 1);
+      // The trestle slides out of the main desk. The light panel opens from its middle, and then it rises.
+      const [wide, high] = loft ? [0.35 + k * 0.65, Math.min(1, k * 2)] : [Math.min(1, k * 1.7), 0.05 + 0.95 * Math.max(0, k * 1.7 - 0.7)];
+      m.copy(e.frame).multiply(t.makeScale(Math.max(0.01, wide), Math.max(0.01, high), 1));
+      if (loft) m.premultiply(t.makeTranslation(e.slide.clone().multiplyScalar(1 - k)));
+      this.folding.set(n++, m, white);
+    }
+    this.folding.commit(n);
   }
 
   /** All desks share one shape, and a hidden mesh costs no draw call. */
@@ -542,6 +601,7 @@ export class WingView {
       }
     } else mat.opacity = Math.min(1, mat.opacity + dt * 5);
 
+    this.fold(dt);
     this.hover += ((this.highlighted ? 1 : 0) - this.hover) * Math.min(1, dt * 10);
     this.border.color.copy(loft ? new THREE.Color(this.accent) : this.kit.glow(this.accent, 0.62)).multiplyScalar(1 + this.hover * (loft ? 0.35 : 1.1));
 
@@ -557,6 +617,41 @@ export class WingView {
       });
     });
   }
+}
+
+/** Narrower than a workstation. Origin at the sitter, who faces +z. */
+function foldingDesk(kit: Kit, accent: string): Batch {
+  const b = new Batch();
+  const [y, z] = [DESK_HEIGHT, 0.66];
+  if (kit.spec.name === 'loft') {
+    b.box('wood', WOOD, 1.04, 0.04, 0.5, { y: y - 0.02, z }, 0.014);
+    for (const s of [-1, 1]) {
+      // Two crossed legs and a foot on each side
+      for (const k of [-1, 1]) b.box('wood', WALNUT, 0.035, 0.8, 0.045, { x: s * 0.42, y: (y - 0.04) / 2, z, rx: k * 0.5 }, 0.008);
+      b.box('wood', WALNUT, 0.045, 0.035, 0.44, { x: s * 0.42, y: y - 0.06, z }, 0.008);
+    }
+    b.box('wood', WALNUT, 0.84, 0.03, 0.03, { y: 0.37, z }, 0.008);
+    b.box('wood', '#e9dcc4', 0.42, 0.015, 0.27, { y: y + 0.008, z: z - 0.02 }, 0.005);
+    b.at({ y: y + 0.012, z: z + 0.12, rx: 0.24 }, () => {
+      b.box('wood', '#e9dcc4', 0.42, 0.28, 0.014, { y: 0.14 }, 0.005);
+      b.box('glow', '#35567a', 0.385, 0.245, 0.003, { y: 0.14, z: -0.009 });
+      for (let i = 0; i < 5; i++) b.box('glow', i % 2 ? '#dbe8f5' : accent, 0.12 + ((i * 5) % 4) * 0.045, 0.014, 0.003, { x: 0.07 - ((i * 3) % 4) * 0.02, y: 0.225 - i * 0.042, z: -0.0115 });
+    });
+  } else {
+    const g = kit.spec.glowGain;
+    b.box('glass', '#a8e2ff', 1.06, 0.026, 0.5, { y: y - 0.013, z }, 0.01);
+    for (const s of [-1, 1]) {
+      b.box('metal', '#93a0b4', 1.08, 0.022, 0.022, { y: y - 0.013, z: z + s * 0.25 }, 0.006);
+      b.box('metal', '#3a4657', 0.05, y - 0.03, 0.3, { x: s * 0.44, y: (y - 0.03) / 2, z, rz: -s * 0.1 }, 0.012);
+    }
+    b.box('glow', accent, 1.02, 0.01, 0.01, { y: y - 0.032, z: z + 0.262, gain: g });
+    b.box('glow', accent, 0.4, 0.004, 0.11, { y: y + 0.006, z: z - 0.1, gain: 0.45 });
+    // A thin panel of light with a few lines on it, for the screen
+    b.box('glass', '#a8e2ff', 0.6, 0.34, 0.008, { y: y + 0.28, z: z + 0.18 });
+    b.box('glow', accent, 0.6, 0.008, 0.012, { y: y + 0.1, z: z + 0.18, gain: g });
+    for (let i = 0; i < 6; i++) b.box('glow', i % 3 ? accent : '#dff3ff', 0.16 + ((i * 5) % 4) * 0.07, 0.014, 0.004, { x: 0.1 - ((i * 3) % 4) * 0.025, y: y + 0.4 - i * 0.046, z: z + 0.173, gain: 0.75 });
+  }
+  return b.at({ y: -0.045 }, () => stool(b, kit, kit.spec.name === 'loft' ? accent : '#33425a'));
 }
 
 /** An arc on the floor that fades out behind its head. The fade is in the vertex color, for additive light. */

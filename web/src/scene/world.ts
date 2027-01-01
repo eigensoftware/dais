@@ -16,11 +16,13 @@ import { Grounds, type Scenery } from './grounds';
 import { hubSpots, IdleLife } from './idle';
 import { Kit } from './kit';
 import { Labels } from './labels';
-import { buildLayout, HUB_RADIUS, layoutKey, polar, RING_RADIUS, TERRACE, WAIT_RADIUS, type Layout, type Spot } from './layout';
+import { LaunchDay } from './launch';
+import { buildLayout, HUB_RADIUS, layoutKey, OVERFLOW, polar, RING_RADIUS, TERRACE, WAIT_RADIUS, type Layout, type Spot } from './layout';
 import { Packets } from './packets';
 import { CompanyPlate, WingPlate } from './plates';
 import { CameraRig } from './rig';
 import { companyColor, THEMES } from './themes';
+import { Threads } from './threads';
 import { WingView } from './wing';
 
 export type Selection =
@@ -48,6 +50,9 @@ const SILENT = [10, 45];
 const STEP_FORWARD = 0.36;
 const RESULTS: Record<string, Reaction> = { 'run-ok': 'ok', 'run-failed': 'failed', capped: 'capped' };
 
+/** Somebody who works on one more run of a role, at a fold-out desk. */
+interface Extra { c: Character; seat: Spot; door: Spot; leaving: boolean; grown: number }
+
 export class World {
   readonly rig: CameraRig;
   private renderer: THREE.WebGLRenderer;
@@ -61,6 +66,10 @@ export class World {
   private layout: Layout | null = null;
   private wings: WingView[] = [];
   private characters = new Map<string, Character>();
+  /** By `<agent key>#<seat>`. They come and go with their runs. */
+  private extras = new Map<string, Extra>();
+  private launch: LaunchDay | null = null;
+  private threads: Threads | null = null;
   private desks = new Map<string, Spot>();
   private waits = new Map<string, Spot>();
   private idle = new IdleLife();
@@ -144,6 +153,13 @@ export class World {
       this.dais?.founder.decide(decision.kind as Gesture, at, this.reduced.matches);
     }
     this.playRuns(moments);
+    this.launch?.sync(company, moments, false);
+    if (!this.reduced.matches && moments.some((m) => m.kind === 'tick')) this.grounds?.beat();
+  }
+
+  /** For the debug console: one whole launch, or with `failed` one that comes back. */
+  testLaunch(company?: string, outcome?: 'shipped' | 'failed', cargo?: number): string | null {
+    return this.launch?.testLaunch(company, outcome, cargo) ?? null;
   }
 
   /** The middle of the company deck, or of the department when there is only one deck. */
@@ -371,11 +387,20 @@ export class World {
       this.stage.add(c.group);
       this.addPill(c);
     }
+    this.extras.clear();
+    this.launch = new LaunchDay(this.kit, {
+      characters: this.characters, idle: this.idle, layout, colors,
+      celebrate: (name) => this.campus?.celebrate(name), sparkle: () => this.quality > 0,
+    });
+    const seats = new Map(layout.wings.flatMap((w) => w.stations.map((s) => [s.key, s] as const)));
+    this.threads = new Threads(this.kit, ({ key, seat }) => { const s = seats.get(key); return (seat ? s?.overflow[seat - 1] : s?.spot) ?? null; });
+    this.stage.add(this.launch.group, this.threads.group);
     this.companyOf = new Map(company.wings.map((w) => [w.name, w.company]));
     this.idle.stage([...this.wings.flatMap((w) => w.idleSpots()), ...(this.campus?.idleSpots() ?? []), ...hubSpots(layout)], layout.campus, company.agents);
     this.detailed.clear();
     this.addPlates(company);
     this.sync(true);
+    this.launch.sync(company, [], true);
     for (const [key, c] of this.characters) {
       const before = old.get(key);
       if (before) c.adopt(before);
@@ -453,15 +478,15 @@ export class World {
   }
 
   // ------------------------------------------------------------------ labels
-  private addPill(c: Character): void {
+  private addPill(c: Character, id = c.agent.key, shown = () => true): void {
     const el = document.createElement('button');
     el.className = 'pill';
     el.type = 'button';
     el.tabIndex = -1;
     el.innerHTML = '<span class="pill-top"><i class="pill-dot"></i><b></b><em></em></span><span class="pill-act"></span>';
     this.target(el, { type: 'agent', key: c.agent.key });
-    this.labels.set(c.agent.key, el, { anchor: () => c.anchor, visible: () => this.pillVisible(c), drop: true });
-    this.fillPill(c, el);
+    this.labels.set(id, el, { anchor: () => c.anchor, visible: () => shown() && this.pillVisible(c), drop: true });
+    this.fillPill(c, id, el);
   }
 
   /** The founder's name, a card for each company and a plate for each department. */
@@ -547,11 +572,11 @@ export class World {
     return this.wings.some((w) => w.wing.name === project && this.detailed.has(w.wing.company));
   }
 
-  private fillPill(c: Character, el?: HTMLElement): void {
+  private fillPill(c: Character, id = c.agent.key, el?: HTMLElement): void {
     const a = c.agent;
-    const node = el ?? this.pills.get(a.key);
+    const node = el ?? this.pills.get(id);
     if (!node) return;
-    this.pills.set(a.key, node);
+    this.pills.set(id, node);
     const [name, badge, act] = [node.querySelector('b')!, node.querySelector('em')!, node.querySelector<HTMLElement>('.pill-act')!];
     const text = pillText(a);
     node.dataset.status = a.status;
@@ -588,7 +613,7 @@ export class World {
       if (agent.status !== c.agent.status && (agent.status === 'running' || agent.status === 'gate')) c.settle();
       c.agent = agent;
       const quiet = agent.status === 'running' && agent.run ? silentMinutes(agent.run, company.snapshot.ts) : 0;
-      c.silence = quiet < SILENT[0] ? 0 : THREE.MathUtils.mapLinear(Math.min(quiet, SILENT[1]), SILENT[0], SILENT[1], 0.1, 1);
+      c.silence = silenceOf(quiet);
       this.fillPill(c);
       const [spot, mode] = this.placeFor(agent, waiting, jump);
       const timer = agent.status === 'gate' ? this.vetoTimer(c, spot) : null;
@@ -598,10 +623,78 @@ export class World {
       else if (this.behind.get(c.spot) !== spot) c.go(spot, mode);
     }
     this.dais!.setTimers(timers);
+    this.seatExtras(company, jump);
+    this.threads!.update(company);
+    this.grounds!.rest(company.snapshot.watch?.state === 'paused', jump || this.reduced.matches);
+  }
+
+  /** One more person for each run of a role after the first one. */
+  private seatExtras(company: Company, jump: boolean): void {
+    const now = jump || this.reduced.matches;
+    for (const view of this.wings) for (const st of view.layout.stations) {
+      const agent = company.agents.get(st.key);
+      for (let i = 0; agent && i < OVERFLOW; i++) {
+        const run = agent.runsLive?.[i + 1] ?? null;
+        const id = `${st.key}#${i + 1}`;
+        let x = this.extras.get(id);
+        view.deploy(st.key, i, !!run, now);
+        if (!run) {
+          if (!x) continue;
+          x.leaving = true;
+          x.c.agent = { ...x.c.agent, status: 'idle', run: null, activity: '', pendingApproval: null };
+          x.c.silence = 0;
+          x.c.go(x.door, 'stand');
+          continue;
+        }
+        const waits = run.pending_approval ?? null;
+        const mine: Agent = {
+          ...agent, run, status: waits ? 'gate' : 'running', activity: run.activity || '', taskId: run.task_id ?? null,
+          model: run.model || agent.model, provider: run.provider || agent.provider, pendingApproval: waits, gateTasks: [],
+        };
+        if (!x) {
+          const seat = st.overflow[i];
+          const out = seat.exit[seat.exit.length - 1];
+          const door: Spot = { ...seat, pos: out, yaw: seat.theta, sit: false, exit: [out] };
+          const entry: Extra = (x = { c: new Character(mine, seat, this.kit, view.accent, undefined, i + 1), seat, door, leaving: false, grown: now ? 1 : 0 });
+          this.extras.set(id, entry);
+          this.stage.add(x.c.group);
+          x.c.place(now ? seat : door, now ? 'type' : 'stand');
+          this.addPill(x.c, id, () => this.extras.get(id) === entry && !entry.leaving);
+        }
+        x.leaving = false;
+        x.c.agent = mine;
+        x.c.silence = silenceOf(silentMinutes(run, company.snapshot.ts));
+        this.fillPill(x.c, id);
+        x.c.go(x.seat, waits ? 'sit' : 'type');
+      }
+    }
+  }
+
+  /** People at the fold-out desks grow in at the plaza, and there they go again. */
+  private tickExtras(dt: number, calm: boolean, camera: THREE.Vector3 | null): void {
+    const { hovered: h, selection: s } = this;
+    for (const [id, x] of this.extras) {
+      const { c } = x;
+      const key = c.agent.key;
+      c.highlight = h?.type === 'agent' && h.key === key;
+      c.selected = s?.type === 'agent' && s.key === key;
+      c.notice = c.highlight ? camera : null;
+      const gone = x.leaving && (calm || !c.walking);
+      x.grown = THREE.MathUtils.clamp(x.grown + (gone ? -dt : dt) * (calm ? 1000 : 2.5), 0, 1);
+      c.group.scale.setScalar(Math.max(0.001, x.grown));
+      c.tick(dt, this.time, calm);
+      if (!gone || x.grown > 0) continue;
+      this.extras.delete(id);
+      this.stage.remove(c.group);
+      c.dispose();
+    }
   }
 
   private placeFor(a: Agent, waiting: Agent[], jump: boolean): [Spot, Mode] {
     const desk = this.desks.get(a.key)!;
+    // Spectators of a launch stay at the rail until work calls them.
+    const rail = this.launch?.place(a);
+    if (rail) return rail;
     if (a.status === 'idle' || a.status === 'cooling') return this.idle.place(a, this.companyOf.get(a.project) ?? '', jump);
     // Work or a decision ends the idle routine at once.
     this.idle.release(a.key);
@@ -722,7 +815,7 @@ export class World {
 
   private hit(): Selection | null {
     this.ray.setFromCamera(this.pointer, this.rig.camera);
-    const targets: THREE.Object3D[] = [...this.characters.values()].map((c) => c.pick);
+    const targets: THREE.Object3D[] = [...this.characters.values(), ...[...this.extras.values()].map((x) => x.c)].map((c) => c.pick);
     for (const w of this.wings) targets.push(...w.pickables);
     if (this.dais) targets.push(...this.dais.pickables);
     if (this.campus) targets.push(...this.campus.pickables);
@@ -778,6 +871,8 @@ export class World {
       c.notice = rested && c.highlight ? this.rig.camera.position : null;
       c.tick(dt, this.time, calm);
     }
+    this.tickExtras(dt, calm, rested ? this.rig.camera.position : null);
+    this.launch!.tick(dt, this.time, calm);
     for (const w of this.wings) {
       const name = w.wing.name;
       w.highlighted = (h?.type === 'wing' && h.project === name) || (s?.type === 'wing' && s.project === name);
@@ -804,6 +899,8 @@ export class World {
     this.haze();
     this.rig.camera.updateMatrixWorld();
     this.updateDetail();
+    this.threads!.aim(this.detailed, s?.type === 'task' ? s.task : null);
+    this.threads!.tick(dt, this.time, calm);
     const { left, right } = this.rig.covered;
     // The company switcher takes a second row at the top. The dock takes one at the bottom.
     this.labels.tick(dt, this.rig.camera, this.size, { left: left + 8, right: this.size.w - right - 8, top: (this.campus ? 114 : 66) + this.headroom, bottom: this.size.h - 62 });
@@ -856,6 +953,9 @@ export class World {
 
 /** An angle in the range from -PI to PI. */
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+
+/** From 0 to 1, for the minutes that a run gave no sign of life. */
+const silenceOf = (minutes: number) => (minutes < SILENT[0] ? 0 : THREE.MathUtils.mapLinear(Math.min(minutes, SILENT[1]), SILENT[0], SILENT[1], 0.1, 1));
 
 function pillText(a: Agent): string {
   if (a.pendingApproval) return a.pendingApproval.kind === 'command' ? 'Needs command approval' : 'Needs permission in T3';

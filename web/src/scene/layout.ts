@@ -26,6 +26,16 @@ const LOUNGE_SPAN = 0.74;
 const MAX_SPAN = 1.32;
 /** Free arc on a company deck, for the bridge, the pocket lounge and the garden. */
 const FREE_SPAN = 1.95;
+/** Extra characters that one role can have at work at the same time. */
+export const OVERFLOW = 2;
+export const PAD_RADIUS = 1.35;
+/** How far the middle of a pad stands outside the rim. */
+const PAD_OUT = 0.75;
+const PAD_TOP = 0.08;
+/** From the middle of a pad to the handrail, and to the people behind it. */
+export const PAD_RAIL = 1.62;
+const PAD_CROWD = 1.98;
+export const CROWD = 6;
 export const ROW_GAP = 2.5;
 export const FRONT_PAD = 1.65;
 const BACK_PAD = 1.65;
@@ -55,6 +65,20 @@ export interface StationLayout {
   /** In the frame of the wing. */
   local: { x: number; z: number; yaw: number };
   spot: Spot;
+  /** Fold-out seats for more runs of the same role: on the side of the wall first, then on the side of the aisle. */
+  overflow: Spot[];
+}
+
+/** Where a release waits and takes off. It stands on the outer rim of a deck. */
+export interface LaunchPad {
+  company: string;
+  index: number;
+  /** Middle of the top. */
+  pos: THREE.Vector3;
+  /** Direction from the deck center to the pad. */
+  theta: number;
+  /** Places for spectators, in an arc at the handrail on the side of the deck. */
+  rail: Spot[];
 }
 
 export interface WingLayout {
@@ -96,6 +120,8 @@ export interface Layout {
   hubY: number;
   hubRing: Ring;
   lounge: { theta: number; span: number; inner: number; outer: number; spots: Spot[] };
+  /** One per deck, in the same order. */
+  pads: LaunchPad[];
   radius: number;
 }
 
@@ -131,10 +157,18 @@ function placeWings(g: CompanyGroup, o: { ring: Ring; free: number; floor: numbe
       const z = inner + FRONT_PAD + Math.floor(k / 2) * ROW_GAP;
       const x = side * THREE.MathUtils.clamp(z * Math.tan(half) - 1.7, 1.75, 2.9);
       const yaw = Math.PI + 0.42 * side;
-      const back = { x: x - Math.sin(yaw) * 0.85, z: z - Math.cos(yaw) * 0.85 };
+      const [fx, fz] = [Math.sin(yaw), Math.cos(yaw)];
+      const back = { x: x - fx * 0.85, z: z - fz * 0.85 };
+      const out = [at(0, back.z), at(0, inner + 0.3), polar(theta, ring.r).add(origin)];
+      // One step behind the main desk and to the side of it. This is the only floor that the next row and the corner plant leave free.
+      const seat = (away: number, behind: number, exit: (z: number) => THREE.Vector3[]): Spot => {
+        const [sx, sz] = [x - away * side * fz - behind * fx, z + away * side * fx - behind * fz];
+        return { pos: at(sx, sz), yaw: yaw + theta, sit: true, theta, ring, exit: exit(sz) };
+      };
       return {
         key: a.key, role: a.role, local: { x, z, yaw },
-        spot: { pos: at(x, z), yaw: yaw + theta, sit: true, theta, ring, exit: [at(back.x, back.z), at(0, back.z), at(0, inner + 0.3), polar(theta, ring.r).add(origin)] },
+        spot: { pos: at(x, z), yaw: yaw + theta, sit: true, theta, ring, exit: [at(back.x, back.z), ...out] },
+        overflow: [seat(0.92, 0.95, () => [at(back.x, back.z), ...out]), seat(-0.95, 0.9, (sz) => [at(0, sz), ...out.slice(1)])],
       };
     });
     return { name: w.name, origin, theta, span: half * 2, inner, outer, platform, rows, stations, center: polar(theta, (inner + outer) / 2).add(origin) };
@@ -176,7 +210,7 @@ function singleLayout(c: Company, platform: number): Layout {
   const lounge = mainLounge(hubRing, outer);
   const radius = outer + 1.1;
   return {
-    key: layoutKey(c), campus: false, wings, hubY: 0, hubRing, lounge, radius,
+    key: layoutKey(c), campus: false, wings, hubY: 0, hubRing, lounge, radius, pads: g ? [singlePad(g.name, hubRing, radius)] : [],
     decks: g ? [{ company: g.name, index: 0, origin: hubRing.origin, theta: Math.PI, radius, inner, outer, ring: hubRing, wings, lounge, free: [] }] : [],
   };
 }
@@ -247,8 +281,45 @@ function campusLayout(c: Company, platform: number): Layout {
   });
   return {
     key: layoutKey(c), campus: true, decks, wings: decks.flatMap((d) => d.wings), hubY: HUB_HEIGHT, hubRing,
-    lounge: mainLounge(hubRing, 0), radius: Math.max(...decks.map((d) => d.origin.length() + d.radius)),
+    pads: campusPads(decks), lounge: mainLounge(hubRing, 0), radius: Math.max(...decks.map((d) => d.origin.length() + d.radius)),
   };
+}
+
+/** `way` is the walk from the handrail to the ring, in world space. */
+function launchPad(company: string, index: number, ring: Ring, radius: number, theta: number, way: THREE.Vector3[]): LaunchPad {
+  const pos = polar(theta, radius + PAD_OUT, PAD_TOP).add(ring.origin);
+  const rail = Array.from({ length: CROWD }, (_, i): Spot => {
+    const b = (i - (CROWD - 1) / 2) * 0.4;
+    return { pos: polar(theta + Math.PI + b, PAD_CROWD).add(pos).setY(ring.origin.y), yaw: theta + b, sit: false, theta, ring, exit: way.map((p) => p.clone()) };
+  });
+  return { company, index, pos, theta, rail };
+}
+
+/** The only deck: in front of the lounge, beside the espresso bar. */
+function singlePad(company: string, ring: Ring, radius: number): LaunchPad {
+  const way = [[-3.4, 11.2], [-3.45, 9.6], [-3.2, 8.6], [-2, 7.2]].map(([x, z]) => new THREE.Vector3(x, 0, z));
+  return launchPad(company, 0, ring, radius, -0.2, [...way, polar(-0.27, ring.r)]);
+}
+
+/** On a campus: on the free arc beside the bridge, on the side that the camera sees better, and clear of the neighbours. */
+function campusPads(decks: DeckLayout[]): LaunchPad[] {
+  const pads: LaunchPad[] = [];
+  for (const d of decks) {
+    const door = d.theta + Math.PI;
+    const options = d.free.map(({ side, from, to }) => {
+      const edge = Math.abs((side < 0 ? from : to) - door);
+      const theta = door + side * Math.min(edge - 0.24, 0.95);
+      // Walk along the rim to the gap beside the first department, and there straight to the plaza. No plants stand in that gap.
+      const gap = door + side * (edge - 0.06);
+      const steps = Math.max(1, Math.ceil(Math.abs(gap - theta) / 0.3));
+      const rim = Array.from({ length: steps }, (_, i) => polar(theta + ((gap - theta) * (i + 1)) / steps, d.radius - 0.6).add(d.origin));
+      const pad = launchPad(d.company, d.index, d.ring, d.radius, theta, [...rim, polar(gap, d.ring.r).add(d.origin)]);
+      const room = Math.min(...decks.filter((x) => x !== d).map((x) => x.origin.distanceTo(pad.pos) - x.radius), ...pads.map((x) => x.pos.distanceTo(pad.pos) - PAD_RADIUS));
+      return { pad, free: room > PAD_RADIUS + 0.25 ? 1 : 0, front: Math.cos(theta) };
+    });
+    pads.push(options.sort((a, b) => b.free - a.free || b.front - a.front)[0].pad);
+  }
+  return pads;
 }
 
 const angleOn = (ring: Ring, p: THREE.Vector3) => Math.atan2(p.x - ring.origin.x, p.z - ring.origin.z);

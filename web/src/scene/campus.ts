@@ -7,11 +7,12 @@ import { Batch, boxUv, sector, sectorSlab } from './batch';
 import { companyPlate } from './board';
 import { ringGlow } from './dais';
 import { BRASS, fig, hedge, PLASTER, roundTable, sofa, WALNUT, WOOD } from './furniture';
-import { dust, loungeFurniture, polishedFloor, type Scenery } from './grounds';
+import { dust, FloorWave, loungeFurniture, polishedFloor, WAVE_Y, type Scenery, type WavePatch } from './grounds';
 import { deckSpots, type IdleSpot } from './idle';
 import { QuotaJars } from './jars';
 import type { Kit } from './kit';
-import { BRIDGE_WIDTH, gardenPlots, HUB_HEIGHT, HUB_RADIUS, PLAZA_RING, pocketZ, polar, TERRACE, type DeckLayout, type Layout } from './layout';
+import { buildPad } from './launch';
+import { BRIDGE_WIDTH, gardenPlots, HUB_HEIGHT, HUB_RADIUS, PAD_RADIUS, PLAZA_RING, pocketZ, polar, TERRACE, type DeckLayout, type LaunchPad, type Layout } from './layout';
 import { buildMonument, emblemOf, type Monument } from './monuments';
 import { rng } from './textures';
 import type { T3UsageSnapshot } from '../types';
@@ -20,6 +21,7 @@ import type { T3UsageSnapshot } from '../types';
 const GROUND = { obsidian: -1.7, loft: -3.3 };
 const GOLD = '#ffbe55';
 const CARRIERS = 7;
+const SPILL = 0.34;
 
 interface Deck {
   layout: DeckLayout;
@@ -27,16 +29,20 @@ interface Deck {
   /** Beacon, plaza ring and bridge lights share it, so the whole path tells the status. */
   status: THREE.MeshBasicMaterial;
   halo: THREE.MeshBasicMaterial;
+  /** Light from under the deck. Only the dark theme has it. */
+  spill: THREE.MeshBasicMaterial | null;
   monument: Monument;
   plate: THREE.Mesh;
-  /** Half of the arc that the name covers. */
-  plateHalf: number;
   path: THREE.CurvePath<THREE.Vector3>;
   length: number;
   gates: number;
   running: number;
   level: number;
   hover: number;
+  /** 1 at a launch, and then it fades. */
+  cheer: number;
+  /** Angles that the name keeps clear of, with half of the arc that each one needs. */
+  blocked: { at: number; half: number }[];
 }
 
 /** The portfolio: the founder's hub in the middle, one deck per company and the bridges between them. */
@@ -49,6 +55,8 @@ export class Campus implements Scenery {
   private motes: THREE.Points;
   private carriers: THREE.InstancedMesh;
   private jars: QuotaJars;
+  private wave: FloorWave;
+  readonly pads: LaunchPad[];
   highlighted: string | null = null;
 
   constructor(private kit: Kit, layout: Layout, colors: string[]) {
@@ -56,6 +64,7 @@ export class Campus implements Scenery {
     this.land(layout, loft);
     this.jars = new QuotaJars(kit);
     this.hub(layout, loft);
+    this.pads = layout.pads;
     const halo = ringGlow();
     for (const d of layout.decks) this.decks.push(this.deck(d, colors[d.index], halo, loft));
 
@@ -72,6 +81,42 @@ export class Campus implements Scenery {
     this.carriers.frustumCulled = false;
     for (let i = 0; i < this.carriers.count; i++) this.carriers.setColorAt(i, new THREE.Color());
     this.group.add(this.carriers);
+
+    this.wave = this.floorWave(layout, loft);
+    this.group.add(this.wave.mesh);
+  }
+
+  /** The plain, the hub with its terrace, and all decks with their departments. Each deck sleeps as one. */
+  private floorWave(layout: Layout, loft: boolean): FloorWave {
+    const R = layout.radius;
+    const ring = (r0: number, r1: number, y: number, order: number, inlay = false): WavePatch => ({ geo: sector(r0, r1, 0, Math.PI * 2, 112).translate(0, y, 0), order, inlay });
+    const patches: WavePatch[] = [
+      ring(HUB_RADIUS, loft ? R + 2.5 : R + 9, GROUND[this.kit.spec.name] + 0.03, -1),
+      ring(2.4, HUB_RADIUS, HUB_HEIGHT + WAVE_Y, -1),
+      { geo: terraceShape().translate(0, HUB_HEIGHT + WAVE_Y, 0), order: -1 },
+    ];
+    if (loft) patches.push(ring(HUB_RADIUS - 0.45, HUB_RADIUS - 0.35, HUB_HEIGHT + WAVE_Y + 0.003, -1, true));
+    layout.decks.forEach((d, i) => {
+      const on = (p: WavePatch): WavePatch => ({ ...p, geo: p.geo.translate(d.origin.x, 0, d.origin.z) });
+      patches.push(on(ring(0, d.radius - 0.02, WAVE_Y, i)));
+      for (const w of d.wings) patches.push(on({ geo: sector(w.inner, w.outer, w.theta, w.span).translate(0, w.platform + WAVE_Y, 0), order: i }));
+      if (loft) for (const r of [PLAZA_RING - 0.42, PLAZA_RING + 0.42, d.radius - 0.45]) patches.push(on(ring(r - 0.05, r + 0.05, WAVE_Y + 0.003, -1, true)));
+    });
+    return new FloorWave(this.kit, patches, 2.4, loft ? R + 2 : R + 8);
+  }
+
+  beat(): void {
+    this.wave.beat();
+  }
+
+  rest(asleep: boolean, jump: boolean): void {
+    this.wave.rest(asleep, jump);
+  }
+
+  /** The monument of a company beats while its release goes up. */
+  celebrate(company: string): void {
+    const d = this.decks.find((x) => x.layout.company === company);
+    if (d) d.cheer = 1;
   }
 
   // ------------------------------------------------------------------ land
@@ -250,7 +295,9 @@ export class Campus implements Scenery {
         for (const s of [-1, 1]) b.box('fabric', '#fbf3e4', 0.06, 0.018, len, { x: s * 0.52, y: 0.0095, z: walk });
       } else for (const s of [-1, 0, 1]) b.box('glow', accent, s ? 0.03 : 0.015, 0.004, len, { x: s * 0.72, y: 0.008, z: walk, gain: s ? 1.1 : 0.6 });
     });
-    this.garden(b, d, accent, loft);
+    const pad = this.pads[d.index];
+    this.garden(b, d, accent, loft, pad.theta);
+    b.at({ x: -d.origin.x, z: -d.origin.z }, () => buildPad(b, kit, pad, accent, loft ? null : base));
     g.add(b.build(kit.mats));
 
     const status = new THREE.MeshBasicMaterial();
@@ -259,11 +306,11 @@ export class Campus implements Scenery {
     glow.position.y = 0.03;
     glow.renderOrder = 2;
     g.add(glow, new THREE.Mesh(sectorSlab(1.42, 1.54, 0, Math.PI * 1.9999, 0.06, 0.01), status));
-    if (!loft) {
-      // Light that spills from under the deck
-      const spill = new THREE.Mesh(sector(R - 1.2, R + 4.2, 0, Math.PI * 2, 96), new THREE.MeshBasicMaterial({ map: haloMap, color: accent, transparent: true, opacity: 0.34, depthWrite: false, blending: THREE.AdditiveBlending }));
-      spill.position.y = base + 0.02;
-      g.add(spill);
+    const spill = loft ? null : new THREE.MeshBasicMaterial({ map: haloMap, color: accent, transparent: true, opacity: SPILL, depthWrite: false, blending: THREE.AdditiveBlending });
+    if (spill) {
+      const light = new THREE.Mesh(sector(R - 1.2, R + 4.2, 0, Math.PI * 2, 96), spill);
+      light.position.y = base + 0.02;
+      g.add(light);
     }
 
     const monument = buildMonument(emblemOf(d.company), kit, accent, status, loft);
@@ -292,11 +339,13 @@ export class Campus implements Scenery {
     path.add(new THREE.LineCurve3(from, edge));
     path.add(new THREE.LineCurve3(edge, landing));
     path.add(new THREE.LineCurve3(landing, to));
-    return { layout: d, accent, status, halo, monument, plate, plateHalf: arc / R / 2, path, length: path.getLength(), gates: 0, running: 0, level: 0, hover: 0 };
+    const plateHalf = arc / R / 2;
+    const blocked = [{ at: inward, half: plateHalf + (BRIDGE_WIDTH / 2 + 0.5) / R }, { at: pad.theta, half: plateHalf + (PAD_RADIUS + 0.2) / R }];
+    return { layout: d, accent, status, halo, spill, monument, plate, path, length: path.getLength(), gates: 0, running: 0, level: 0, hover: 0, cheer: 0, blocked };
   }
 
   /** The free arc on both sides of the bridge: a pocket lounge, then trees, hedges and benches. */
-  private garden(b: Batch, d: DeckLayout, accent: string, loft: boolean): void {
+  private garden(b: Batch, d: DeckLayout, accent: string, loft: boolean, pad: number): void {
     const { kit } = this;
     const seed = hash(d.company) % 50;
     const z = pocketZ(d);
@@ -314,7 +363,8 @@ export class Campus implements Scenery {
     }));
     for (const { a, i } of gardenPlots(d)) {
       const at = (r: number, fn: () => void) => b.at({ x: Math.sin(a) * r, z: Math.cos(a) * r, ry: a }, fn);
-      at(d.outer - 0.35, () => fig(b, kit, seed + i * 3, 1.9));
+      // The spectators of a launch stand where this tree would be.
+      if (Math.abs(wrap(a - pad)) * d.outer > 2.5) at(d.outer - 0.35, () => fig(b, kit, seed + i * 3, 1.9));
       if (i % 2) at(d.inner + 1.5, () => fig(b, kit, seed + i, 1.3));
       else {
         at(d.inner + 2.6, () => hedge(b, kit, 1.9, seed + i));
@@ -410,13 +460,12 @@ export class Campus implements Scenery {
   face(camera: THREE.Camera): void {
     this.mirrorFor(camera);
     for (const d of this.decks) {
-      const { origin, theta } = d.layout;
+      const { origin } = d.layout;
       const want = Math.atan2(camera.position.x - origin.x, camera.position.z - origin.z);
-      // Step aside where the bridge would cover the letters.
-      const door = theta + Math.PI;
-      const off = Math.atan2(Math.sin(want - door), Math.cos(want - door));
-      const room = d.plateHalf + (BRIDGE_WIDTH / 2 + 0.5) / d.layout.radius;
-      const yaw = Math.abs(off) < room ? door + (off < 0 ? -room : room) : want;
+      // Step aside where the bridge or the launch pad would cover the letters.
+      const clear = (a: number) => d.blocked.every((b) => Math.abs(wrap(a - b.at)) > b.half - 1e-3);
+      const yaw = clear(want) ? want : d.blocked.flatMap((b) => [b.at - b.half, b.at + b.half]).filter(clear)
+        .sort((a, b) => Math.abs(wrap(a - want)) - Math.abs(wrap(b - want)))[0] ?? want;
       const turn = Math.atan2(Math.sin(yaw - d.plate.rotation.y), Math.cos(yaw - d.plate.rotation.y));
       d.plate.rotation.y += Math.abs(turn) > 2 ? turn : turn * 0.12;
     }
@@ -424,6 +473,7 @@ export class Campus implements Scenery {
 
   tick(dt: number, time: number): void {
     this.jars.tick(dt);
+    this.wave.tick(dt);
     const { spec } = this.kit;
     const loft = spec.name === 'loft';
     this.motes.rotation.y = time * 0.004;
@@ -438,10 +488,15 @@ export class Campus implements Scenery {
       const ease = Math.min(1, dt * 4);
       d.level += ((d.gates ? 1 : 0) - d.level) * ease;
       d.hover += ((this.highlighted === d.layout.company ? 1 : 0) - d.hover) * ease;
-      d.status.color.copy(this.kit.glow(d.accent, (d.running ? 0.75 : 0.4) + d.hover * 0.5)).lerp(amber, d.level);
+      d.cheer = Math.max(0, d.cheer - dt / 7);
+      const party = Math.min(1, d.cheer * 2) * (0.5 + Math.sin(time * 5) * 0.5);
+      // A sleeping deck keeps its decisions in sight, so only the lights of the company go down.
+      const awake = 1 - this.wave.dim(k) * 0.55;
+      if (d.spill) d.spill.opacity = SPILL * awake;
+      d.status.color.copy(this.kit.glow(d.accent, ((d.running ? 0.75 : 0.4) + d.hover * 0.5 + party * 0.7) * awake)).lerp(amber, d.level);
       d.halo.color.set(d.accent).lerp(new THREE.Color(spec.glow.attention), d.level);
-      d.halo.opacity = (loft ? 0.2 : 0.16) + d.level * pulse * 0.34 + d.hover * 0.3;
-      d.monument.tick(time, d.level, pulse, d.hover);
+      d.halo.opacity = (loft ? 0.2 : 0.16) * awake + d.level * pulse * 0.34 + d.hover * 0.3 + party * 0.35;
+      d.monument.tick(time, d.level, pulse, d.hover + party * 1.6);
 
       // Dossiers ride to the founder while a decision waits. Otherwise a small sign of life while work runs.
       const active = d.gates ? Math.min(CARRIERS, 2 + d.gates * 2) : Math.min(2, d.running);
@@ -478,6 +533,27 @@ export class Campus implements Scenery {
   dispose(): void {
     this.mirror?.dispose();
   }
+}
+
+/** An angle in the range from -PI to PI. */
+const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+
+/** The part of the terrace outside the hub, flat at y = 0. The two circles must not overlap in a transparent layer. */
+function terraceShape(): THREE.BufferGeometry {
+  const { z, r } = TERRACE;
+  const rim = Math.acos((z ** 2 + r ** 2 - HUB_RADIUS ** 2) / (2 * z * r));
+  const n = 64;
+  const points: THREE.Vector2[] = [];
+  for (let i = 0; i <= n; i++) {
+    const p = polar(Math.PI + rim + ((Math.PI * 2 - rim * 2) * i) / n, r);
+    points.push(new THREE.Vector2(p.x, -(p.z + z)));
+  }
+  const end = Math.atan2(points[n].x, -points[n].y);
+  for (let i = 1; i < 16; i++) {
+    const p = polar(end - (end * 2 * i) / 16, HUB_RADIUS);
+    points.push(new THREE.Vector2(p.x, -p.z));
+  }
+  return new THREE.ShapeGeometry(new THREE.Shape(points)).rotateX(-Math.PI / 2);
 }
 
 const band = (r: number, h: number) => new THREE.CylinderGeometry(r, r, h, 128, 1, true);

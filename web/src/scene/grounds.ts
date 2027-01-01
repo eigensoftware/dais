@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import { Reflector } from 'three/addons/objects/Reflector.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Batch, boxUv, sector } from './batch';
-import { BRASS, espressoBar, fig, hedge, PLASTER, roundTable, sofa, stool, WOOD } from './furniture';
+import { BRASS, espressoBar, fig, hedge, PLASTER, PROP_LAYER, roundTable, sofa, stool, WOOD } from './furniture';
 import { QuotaJars } from './jars';
 import type { Kit } from './kit';
-import { RING_RADIUS, type Layout } from './layout';
+import { RING_RADIUS, type LaunchPad, type Layout } from './layout';
+import { buildPad } from './launch';
 import { rng } from './textures';
 import type { T3UsageSnapshot } from '../types';
 
@@ -14,16 +16,150 @@ export interface Scenery {
   setReflections(on: boolean): void;
   /** New provider quotas for the jars on the espresso bar. */
   updateUsage(usage: T3UsageSnapshot | null | undefined): void;
+  /** Where releases take off. */
+  readonly pads: LaunchPad[];
+  /** The loop went round: a ring of light runs out from the dais. */
+  beat(): void;
+  /** The loop sleeps or wakes, one deck after the other. `jump` skips the wave. */
+  rest(asleep: boolean, jump: boolean): void;
   tick(dt: number, time: number): void;
   dispose(): void;
 }
+
+/** Seconds that the ring needs to reach the edge, and seconds between two decks that go to sleep. */
+const SWEEP = 3.8;
+const STAGGER = 0.42;
+/** Above the thin inlays and below the light of the halos. */
+export const WAVE_Y = 0.022;
+
+/** A flat part of the floor, in world space. */
+export interface WavePatch {
+  geo: THREE.BufferGeometry;
+  /** Position in the order of the pause wave. Nothing dims a patch with -1. */
+  order: number;
+  /** A brass inlay. In the light theme the ring shows mostly there. */
+  inlay?: boolean;
+}
+
+/**
+ * The heartbeat of the loop and the sleep of the decks: one mesh over all floors, and hidden while nothing happens.
+ * The shader measures the distance from the dais, so the ring crosses floors of any height as one circle.
+ */
+export class FloorWave {
+  readonly mesh: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+  private age = SWEEP;
+  private asleep = false;
+  private since = 0;
+  private dims: number[];
+
+  constructor(kit: Kit, patches: WavePatch[], private from: number, private reach: number) {
+    const loft = kit.spec.name === 'loft';
+    this.dims = new Array(Math.max(1, ...patches.map((p) => p.order + 1))).fill(0);
+    const parts = patches.map(({ geo, order, inlay }) => {
+      for (const k of Object.keys(geo.attributes)) if (k !== 'position') geo.deleteAttribute(k);
+      const n = geo.attributes.position.count;
+      geo.setAttribute('patchInfo', new THREE.BufferAttribute(new Float32Array(n * 2).map((_, i) => (i % 2 ? Number(!!inlay) : order)), 2));
+      return geo;
+    });
+    const merged = mergeGeometries(parts);
+    parts.forEach((g) => g.dispose());
+    this.mesh = new THREE.Mesh(merged, new THREE.ShaderMaterial({
+      // The ring adds light and the sleep takes it away, so one pass needs a color that is already multiplied.
+      transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.CustomBlending,
+      blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+      defines: { DECKS: this.dims.length, ...(loft ? { LOFT: '' } : {}) },
+      uniforms: {
+        dims: { value: this.dims }, front: { value: 0 }, reach: { value: reach }, power: { value: 0 },
+        near: { value: loft ? new THREE.Color('#ffb640') : kit.glow('#ffbe55', 0.75) },
+        far: { value: loft ? new THREE.Color('#f2a02e') : kit.glow('#3fc8f4', 0.7) },
+        night: { value: new THREE.Color(loft ? '#54402c' : '#02050a') },
+      },
+      vertexShader: WAVE_VERTEX, fragmentShader: WAVE_FRAGMENT,
+    }));
+    // Not in the mirror: the floor itself is the mirror.
+    this.mesh.layers.set(PROP_LAYER);
+    this.mesh.renderOrder = 2;
+    this.mesh.frustumCulled = false;
+    this.mesh.matrixAutoUpdate = false;
+    this.mesh.visible = false;
+  }
+
+  /** A beat that comes while the ring still runs is part of the same one. */
+  beat(): void {
+    if (this.age >= SWEEP) this.age = 0;
+  }
+
+  rest(asleep: boolean, jump: boolean): void {
+    if (asleep !== this.asleep) this.since = 0;
+    this.asleep = asleep;
+    if (jump) this.dims.fill(asleep ? 1 : 0);
+  }
+
+  /** How deep a deck sleeps, from 0 to 1. */
+  dim(order: number): number {
+    return this.dims[order] ?? 0;
+  }
+
+  tick(dt: number): void {
+    this.since += dt;
+    const goal = this.asleep ? 1 : 0;
+    this.dims.forEach((d, i) => {
+      if (this.since >= i * STAGGER) this.dims[i] = THREE.MathUtils.clamp(d + Math.sign(goal - d) * dt * 1.6, Math.min(d, goal), Math.max(d, goal));
+    });
+    this.age = Math.min(SWEEP, this.age + dt);
+    const u = this.age / SWEEP;
+    const { uniforms } = this.mesh.material;
+    uniforms.front.value = THREE.MathUtils.lerp(this.from, this.reach, 1 - (1 - u) ** 1.5);
+    uniforms.power.value = Math.min(1, u * 8) * (1 - THREE.MathUtils.smoothstep(u, 0.55, 1));
+    this.mesh.visible = u < 1 || this.dims.some((d) => d > 0);
+  }
+}
+
+const WAVE_VERTEX = /* glsl */ `
+  uniform float dims[DECKS];
+  attribute vec2 patchInfo;
+  varying vec2 at;
+  varying float dim;
+  varying float inlay;
+  void main() {
+    at = position.xz;
+    dim = patchInfo.x < 0.0 ? 0.0 : dims[int(patchInfo.x + 0.5)];
+    inlay = patchInfo.y;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }`;
+
+const WAVE_FRAGMENT = /* glsl */ `
+  uniform float front, reach, power;
+  uniform vec3 near, far, night;
+  varying vec2 at;
+  varying float dim;
+  varying float inlay;
+  void main() {
+    float r = length(at);
+    float d = r - front;
+    vec3 tint = mix(near, far, smoothstep(0.08, 0.45, r / reach));
+    #ifdef LOFT
+      float shimmer = 0.72 + 0.28 * sin(r * 7.0 + atan(at.x, at.y) * 30.0);
+      float a = exp(-d * d / 2.2) * shimmer * power * mix(0.36, 0.95, inlay);
+      float veil = dim * 0.27 * (1.0 - inlay);
+      gl_FragColor = vec4(tint * a + night * veil * (1.0 - a), a + veil * (1.0 - a));
+    #else
+      // Never thinner than one pixel, or the ring breaks up when the camera is far away.
+      float w = max(0.045, fwidth(r) * 0.9);
+      float a = exp(-d * d / (w * w)) + (d < 0.0 ? 0.09 * exp(d / 1.1) : 0.0);
+      float veil = dim * 0.5;
+      gl_FragColor = vec4(tint * a * power + night * veil, veil);
+    #endif
+  }`;
 
 /** Everything that is not a department and not the dais: floor, inlays, lounge, skylight. */
 export class Grounds implements Scenery {
   readonly group = new THREE.Group();
   private reflector: Reflector | null = null;
+  readonly pads: LaunchPad[];
   private motes: THREE.Points;
   private jars: QuotaJars;
+  private wave: FloorWave;
   private pulses: { mesh: THREE.InstancedMesh; tracks: { r: number; from: number; dir: number; speed: number; radial: boolean; len: number }[] } | null = null;
 
   constructor(kit: Kit, layout: Layout) {
@@ -34,6 +170,34 @@ export class Grounds implements Scenery {
     this.garden(kit, layout);
     this.motes = dust(kit, layout.radius, 260);
     this.group.add(this.motes);
+
+    this.pads = layout.pads;
+    const pad = new Batch();
+    for (const p of this.pads) buildPad(pad, kit, p, kit.spec.companies[p.index % kit.spec.companies.length], kit.spec.name === 'loft' ? null : 0);
+    this.group.add(pad.build(kit.mats));
+    this.wave = this.floorWave(kit, layout);
+    this.group.add(this.wave.mesh);
+  }
+
+  /** The shared floor goes to sleep first, and then one department after the other. */
+  private floorWave(kit: Kit, layout: Layout): FloorWave {
+    const R = layout.radius;
+    const loft = kit.spec.name === 'loft';
+    const patches: WavePatch[] = [
+      { geo: sector(0, R - 0.02, 0, Math.PI * 2, 96).translate(0, WAVE_Y, 0), order: 0 },
+      ...layout.wings.map((w, i) => ({ geo: sector(w.inner, w.outer, w.theta, w.span).translate(0, w.platform + WAVE_Y, 0), order: i + 1 })),
+    ];
+    if (loft) for (const r of [RING_RADIUS - 0.42, RING_RADIUS + 0.42, R - 0.5]) patches.push({ geo: sector(r - 0.05, r + 0.05, 0, Math.PI * 2, 128).translate(0, WAVE_Y + 0.003, 0), order: -1, inlay: true });
+    else patches.push({ geo: sector(R, R + 9, 0, Math.PI * 2, 96).translate(0, WAVE_Y, 0), order: -1 });
+    return new FloorWave(kit, patches, RING_RADIUS - 1.5, loft ? R + 1 : R + 8);
+  }
+
+  beat(): void {
+    this.wave.beat();
+  }
+
+  rest(asleep: boolean, jump: boolean): void {
+    this.wave.rest(asleep, jump);
   }
 
   // ------------------------------------------------------------------ Sunlit Studio
@@ -203,6 +367,7 @@ export class Grounds implements Scenery {
 
   tick(dt: number, time: number): void {
     this.jars.tick(dt);
+    this.wave.tick(dt);
     this.motes.rotation.y = time * 0.008;
     this.motes.position.y = Math.sin(time * 0.13) * 0.3;
     if (!this.pulses) return;

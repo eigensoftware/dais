@@ -183,7 +183,7 @@ export function buildProjects(now: number): DemoProject[] {
         T('sundial-app-112', 'Resolve write conflicts when two devices reconnect', 'doing', 'high', 18, { assignee: 'engineer', pr_url: pr(421) }),
         T('sundial-app-109', 'Rate-limit the presence socket per workspace', 'qa_review', 'high', 9, { assignee: 'qa', pr_url: pr(419) }),
         T('sundial-app-115', 'Empty state for the shared library', 'design', 'medium', 140),
-        T('sundial-app-116', 'Move search indexing off the request path', 'ready', 'high', 65),
+        T('sundial-app-116', 'Move search indexing off the request path', 'doing', 'high', 7, { assignee: 'engineer', pr_url: pr(423) }),
         T('sundial-app-117', 'Cut cold start below 900 ms on Android', 'ready', 'medium', 220),
         T('sundial-app-104', 'Offline queue survives an app restart', 'approved', 'high', 300, { pr_url: pr(409) }),
         T('sundial-app-106', 'Banner that explains a sync conflict', 'approved', 'medium', 420, { pr_url: pr(412) }),
@@ -274,6 +274,8 @@ export function buildProjects(now: number): DemoProject[] {
           pr_url: 'https://github.com/meridian-example/core/pull/183', notes: 'QA: a refund split over three captures loses one cent.',
         }),
         T('meridian-core-59', '[fix] Partial refunds round to the cent', 'ready', 'high', 58),
+        ...['Ledger export keeps the time zone of the account', 'Retry a capture after a network timeout', 'Invoice preview loads in one request', 'Round each tax line once', 'Audit log for every manual credit']
+          .map((title, i) => T(`meridian-core-${46 + i}`, title, 'approved', 'medium', 260 + i * 70, { pr_url: `https://github.com/meridian-example/core/pull/${175 + i}` })),
         T('meridian-core-51', 'Tax lines on credit notes', 'done', 'medium', 1900, { pr_url: 'https://github.com/meridian-example/core/pull/171' }),
       ],
       backlog: [
@@ -365,6 +367,8 @@ export const summaries: Record<string, string> = {
 /** Work that is in progress when the demo starts. */
 export const openingRuns: { project: string; role: string; task: string; startedMin: number }[] = [
   { project: 'sundial-app', role: 'engineer', task: 'sundial-app-112', startedMin: 18 },
+  // The second run of the same role gets a fold-out desk.
+  { project: 'sundial-app', role: 'engineer', task: 'sundial-app-116', startedMin: 7 },
   { project: 'sundial-app', role: 'qa', task: 'sundial-app-109', startedMin: 5 },
   { project: 'sundial-growth', role: 'writer', task: 'sundial-growth-33', startedMin: 11 },
   { project: 'meridian-core', role: 'engineer', task: 'meridian-core-55', startedMin: 13 },
