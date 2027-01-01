@@ -374,6 +374,14 @@ export function espressoBar(b: Batch, kit: Kit): void {
       b.capsule('satin', '#2b2320', 0.014, 0.12, { x, y: 0.29, z: -0.22, rx: Math.PI / 2 });
       mug(b, x, 0.14, -0.1, '#fffaf0');
     }
+    // The guest side, which the close-up shows: two gauges, a name plate and the vents.
+    for (const [x, needle] of [[-0.17, 0.7], [0.0, -0.5]]) {
+      b.cyl('matte', '#f6eedd', 0.05, 0.05, 0.012, { x, y: 0.25, z: 0.184, rx: Math.PI / 2 }, 28);
+      b.torus('metal', '#c9a25a', 0.052, 0.008, { x, y: 0.25, z: 0.188 }, Math.PI * 2, 32);
+      b.box('satin', '#b23a24', 0.006, 0.036, 0.004, { x: x - Math.sin(needle) * 0.014, y: 0.25 + Math.cos(needle) * 0.014, z: 0.193, rz: needle });
+    }
+    b.box('metal', '#c9a25a', 0.15, 0.05, 0.01, { x: 0.19, y: 0.25, z: 0.184 }, 0.004);
+    for (let i = 0; i < 5; i++) b.box('satin', '#2b2320', 0.07, 0.008, 0.004, { x: -0.2 + i * 0.1, y: 0.42, z: 0.211 });
     for (let i = 0; i < 4; i++) mug(b, -0.24 + i * 0.15, 0.5, 0.02, i % 2 ? '#fffaf0' : loft ? '#c7613f' : '#5a6a82');
   });
 }

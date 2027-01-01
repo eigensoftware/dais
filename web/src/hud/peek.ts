@@ -1,6 +1,7 @@
 import { bandTasks, companyOfProject, kindLabel, statusLabel, type Agent, type Company, type CompanyGroup, type Wing } from '../model/company';
 import { age, compact, modelName, money, roleName, sentence } from '../model/format';
 import { metricsOf, queued, statsOf } from '../model/metrics';
+import { withQuota } from '../model/quota';
 import { neutralCompany } from '../scene/board';
 import type { Selection } from '../scene/world';
 import type { MetricItem, ProjectStatsToday, ShippedItem } from '../types';
@@ -59,7 +60,7 @@ export class Peek {
   }
 
   hover(s: Selection | null): void {
-    this.target = s && (s.type === 'company' || s.type === 'wing' || s.type === 'agent' || s.type === 'gong' || s.type === 'shipped') ? s : null;
+    this.target = s && (s.type === 'company' || s.type === 'wing' || s.type === 'agent' || s.type === 'gong' || s.type === 'coffee' || s.type === 'shipped') ? s : null;
     if (this.target) this.arm(this.shown ? SWAP : DELAY);
     else {
       clearTimeout(this.timer);
@@ -118,6 +119,7 @@ export class Peek {
     if (s.type === 'wing') { const w = c.wings.find((x) => x.name === s.project); return w ? this.wing(w, c) : null; }
     if (s.type === 'agent') { const a = c.agents.get(s.key); return a ? this.agent(a, c) : null; }
     if (s.type === 'gong') return this.gong(c);
+    if (s.type === 'coffee') return this.coffee(c);
     if (s.type === 'shipped') return this.shippedWork(s.item, c);
     return null;
   }
@@ -132,6 +134,18 @@ export class Peek {
       next ? line('Closest target', hide ? 'A company target' : next.label) : line('No open milestone', 'Click to add one.'),
       !!next && h('div', { class: 'goal-bar' }, h('span', { class: 'track' }, h('i', { style: { width: `${Math.round(next.progress * 100)}%` } })), h('b', {}, `${Math.min(99, Math.round(next.progress * 100))}%`)),
       !!next && c.campus && h('p', { class: 'peek-foot' }, where),
+    ];
+  }
+
+  private coffee(c: Company): (Node | null | false)[] {
+    const jars = withQuota(c.snapshot.t3_usage);
+    return [
+      this.head('Espresso bar', 'Provider quotas', null, 'var(--brass)'),
+      ...jars.map((p) => {
+        const left = Math.round(Math.max(0, Math.min(100, p.quota!.min_remaining_pct)));
+        return h('div', { class: 'peek-quota' }, h('span', {}, p.label), h('span', { class: `t3-qbar ${p.quota!.status}` }, h('span', { class: 't3-qbar-track' }, h('i', { style: { width: `${left}%` } }))), h('b', {}, `${left}% left`));
+      }),
+      !jars.length && line('Empty jars', 'No provider reports a quota.'),
     ];
   }
 

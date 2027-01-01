@@ -35,6 +35,8 @@ export type Selection =
   | { type: 'company'; company: string }
   | { type: 'task'; task: string }
   | { type: 'gong'; task?: undefined }
+  /** The espresso bar with the quota jars. */
+  | { type: 'coffee'; task?: undefined }
   | { type: 'shipped'; item: ShippedItem; task?: undefined }
   | { type: 'dais' };
 
@@ -51,6 +53,9 @@ export const sameTarget = (a: Selection | null, b: Selection | null) => JSON.str
 
 /** Detail appears closer than the first number and goes away farther than the second one. */
 const DETAIL = [0.66, 0.74];
+
+/** Closer to the espresso bar than this, no label covers the jars. */
+const CLOSE_UP = 8;
 
 /** Seconds that the pointer must rest on somebody before they look up. */
 const NOTICE_AFTER = 0.15;
@@ -312,6 +317,7 @@ export class World implements Stage {
       // Past the shoulder of the person who strikes, on the side away from the plants.
       return { shot: { target: this.gong.center.setY(layout.hubY + 1.05), azimuth: this.gong.place.theta + Math.PI - 0.62, polar: 1.2, distance: 9.2, span: 2.3 } };
     }
+    if (s.type === 'coffee') return this.grounds && { shot: this.grounds.jars.shot, time: 1.4 };
     if (s.type === 'shipped') {
       const owner = this.ownerOf(s.item);
       return (owner && this.shotOf(owner, atDesk)) ?? this.shotOf({ type: 'wing', project: s.item.project });
@@ -735,7 +741,7 @@ export class World implements Stage {
     el.type = 'button';
     el.tabIndex = -1;
     this.target(el, { type: 'dais' });
-    this.labels.set('#founder', el, { anchor: () => founder.anchor, visible: () => true, priority: 3 });
+    this.labels.set('#founder', el, { anchor: () => founder.anchor, visible: () => !this.closeUp, priority: 3 });
     this.founderTag = el;
 
     this.companyPlates.clear();
@@ -748,7 +754,7 @@ export class World implements Stage {
       this.target(plate.el, to, false);
       // The only deck has the founder in the middle, so its card stands on the front rim, where no department is.
       const at = this.campus?.mast(g.name) ?? polar(-0.46, layout.radius - 0.6, 0.1);
-      this.labels.set(`#c/${g.name}`, plate.el, { anchor: () => at, visible: () => this.overlay === 'all' || (this.overlay === 'auto' && (!this.campus || !this.detailed.has(g.name))), priority: 2, stem: true });
+      this.labels.set(`#c/${g.name}`, plate.el, { anchor: () => at, visible: () => !this.closeUp && (this.overlay === 'all' || (this.overlay === 'auto' && (!this.campus || !this.detailed.has(g.name)))), priority: 2, stem: true });
       this.companyPlates.set(g.name, plate);
     }
     for (const view of this.wings) {
@@ -757,7 +763,7 @@ export class World implements Stage {
       const plate = new WingPlate(view.accent, () => this.events.onPick(to));
       plate.setPrivacyMode(this.privacy);
       this.target(plate.el, to, false);
-      this.labels.set(`#w/${name}`, plate.el, { anchor: () => view.anchor, visible: () => this.overlay === 'all' || (this.overlay === 'auto' && this.detailed.has(owner)), priority: 1, stem: true });
+      this.labels.set(`#w/${name}`, plate.el, { anchor: () => view.anchor, visible: () => !this.closeUp && (this.overlay === 'all' || (this.overlay === 'auto' && this.detailed.has(owner))), priority: 1, stem: true });
       this.wingPlates.set(name, plate);
     }
   }
@@ -789,9 +795,9 @@ export class World implements Stage {
     const { rig } = this;
     const { reach, aim } = rig;
     const home = rig.distance / reach;
-    const atHub = Math.hypot(aim.x, aim.z) < HUB_RADIUS;
     const shot = this.selection ?? this.filmed;
-    const hubShot = !!this.round || shot?.type === 'dais' || shot?.type === 'task' || shot?.type === 'gong';
+    const atHub = shot?.type === 'coffee' || Math.hypot(aim.x, aim.z) < HUB_RADIUS;
+    const hubShot = !!this.round || shot?.type === 'dais' || shot?.type === 'task' || shot?.type === 'gong' || shot?.type === 'coffee';
     const target = layout.decks.find((d) => Math.hypot(aim.x - d.origin.x, aim.z - d.origin.z) < d.radius * 1.15);
     for (const d of layout.decks) {
       const limit = DETAIL[this.detailed.has(d.company) ? 1 : 0];
@@ -803,7 +809,13 @@ export class World implements Stage {
     }
   }
 
+  /** The camera stands at the espresso bar. The tags on the jars are the labels there. */
+  private get closeUp(): boolean {
+    return this.selection?.type === 'coffee' && this.rig.distance < CLOSE_UP;
+  }
+
   private pillVisible(c: Character): boolean {
+    if (this.closeUp) return false;
     if (c.selected) return true;
     if (this.overlay === 'clean') return false;
     const { status, project } = c.agent;
@@ -1092,6 +1104,7 @@ export class World implements Stage {
     if (this.dais) targets.push(...this.dais.pickables);
     if (this.campus) targets.push(...this.campus.pickables);
     if (this.gong) targets.push(...this.gong.pickables);
+    if (this.grounds) targets.push(...this.grounds.jars.pickables);
     const growth = this.grounds?.growth;
     if (growth) targets.push(...growth.pickables);
     const all = this.ray.intersectObjects(targets, false);
@@ -1099,7 +1112,9 @@ export class World implements Stage {
     const item = all[0] && growth?.itemAt(all[0]);
     if (item) return { type: 'shipped', item };
     const hits = all.filter((h) => !growth?.pickables.includes(h.object));
-    const rank = (s: Selection) => ['task', 'agent', 'gong', 'shipped', 'dais', 'wing', 'company'].indexOf(s.type);
+    // The bar is a solid thing: somebody who stands behind it does not take the click.
+    if (hits[0]?.object.userData.type === 'coffee') return { type: 'coffee' };
+    const rank = (s: Selection) => ['task', 'agent', 'gong', 'coffee', 'shipped', 'dais', 'wing', 'company'].indexOf(s.type);
     // The dais volume wraps the dossiers, so a more specific target wins over a nearer wrapper.
     const best = hits.map((h) => h.object.userData as Selection).sort((a, b) => rank(a) - rank(b))[0];
     return best ? { ...best } : null;
@@ -1183,6 +1198,7 @@ export class World implements Stage {
     this.dais!.hovered = h?.type === 'task' ? h.task : s?.type === 'task' ? s.task : null;
     this.lightEnvoy();
     this.dais!.tick(dt, this.time, calm, this.rig.camera.position);
+    this.grounds!.jars.highlight = h?.type === 'coffee' ? 'hover' : s?.type === 'coffee' ? 'open' : null;
     this.grounds!.growth.hovered = h?.type === 'shipped' ? h.item.id : null;
     this.grounds!.tick(dt, calm ? 0 : this.time);
     this.packets!.tick(dt);

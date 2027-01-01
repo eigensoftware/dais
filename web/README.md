@@ -19,6 +19,7 @@ DAIS_URL=http://127.0.0.1:8791/<token> npm run dev     # dev server with the liv
 | `src/scene/errands.ts` | Work that comes back: a colleague brings a folder with one red tag per bounce. Work or a decision ends the walk at once |
 | `src/scene/growth.ts` | Permanent shipped-work forest (Loft) and circuit traces (Obsidian) from `/api/shipped`, hoverable and clickable |
 | `src/scene/gong.ts` | Ceremonial Milestone Gong beside the central dais plaza, struck by an agent when a metric, goal, or shipped milestone crosses |
+| `src/scene/jars.ts` | The quota jars on the espresso bar, one per provider. A click opens the close-up and the provider quotas in the inspector. The quota pill in the top bar goes there too |
 | `src/scene/campus.ts` | The founder hub, the company decks and the bridges |
 | `src/scene/grounds.ts` | The floor of a workspace with one company |
 | `src/scene/labels.ts`, `plates.ts` | The labels over the map: free places, pins and stat plates |

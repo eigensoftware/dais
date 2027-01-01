@@ -3,6 +3,7 @@ import { allTasks, bandOfState, bandTasks, companyOfProject, findTask, kindLabel
 import { age, clock, compact, modelName, money, parseTs, roleName, safeLink, sentence, words } from '../model/format';
 import { metricsOf, metricsUpdated, queued, statsOf } from '../model/metrics';
 import type { Selection } from '../scene/world';
+import { quotaKey, quotaPanel } from './quotas';
 import { isRefusal, openEdge, type StampDesk } from './actions';
 import { h, icon, liveSlot, toast } from './dom';
 import { feedRow, stepList, type FeedLog } from './feed';
@@ -21,6 +22,7 @@ export interface InspectorHost {
   accepted(task: string, visit: string): void;
   /** Ring the gong without a milestone. Null when the page is neither a demo nor in debug mode. */
   testGong: ((company?: string) => void) | null;
+  analytics(): void;
 }
 
 type OpenRun = { state: 'loading' } | { state: 'ready'; detail: RunDetail } | { state: 'failed'; error: string };
@@ -103,6 +105,7 @@ export class Inspector {
     if (s.type === 'agent') { const a = c.agents.get(s.key); return a && { ...a, run: a.run && { ...a.run, heartbeat_at: null } }; }
     if (s.type === 'wing') { const w = c.wings.find((x) => x.name === s.project); return w && [w.project.tasks_by_status, w.agents.map((a) => [a.role, a.status, a.activity]), w.project.yolo, w.project.last_tick?.text, w.project.metrics, w.project.stats_today, w.project.in_quiet_hours]; }
     if (s.type === 'gong') return null;
+    if (s.type === 'coffee') return quotaKey(c.snapshot.t3_usage);
     if (s.type === 'shipped') return s.item;
     if (s.type === 'task') { const f = findTask(c, s.task); return f && [f.task, f.wing.project.yolo]; }
     if (s.type === 'company') {
@@ -118,6 +121,7 @@ export class Inspector {
     if (s.type === 'task') { const f = findTask(c, s.task); return f ? this.task(f.task, f.wing) : gone('This task is no longer on the board.'); }
     if (s.type === 'company') { const g = c.companies.find((x) => x.name === s.company); return g ? this.firm(g, c) : gone('This company is no longer on the campus.'); }
     if (s.type === 'gong') return [this.milestones!.el];
+    if (s.type === 'coffee') return quotaPanel(c.snapshot.t3_usage, () => this.host.analytics());
     if (s.type === 'shipped') return this.shippedWork(s.item, c);
     return this.inbox(c);
   }
