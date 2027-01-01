@@ -1,9 +1,10 @@
 import type {
   ActionResult, AddTaskBody, DataSource, Edge, EdgePrompt, EdgesResponse, FeedEvent, FireBody, Machine, MachineEdge, MachineResponse, ProjectSnapshot,
-  ProjectStatsToday, RunDetail, RunItem, RunStep, Series, Settings, Snapshot, TaskItem,
+  ProjectStatsToday, RunDetail, RunItem, RunStep, Series, Settings, ShippedItem, ShippedResponse, Snapshot, TaskItem,
 } from '../types';
 import { sendsBack } from '../model/company';
-import { activities, buildHistory, buildProjects, gateStats, historicDetail, openingLinks, openingRuns, spendHistory, stamp, stepsFor, summaries, type DemoProject } from './demoData';
+import { inQuietHours } from '../scene/themes';
+import { activities, buildGoals, buildHistory, buildProjects, buildShipped, gateStats, historicDetail, openingLinks, openingRuns, spendHistory, stamp, stepsFor, summaries, type DemoProject } from './demoData';
 import { DemoUsage } from './demoUsage';
 
 /**
@@ -96,6 +97,8 @@ export class DemoSource implements DataSource {
   private rnd = seeded(20260909);
   private projects: DemoProject[];
   private history: RunItem[];
+  /** All finished work, oldest first. The board forgets old work, and this list does not. */
+  private done: ShippedItem[];
   private live: LiveRun[] = [];
   private links = openingLinks.map((l): [string, string, string] => [...l]);
   private usage: DemoUsage;
@@ -117,6 +120,7 @@ export class DemoSource implements DataSource {
     const now = Date.now();
     this.projects = buildProjects(now);
     this.history = buildHistory(this.projects, now, this.rnd);
+    this.done = buildShipped(this.projects, now);
     this.usage = new DemoUsage(now);
     openingRuns.forEach((o, i) => {
       const project = this.projects.find((p) => p.name === o.project)!;
@@ -178,6 +182,8 @@ export class DemoSource implements DataSource {
     const limit = !!e.bounce && fires > e.bounce.after;
     const to = limit ? e.bounce!.to : e.to;
     this.move(task, to, now);
+    // The same rule as the server: each good end counts.
+    if (to !== 'cancelled' && p.machine.states[to]?.terminal) this.done = [...this.done, { id: task.id, project: p.name, company: p.company, title: task.title, status: to, shipped_at: stamp(now) }];
     const move = { verb: e.verb, from_state: from, to_state: to, actor };
     run?.transitions.push({ ts: stamp(now), task_id: task.id, ...move });
     this.record(p, actor, run ? 'fire' : 'transition', `${words(e.verb)}: ${words(from)} → ${words(to)}`, now, task, run, move);
@@ -451,6 +457,8 @@ export class DemoSource implements DataSource {
         recent_runs: this.history.filter((r) => r.project === p.name).slice(0, 12),
         last_tick: this.live.some((r) => r.project === p) ? null : tick(this.idleReason(p)), pending_learnings: p.name === 'sundial-app' ? 2 : 0,
         yolo: null, metrics: { updated_at: this.metricsAt, items: p.metrics }, stats_today: this.statsToday(p),
+        shipped_total: this.done.filter((x) => x.project === p.name).length,
+        quiet_hours: p.quiet_hours ?? null, in_quiet_hours: inQuietHours(p.quiet_hours, new Date().getHours()),
       };
     });
     return {
@@ -459,6 +467,7 @@ export class DemoSource implements DataSource {
       budget: { limit: 14_000_000, unit: 'tokens', spent, over: false },
       t3_usage: this.usage.snapshot(now, midnight(), this.history, this.live.map((r) => r.project.roles[r.role].provider)),
       last_tick: tick(this.lastTick.text), watch: { state: this.paused ? 'paused' : 'running', interval: HEARTBEAT_MS / 1000, parallel: MAX_RUNNING }, over_budget: [],
+      goals: buildGoals(now), shipped: this.done,
     };
   }
 
@@ -567,6 +576,12 @@ export class DemoSource implements DataSource {
 
   async feed(limit: number): Promise<FeedEvent[]> {
     return this.log.slice(0, limit);
+  }
+
+  async shipped(limit = 500): Promise<ShippedResponse> {
+    const totals: Record<string, number> = {};
+    for (const x of this.done) totals[x.company] = (totals[x.company] ?? 0) + 1;
+    return { items: this.done.slice(-limit), totals };
   }
 
   // ------------------------------------------------------------------ the write API

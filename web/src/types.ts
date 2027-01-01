@@ -187,6 +187,63 @@ export interface ProjectSnapshot {
   yolo?: { expires_at?: number; veto_min?: number } | null;
   metrics?: ProjectMetrics | null;
   stats_today?: ProjectStatsToday | null;
+  /** All work that this project ever finished. */
+  shipped_total?: number;
+  /** Hours on the clock of the server when scheduled roles sleep: `23-7`. */
+  quiet_hours?: string | null;
+  in_quiet_hours?: boolean;
+}
+
+/** One finished task. */
+export interface ShippedItem {
+  id: string;
+  project: string;
+  company: string;
+  title: string;
+  status: string;
+  shipped_at: string;
+}
+
+/** `GET ./api/shipped`: the newest items, and how many there are in all, by company. */
+export interface ShippedResponse {
+  items: ShippedItem[];
+  totals: Record<string, number>;
+}
+
+export interface GoalStage {
+  id: string;
+  label: string;
+  /** `met`, `in_progress`, `stale` or `unmeasured`. */
+  status: string;
+  current?: number | null;
+  target?: number | null;
+  /** From 0 to 1. */
+  progress?: number;
+  wings?: string[];
+}
+
+export interface GoalBet {
+  id: string;
+  project?: string;
+  title: string;
+  status: string;
+  target_stage?: string | null;
+  verdict?: string | null;
+  updated_at?: string | null;
+}
+
+/** What the Goal Engine says about one company. A goal file that does not parse has only `error`. */
+export interface GoalDiagnosis {
+  company: string;
+  slug: string;
+  status?: string;
+  ts?: string;
+  objective?: { name: string; stage?: string | null; horizon?: string | null; current: number | null; target: number | null; progress_pct: number };
+  kind?: string;
+  reason?: string;
+  stages?: GoalStage[];
+  bets?: { active: GoalBet[]; waiting: GoalBet[]; recent_closed: GoalBet[] };
+  error?: string;
 }
 
 export interface T3UsageBudget {
@@ -295,6 +352,10 @@ export interface Snapshot {
   last_tick: Tick | null;
   watch: { state: string; interval: number | string | null; parallel: number | string | null };
   over_budget: { project: string; task: string; runs?: number; tokens?: number }[];
+  /** By the slug of the company. */
+  goals?: Record<string, GoalDiagnosis>;
+  /** Not from the server: the data source adds the list of `shipped()` here. Undefined until it is known. */
+  shipped?: ShippedItem[];
 }
 
 /** One entry of `edge.prompts` (machine.prompts_for). `typed` and `typed_confirm` are synonyms. */
@@ -409,6 +470,7 @@ export interface DataSource {
   settings(): Promise<Settings>;
   getRunDetail(runId: number): Promise<RunDetail>;
   feed(limit: number): Promise<FeedEvent[]>;
+  shipped?(limit?: number): Promise<ShippedResponse>;
   fire(body: FireBody): Promise<ActionResult>;
   addTask(body: AddTaskBody): Promise<ActionResult>;
   chatTask(task: string): Promise<ActionResult>;

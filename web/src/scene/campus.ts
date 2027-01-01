@@ -3,23 +3,26 @@ import type { Reflector } from 'three/addons/objects/Reflector.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Company, CompanyGroup } from '../model/company';
 import { hash } from '../model/format';
+import { tierLevel, type ProsperityTier } from '../model/prosperity';
 import { Batch, boxUv, sector, sectorSlab } from './batch';
 import { companyPlate } from './board';
 import { ringGlow } from './dais';
 import { BRASS, fig, hedge, PLASTER, roundTable, sofa, WALNUT, WOOD } from './furniture';
+import { CampusGrowth } from './growth';
 import { dust, FloorWave, loungeFurniture, polishedFloor, WAVE_Y, type Scenery, type WavePatch } from './grounds';
 import { deckSpots, type IdleSpot } from './idle';
 import { QuotaJars } from './jars';
 import type { Kit } from './kit';
 import { buildPad } from './launch';
-import { BRIDGE_WIDTH, gardenPlots, HUB_HEIGHT, HUB_RADIUS, PAD_RADIUS, PLAZA_RING, pocketZ, polar, TERRACE, type DeckLayout, type LaunchPad, type Layout } from './layout';
-import { buildMonument, emblemOf, type Monument } from './monuments';
-import { rng } from './textures';
+import { BRIDGE_WIDTH, gardenPlots, HUB_HEIGHT, HUB_RADIUS, PAD_RADIUS, PAD_RAIL, PLAZA_RING, pocketZ, polar, TERRACE, type DeckLayout, type LaunchPad, type Layout } from './layout';
+import { attachProsperityAura, buildDeckTrim, buildMonument, emblemOf, type DeckTrim, type Monument } from './monuments';
 import type { T3UsageSnapshot } from '../types';
 
 /** Floor level around the decks: a slate plain in one theme, a model board in the other. */
 const GROUND = { obsidian: -1.7, loft: -3.3 };
 const GOLD = '#ffbe55';
+/** How far the model board goes out behind the outermost deck. */
+const BOARD = 2.6;
 const CARRIERS = 7;
 const SPILL = 0.34;
 
@@ -32,6 +35,7 @@ interface Deck {
   /** Light from under the deck. Only the dark theme has it. */
   spill: THREE.MeshBasicMaterial | null;
   monument: Monument;
+  trim: DeckTrim;
   plate: THREE.Mesh;
   path: THREE.CurvePath<THREE.Vector3>;
   length: number;
@@ -57,6 +61,7 @@ export class Campus implements Scenery {
   private jars: QuotaJars;
   private wave: FloorWave;
   readonly pads: LaunchPad[];
+  readonly growth: CampusGrowth;
   highlighted: string | null = null;
 
   constructor(private kit: Kit, layout: Layout, colors: string[]) {
@@ -74,6 +79,8 @@ export class Campus implements Scenery {
       discs.forEach((g) => g.dispose());
       this.group.add(this.mirror);
     }
+    this.growth = new CampusGrowth(kit, layout, colors, GROUND[kit.spec.name], layout.radius + (loft ? BOARD - 0.2 : 14));
+    this.group.add(this.growth.group);
     this.motes = dust(kit, layout.radius, 420);
     this.group.add(this.motes);
 
@@ -113,6 +120,15 @@ export class Campus implements Scenery {
     this.wave.rest(asleep, jump);
   }
 
+  /** The decks and the monuments show how well each company does. */
+  setProsperity(tiers: Map<string, ProsperityTier>): void {
+    for (const d of this.decks) {
+      const level = tierLevel(tiers.get(d.layout.company) ?? 'seed');
+      d.trim.setTier(level);
+      d.monument.setTier?.(level);
+    }
+  }
+
   /** The monument of a company beats while its release goes up. */
   celebrate(company: string): void {
     const d = this.decks.find((x) => x.layout.company === company);
@@ -127,26 +143,13 @@ export class Campus implements Scenery {
     const b = new Batch();
     if (loft) {
       // An architect's model: every tower stands on one round board.
-      const edge = R + 2.6;
+      const edge = R + BOARD;
       b.cyl('matte', '#eadcc3', edge, edge, 0.5, { y: y - 0.25 }, 128);
       b.torus('matte', PLASTER, edge, 0.12, { y: y - 0.04, rx: Math.PI / 2 }, Math.PI * 2, 128);
       b.cyl('matte', '#d99a78', edge - 1.2, edge - 1.5, 2.6, { y: y - 1.8 }, 128);
       b.cyl('matte', '#efe2cd', edge - 0.6, edge - 0.6, 0.4, { y: y - 3.3 }, 128);
       b.cyl('matte', '#c9805f', edge - 2.6, edge - 3.4, 16, { y: y - 11.5 }, 128);
       for (const [r, w] of [[edge - 0.8, 0.09], [HUB_RADIUS + 2.4, 0.06]]) b.add(sector(r - w, r, 0, Math.PI * 2, 128), 'metal', BRASS, { y: y + 0.006 });
-      // Round trees on the board, clear of the towers and the terrace.
-      const r = rng(31);
-      for (let i = 0, made = 0; i < 260 && made < 34; i++) {
-        const p = polar(r() * 6.283, HUB_RADIUS + 1.5 + r() * (edge - HUB_RADIUS - 2.6));
-        if (layout.decks.some((d) => p.distanceTo(d.origin) < d.radius + 0.9 || Math.abs(Math.sin(Math.atan2(p.x, p.z) - d.theta)) * p.length() < 2 && p.distanceTo(d.origin) < d.origin.length())) continue;
-        if (Math.hypot(p.x, p.z - TERRACE.z) < TERRACE.r + 1.3) continue;
-        made++;
-        const s = 0.8 + r() * 0.8;
-        b.at({ x: p.x, y, z: p.z, s }, () => {
-          b.cyl('wood', WALNUT, 0.06, 0.09, 0.8, { y: 0.4 }, 8);
-          b.ball('matte', ['#7fa463', '#94b573', '#6b9358', '#d8a25f'][made % 4], 0.62, { y: 1.2, sy: 1.1 }, 14);
-        });
-      }
       // The skylight frame. It only casts shadows.
       const [sx, sy, sz] = kit.spec.key.position;
       const bars = new Batch();
@@ -167,24 +170,8 @@ export class Campus implements Scenery {
       floor.receiveShadow = true;
       this.group.add(floor);
       const cool = '#2a7fae';
-      const seg = (a: number, r0: number, r1: number, w: number, gain: number) => {
-        const m = (r0 + r1) / 2;
-        b.box('glow', cool, w, 0.003, r1 - r0, { x: Math.sin(a) * m, y: y + 0.014, z: Math.cos(a) * m, ry: a, gain });
-      };
       for (const [r, w, gain] of [[HUB_RADIUS + 1.6, 0.05, 0.9], [HUB_RADIUS + 3.4, 0.035, 0.6], [R + 1.5, 0.08, 0.85], [R + 2.4, 0.04, 0.5]]) {
         b.add(sector(r - w / 2, r + w / 2, 0, Math.PI * 2, 200), 'glow', cool, { y: y + 0.014, gain });
-      }
-      const r = rng(21);
-      for (let i = 0; i < 96; i++) {
-        const a = (i / 96) * Math.PI * 2;
-        const fade = 0.35 + r() * 0.4;
-        const r1 = R + 3 + r() * 6;
-        const da = (r() - 0.5) * 0.12;
-        const r2 = r1 + 4 + r() * 22;
-        seg(a, R + 1.5, r1, 0.04, fade);
-        b.add(sector(r1 - 0.02, r1 + 0.02, a + da / 2, Math.abs(da), 8), 'glow', cool, { y: y + 0.014, gain: fade });
-        seg(a + da, r1, r2, 0.04, fade * 0.7);
-        b.cyl('glow', cool, 0.12, 0.12, 0.008, { x: Math.sin(a + da) * r2, y: y + 0.014, z: Math.cos(a + da) * r2, gain: fade * 1.8 }, 10);
       }
     }
     this.group.add(b.build(kit.mats));
@@ -313,8 +300,12 @@ export class Campus implements Scenery {
       g.add(light);
     }
 
-    const monument = buildMonument(emblemOf(d.company), kit, accent, status, loft);
-    g.add(monument.group);
+    const monument = attachProsperityAura(buildMonument(emblemOf(d.company), kit, accent, status, loft), kit, accent, loft);
+    const trim = buildDeckTrim(kit, accent, loft, {
+      radius: R, ring: PLAZA_RING, collar: [1.7, 2.2],
+      free: (a) => Math.abs(wrap(a - inward)) * R > BRIDGE_WIDTH / 2 + 0.35 && Math.abs(wrap(a - pad.theta)) * R > PAD_RAIL + 0.3,
+    });
+    g.add(monument.group, trim.group);
     this.bridge(d, status, accent, loft);
 
     // The name rides on the rim and always faces the visitor.
@@ -341,7 +332,7 @@ export class Campus implements Scenery {
     path.add(new THREE.LineCurve3(landing, to));
     const plateHalf = arc / R / 2;
     const blocked = [{ at: inward, half: plateHalf + (BRIDGE_WIDTH / 2 + 0.5) / R }, { at: pad.theta, half: plateHalf + (PAD_RADIUS + 0.2) / R }];
-    return { layout: d, accent, status, halo, spill, monument, plate, path, length: path.getLength(), gates: 0, running: 0, level: 0, hover: 0, cheer: 0, blocked };
+    return { layout: d, accent, status, halo, spill, monument, trim, plate, path, length: path.getLength(), gates: 0, running: 0, level: 0, hover: 0, cheer: 0, blocked };
   }
 
   /** The free arc on both sides of the bridge: a pocket lounge, then trees, hedges and benches. */
@@ -474,6 +465,7 @@ export class Campus implements Scenery {
   tick(dt: number, time: number): void {
     this.jars.tick(dt);
     this.wave.tick(dt);
+    this.growth.tick(dt);
     const { spec } = this.kit;
     const loft = spec.name === 'loft';
     this.motes.rotation.y = time * 0.004;
@@ -531,6 +523,7 @@ export class Campus implements Scenery {
   }
 
   dispose(): void {
+    this.growth.dispose();
     this.mirror?.dispose();
   }
 }

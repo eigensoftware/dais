@@ -139,6 +139,16 @@ export function daylight(theme: ThemeName, hour: number): Daylight {
   };
 }
 
+/** The same rule as `in_quiet_hours` in harness/router.py. `23-7` goes over midnight. The end is not part of it. */
+export function inQuietHours(spec: string | null | undefined, hour: number): boolean {
+  const m = /^\s*(\d+)\s*-\s*(\d+)\s*$/.exec(spec ?? '');
+  if (!m) return false;
+  const [start, end] = [Number(m[1]), Number(m[2])];
+  if (start > 23 || end > 23 || start === end) return false;
+  const h = Math.floor(((hour % 24) + 24) % 24);
+  return start > end ? h >= start || h < end : h >= start && h < end;
+}
+
 export const companyColor = (theme: ThemeName, index: number): string => {
   const list = THEMES[theme].companies;
   return list[index % list.length];

@@ -1,13 +1,17 @@
 import * as THREE from 'three';
+import type { ProsperityLevel } from '../model/prosperity';
 import { Batch, sector, sectorSlab } from './batch';
-import { BRASS, WALNUT } from './furniture';
+import { BRASS, PROP_LAYER, WALNUT } from './furniture';
 import type { Kit } from './kit';
+import { rng } from './textures';
 
 export type EmblemKind = 'golf' | 'scales' | 'orrery' | 'film' | 'music' | 'chart' | 'beacon';
 
 export interface Monument {
   group: THREE.Group;
   tick(time: number, level: number, pulse: number, hover: number): void;
+  /** How well the company does. Only a monument with an aura has it. */
+  setTier?(level: ProsperityLevel): void;
 }
 
 /** Pick a product-evoking centerpiece from an explicit emblem or generic company keywords. */
@@ -511,4 +515,151 @@ function buildBeaconMonument(kit: Kit, accent: string, status: THREE.MeshBasicMa
       beacon.scale.setScalar(1 + level * (pulse - 0.7) * 0.5 + hover * 0.15);
     },
   };
+}
+
+// ------------------------------------------------------------------ prosperity
+const GOLD = '#ffc566';
+/** The rim of the lowest step, which all monuments share. */
+const PLINTH = 1.4;
+
+/** One group per tier. All of them exist from the start, so a new tier only shows or hides them. */
+function tierGroups(parent: THREE.Group): { groups: THREE.Group[]; setTier(level: ProsperityLevel): void } {
+  const groups = [1, 2, 3].map(() => new THREE.Group());
+  const setTier = (level: ProsperityLevel) => groups.forEach((g, i) => { g.visible = level > i; });
+  setTier(0);
+  parent.add(...groups);
+  return { groups, setTier };
+}
+
+/** The mirror in the floor leaves these out, as it does with all small props. */
+function propsOnly(g: THREE.Group): THREE.Group {
+  g.traverse((o) => o.layers.set(PROP_LAYER));
+  return g;
+}
+
+/**
+ * Light around a monument that grows with the company: a warm rim on the plinth, then a ring that floats above, and
+ * then a crown with slow arcs and motes. It fits every kind, because it stays outside the plinth and its moving parts.
+ */
+export function attachProsperityAura(monument: Monument, kit: Kit, accent: string, loft: boolean): Monument {
+  const { groups: [rim, halo, crown], setTier } = tierGroups(monument.group);
+  const warm = (gain: number) => (loft ? new THREE.Color('#e9ad45') : kit.glow(GOLD, gain));
+  const torus = (r: number, tube: number, arc = Math.PI * 2) => new THREE.TorusGeometry(r, tube, 8, Math.max(8, Math.round(arc * 14)), arc).rotateX(Math.PI / 2);
+
+  rim.add(new THREE.Mesh(torus(PLINTH + 0.005, 0.02).translate(0, 0.125, 0), new THREE.MeshBasicMaterial({ color: warm(0.5) })));
+
+  const ring = new Batch().torus(loft ? 'metal' : 'glow', loft ? BRASS : GOLD, PLINTH, 0.022, { rx: Math.PI / 2, gain: loft ? 1 : 1.3 }, Math.PI * 2, 72)
+    .torus('glow', accent, PLINTH - 0.085, 0.009, { rx: Math.PI / 2, gain: loft ? 1 : 1.5 }, Math.PI * 2, 72).build(kit.mats, false);
+  halo.add(ring);
+
+  const spires = new Batch();
+  for (let i = 0; i < 16; i++) {
+    const a = (i / 16) * Math.PI * 2;
+    const h = i % 2 ? 0.15 : 0.26;
+    spires.at({ x: Math.sin(a) * 1.3, y: 0.12, z: Math.cos(a) * 1.3, ry: a }, () => {
+      spires.cyl('metal', BRASS, 0.006, 0.034, h, { y: h / 2 }, 8);
+      spires.ball('glow', GOLD, 0.026, { y: h + 0.02, gain: loft ? 1.05 : 1.7 }, 8);
+    });
+  }
+  spires.torus('metal', BRASS, 1.3, 0.02, { y: 0.15, rx: Math.PI / 2 }, Math.PI * 2, 64);
+  // Three arcs, so the eye can see the slow turn.
+  const shine = new THREE.MeshBasicMaterial({ color: warm(0.75), transparent: true, depthWrite: false });
+  const arcs = new THREE.Group();
+  const shape = torus(1.58, 0.014, 1.5);
+  for (let i = 0; i < 3; i++) {
+    const arc = new THREE.Mesh(shape, shine);
+    arc.rotation.y = (i / 3) * Math.PI * 2;
+    arcs.add(arc);
+  }
+  const r = rng(Math.round(new THREE.Color(accent).r * 997) + 5);
+  const spots = new Float32Array(36 * 3);
+  for (let i = 0; i < 36; i++) {
+    const a = r() * 6.283;
+    const d = 1.15 + r() * 0.75;
+    spots.set([Math.sin(a) * d, 0.5 + r() * 2.8, Math.cos(a) * d], i * 3);
+  }
+  const motes = new THREE.Points(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(spots, 3)), new THREE.PointsMaterial({
+    map: kit.halo, color: warm(0.55), size: loft ? 0.13 : 0.11, transparent: true, depthWrite: false, blending: loft ? THREE.NormalBlending : THREE.AdditiveBlending,
+  }));
+  crown.add(spires.build(kit.mats, false), arcs, motes);
+  for (const g of [rim, halo, crown]) propsOnly(g);
+
+  return {
+    group: monument.group,
+    setTier,
+    tick(time, level, pulse, hover) {
+      monument.tick(time, level, pulse, hover);
+      if (halo.visible) {
+        ring.position.y = 2.36 + Math.sin(time * 0.9) * 0.05;
+        ring.scale.setScalar(1 + hover * 0.05);
+      }
+      if (!crown.visible) return;
+      arcs.position.y = 0.72 + Math.sin(time * 0.7 + 1) * 0.06;
+      arcs.rotation.y = time * 0.22;
+      shine.opacity = 0.62 + Math.sin(time * 1.5) * 0.22;
+      motes.rotation.y = -time * 0.11;
+      motes.position.y = Math.sin(time * 0.45) * 0.16;
+      motes.material.opacity = 0.7 + Math.sin(time * 1.9) * 0.2;
+    },
+  };
+}
+
+export interface DeckTrim {
+  group: THREE.Group;
+  setTier(level: ProsperityLevel): void;
+}
+
+/**
+ * The same four steps on the deck itself: a second ring round the plaza, then a double rim with lanterns and planters,
+ * and then a collar of brass filigree. `free` tells if the rim has room for a lantern at an angle.
+ */
+export function buildDeckTrim(kit: Kit, accent: string, loft: boolean, o: { radius: number; ring: number; collar: [number, number]; free(angle: number): boolean }): DeckTrim {
+  const group = new THREE.Group();
+  const { groups, setTier } = tierGroups(group);
+  const [one, two, three] = [new Batch(), new Batch(), new Batch()];
+  const R = o.radius;
+  const Y = loft ? 0.0045 : 0.0065;
+  const inlay = (b: Batch, r: number, w: number, gold: boolean, gain: number) =>
+    b.add(sector(r - w / 2, r + w / 2, 0, Math.PI * 2, 112), loft ? (gold ? 'metal' : 'satin') : 'glow', gold ? (loft ? BRASS : GOLD) : accent, { y: Y, gain: loft ? 1 : gain });
+
+  inlay(one, o.ring + 0.65, loft ? 0.055 : 0.032, false, 1.15);
+
+  inlay(two, R - 0.62, loft ? 0.05 : 0.026, false, 1);
+  inlay(two, R - 0.76, loft ? 0.03 : 0.016, true, 0.75);
+  two.add(new THREE.CylinderGeometry(R + 0.03, R + 0.03, 0.035, 128, 1, true), loft ? 'metal' : 'glow', loft ? BRASS : GOLD, { y: loft ? -0.3 : -0.25, gain: loft ? 1 : 1.1 });
+  const posts = Math.round((R * Math.PI * 2) / 2.5);
+  for (let i = 0; i < posts; i++) {
+    const a = ((i + 0.5) / posts) * Math.PI * 2;
+    if (o.free(a)) two.at({ x: Math.sin(a) * (R - 0.22), z: Math.cos(a) * (R - 0.22), ry: a }, () => (i % 3 ? lantern(two, loft) : planter(two, loft)));
+  }
+
+  const [from, to] = o.collar;
+  const mid = (from + to) / 2;
+  const size = (to - from) / 2 - 0.045;
+  const metal = loft ? BRASS : '#d9b25c';
+  for (const r of [from, to]) three.add(sector(r - 0.018, r + 0.018, 0, Math.PI * 2, 96), 'metal', metal, { y: Y });
+  // Rings that overlap by half, as in a guilloche, with a light in each second one
+  const links = Math.round((mid * Math.PI * 2) / (size * 1.15));
+  for (let i = 0; i < links; i++) {
+    const a = (i / links) * Math.PI * 2;
+    const at = { x: Math.sin(a) * mid, z: Math.cos(a) * mid, ry: a };
+    three.add(sector(size - 0.022, size, 0, Math.PI * 2, 24), 'metal', metal, { ...at, y: Y + 0.001 + (i % 2) * 0.0015 });
+    if (i % 2) three.add(sector(0, 0.038, 0, Math.PI * 2, 10), 'glow', GOLD, { ...at, y: Y + 0.004, gain: loft ? 1.05 : 1.5 });
+  }
+  inlay(three, to + 0.07, loft ? 0.03 : 0.018, true, 1.2);
+
+  [one, two, three].forEach((b, i) => groups[i].add(propsOnly(b.build(kit.mats, loft && i === 1))));
+  return { group, setTier };
+}
+
+function lantern(b: Batch, loft: boolean): void {
+  b.cyl(loft ? 'wood' : 'metal', loft ? WALNUT : '#39465a', 0.035, 0.045, 0.4, { y: 0.2 }, 10);
+  b.cyl('glow', loft ? '#ffdf9e' : GOLD, 0.05, 0.05, 0.1, { y: 0.45, gain: loft ? 1.05 : 1.4 }, 12);
+  b.cyl('metal', loft ? BRASS : '#93a0b4', 0.02, 0.075, 0.05, { y: 0.525 }, 12);
+}
+
+function planter(b: Batch, loft: boolean): void {
+  b.cyl(loft ? 'matte' : 'satin', loft ? '#c7714e' : '#1f2c3e', 0.15, 0.11, 0.24, { y: 0.12 }, 16);
+  b.torus('metal', loft ? BRASS : '#93a0b4', 0.15, 0.012, { y: 0.235, rx: Math.PI / 2 }, Math.PI * 2, 20);
+  b.ball('matte', loft ? '#7fa463' : '#2a8068', 0.17, { y: 0.36, sy: 0.95 }, 12);
 }
