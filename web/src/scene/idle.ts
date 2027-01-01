@@ -1,7 +1,7 @@
 import type { Agent, WingKind } from '../model/company';
 import { hash } from '../model/format';
 import type { Character, Mode } from './character';
-import { FRONT_PAD, gardenPlots, PLAZA_RING, polar, toWorld, type DeckLayout, type Layout, type Spot, type WingLayout } from './layout';
+import { FRONT_PAD, gardenIdleAngles, PLAZA_RING, polar, toWorld, type DeckLayout, type Layout, type Spot, type WingLayout } from './layout';
 import { rng } from './textures';
 
 /** What people do when they have no work: the places for it, and who goes where and when. */
@@ -45,12 +45,12 @@ export function wingSpots(w: WingLayout, kind: WingKind): IdleSpot[] {
 
   const at = (x: number, z: number) => toWorld(w.theta, x, z, w.platform).add(w.origin);
   if (w.courtyard) {
-    // Open-air GM command island: stand at the inner overlook facing the monument and courtyard.
+    // Open-air GM command island: stand just inward of the island edge overlooking the monument, well clear of the command table.
     out.push({
       id: `props:${w.name}:0`, mode: 'admire', zone: 'props', fits: (a) => a.project === w.name,
       spot: {
-        pos: at(0, w.inner + 0.32), yaw: w.theta + Math.PI, sit: false, theta: w.theta, ring,
-        exit: w.toRing.map((p) => p.clone()),
+        pos: polar(w.theta, w.inner - 0.24).add(w.origin), yaw: w.theta + Math.PI, sit: false, theta: w.theta, ring,
+        exit: [polar(w.theta, ring.r).add(w.origin)],
       },
     });
     return out;
@@ -119,7 +119,7 @@ export function deckSpots(d: DeckLayout): IdleSpot[] {
   const pocket = d.lounge.spots.map((spot, i): IdleSpot => ({
     id: id('pocket', i), mode: spot.sit ? 'sit' : 'mug', zone: 'pocket', mate: i < 2 ? id('pocket', i ^ 1) : undefined, fits, spot,
   }));
-  const garden = gardenPlots(d).filter((p) => p.i % 2).slice(0, 2).map(({ a }, i): IdleSpot => ({
+  const garden = gardenIdleAngles(d).map((a, i): IdleSpot => ({
     id: id('garden', i), mode: 'stretch', zone: 'garden', fits, spot: on(a, d.inner + 0.5, a + Math.PI),
   }));
   return [...plaza, ...pocket, ...atriumSpots(d), ...garden];

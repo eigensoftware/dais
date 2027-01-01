@@ -469,7 +469,7 @@ export class WingView {
     }
     // Pending learnings stand tucked cleanly inside the left flank of the island.
     const standZ = inner + 0.62;
-    const standX = -Math.max(0.92, standZ * Math.tan(span / 2) - 0.38);
+    const standX = -Math.max(0.92, standZ * Math.tan(span / 2) - 0.3);
     const stand = { x: standX, z: standZ };
     b.at(stand, () => bookStand(b, kit));
     const { parts, cover, pitch } = learningBook(kit);
