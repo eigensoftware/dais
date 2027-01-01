@@ -11,11 +11,13 @@ subset); a production loader would read the founder-facing .yaml.
 Shelled by the `dais` CLI via __main__ (like actions.py); importable by tests and
 the scheduler.
 """
+import contextlib
 import json
 import math
 import os
 import re
 import sqlite3
+import subprocess
 import sys
 import time
 
@@ -24,7 +26,8 @@ GUARD_ATOMS = {"confirm", "typed_confirm", "unblocked", "note", "verdict"}
 GUARD_PREFIXES = ("verify:", "attest:", "role:")
 EFFECT_KINDS = {"spawn", "spawn_from_meta", "aggregate", "script", "then"}
 DAIS_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_SLUG_RE = re.compile(r"^[a-z0-9._-]+$")
+_SLUG_RE = re.compile(r"^(?!\.{1,2}\Z)[a-z0-9._-]+\Z")   # one path segment; never "." or ".."
+_SHA_RE = re.compile(r"^[0-9a-f]{40,64}\Z")
 _LOCKED_METRIC_STATES = frozenset({"active", "measuring", "scoring"})
 _THRESHOLD_OPS = frozenset({">=", "<=", ">", "<", "=="})
 
@@ -77,6 +80,20 @@ def machine_for(home, project):
     """Resolve the machine path for `project`, honoring `machine:` in project.yaml."""
     ref = _project_yaml_line(home, project, "machine") or None
     return project_machine_path(home, project, ref)
+
+
+def require_project(root, name):
+    """Return `name` if it is a real project of this workspace, else raise ValueError. Every MCP
+    tool and HTTP route that takes a project name from a caller goes through here BEFORE the name
+    touches a path: a slug only (no separators, `.` or `..`), resolving inside <root>/projects/
+    (so a symlink can't lead out of the workspace), with a project.yaml."""
+    if not isinstance(name, str) or not _SLUG_RE.match(name):
+        raise ValueError(f"invalid project name: {name!r}")
+    base = os.path.realpath(os.path.join(root, "projects"))
+    pdir = os.path.realpath(os.path.join(base, name))
+    if os.path.dirname(pdir) != base or not os.path.isfile(os.path.join(pdir, "project.yaml")):
+        raise ValueError(f"no project: {name}")
+    return name
 
 
 def company_slug(name):
@@ -948,7 +965,6 @@ def _run_check(m, check, task, home=None, timeout=600):
     cmd = (m or {}).get("checks", {}).get(check)
     if not cmd:
         return None
-    import subprocess
     env = dict(
         os.environ,
         DAIS_ROOT=DAIS_ROOT,
@@ -969,36 +985,50 @@ def _run_check(m, check, task, home=None, timeout=600):
 
 # --- recorded check results (plan 2.7; migration 0012). `dais check` runs the machine's
 # declared checks.<name> in a worktree of the task's PR branch and records the outcome here;
-# a verify:<name> guard honors a FRESH record for the SAME PR before re-running anything. ---
+# a verify:<name> guard honors a FRESH PASS for the SAME COMMIT before re-running anything. ---
 CHECK_FRESH_HOURS = 24
 
 
-def record_check(conn, tid, name, ok, pr_url=None):
-    import json
+def pr_head_sha(pr_url, timeout=15):
+    """The commit at the head of the PR right now, or None when `gh` can't say."""
+    if not pr_url or str(pr_url).startswith("-"):
+        return None
+    try:
+        r = subprocess.run(["gh", "pr", "view", str(pr_url), "--json", "headRefOid", "-q", ".headRefOid"],
+                           capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    sha = r.stdout.strip().lower()
+    return sha if r.returncode == 0 and _SHA_RE.match(sha) else None
+
+
+def record_check(conn, tid, name, ok, pr_url=None, sha=None):
+    """Record one check outcome. `sha` is the commit the check ran on."""
     row = conn.execute("SELECT check_results FROM tasks WHERE id=?", (tid,)).fetchone()
     try:
         rec = json.loads(row[0]) if row and row[0] else {}
     except (ValueError, TypeError):
         rec = {}
     rec[name] = {"ok": 1 if ok else 0, "at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()),
-                 "pr": pr_url or None, "by": "dais check"}
+                 "pr": pr_url or None, "sha": (sha or "").lower() or None, "by": "dais check"}
     conn.execute("UPDATE tasks SET check_results=? WHERE id=?", (json.dumps(rec), tid))
     conn.commit()
     return rec[name]
 
 
 def check_result(task, name, now=None):
-    """The recorded result for `name` on this task row if it is FRESH (< CHECK_FRESH_HOURS) and
-    for the task's CURRENT pr_url; else None. A record for another PR, or a stale one, is not
-    evidence about the branch as it is now."""
-    import json
+    """The recorded PASS for `name` on this task row if it is FRESH (< CHECK_FRESH_HOURS), for the
+    task's CURRENT pr_url, and for the commit that PR points at now; else None. Anything else is
+    not evidence about the branch as it is: a failure may be fixed already (so it is re-checked,
+    never cached), and a push after the check makes the pass say nothing about the new commit.
+    A PR head that can't be read counts as moved. Records without a sha match on the PR alone."""
     if task is None or "check_results" not in task.keys() or not task["check_results"]:
         return None
     try:
         rec = (json.loads(task["check_results"]) or {}).get(name)
     except (ValueError, TypeError):
         return None
-    if not rec:
+    if not rec or not rec.get("ok"):
         return None
     pr_now = task["pr_url"] if "pr_url" in task.keys() else None
     if (rec.get("pr") or None) != (pr_now or None):
@@ -1009,6 +1039,8 @@ def check_result(task, name, now=None):
     except (ValueError, TypeError):
         return None
     if now_t - at > CHECK_FRESH_HOURS * 3600:
+        return None
+    if pr_now and rec.get("sha") and pr_head_sha(pr_now) != rec["sha"]:   # last: the only slow test
         return None
     return rec
 
@@ -1110,9 +1142,7 @@ def _precheck_verifiers(m, edge, task, ctx, actor=None, home=None, check_timeout
         allow_self = (not has_cmd) or (actor == "founder")
         v = (ctx.get("verifiers") or {}).get(check) if allow_self else None
         if v is None:
-            rec = check_result(task, check)
-            if rec is not None:
-                v = bool(rec.get("ok"))
+            v = True if check_result(task, check) else None
         if v is None:
             v = _run_check(m, check, task, home=home, timeout=check_timeout)
         results[check] = bool(v)
@@ -1142,14 +1172,12 @@ def _check_guards(conn, m, edge, task, ctx, actor=None, home=None, check_timeout
                 has_cmd = bool((m or {}).get("checks", {}).get(check))
                 allow_self = (not has_cmd) or (actor == "founder")
                 v = (ctx.get("verifiers") or {}).get(check) if allow_self else None
-                if v is None:                            # a fresh `dais check` record for this PR (2.7)
-                    rec = check_result(task, check)
-                    if rec is not None:
-                        v = bool(rec.get("ok"))
+                if v is None:                            # a fresh `dais check` pass for this commit (2.7)
+                    v = True if check_result(task, check) else None
                 if v is None:
                     v = _run_check(m, check, task, home=home, timeout=check_timeout)
             if not v:
-                raise GuardFailure(f"guard `verify:{check}` unmet (no fresh `dais check` record, "
+                raise GuardFailure(f"guard `verify:{check}` unmet (no fresh `dais check` pass for this commit, "
                                    f"checker returned false/absent, no --verify)")
         elif g.startswith("role:"):
             if task["assignee"] != g[len("role:"):]:
@@ -1357,6 +1385,24 @@ def _format_spawn_plan_note(key, specs):
     return "\n".join(lines)
 
 
+@contextlib.contextmanager
+def immediate(conn):
+    """Hold SQLite's write lock for the block: commit on success, roll back on error. Joins a
+    transaction that is already open. BEGIN IMMEDIATE takes the lock up front, where SQLite waits
+    for busy_timeout. A transaction that reads first and then upgrades to a write gets 'database
+    is locked' at once if another writer committed in between, however long the timeout is."""
+    if conn.in_transaction:
+        yield
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
+
+
 def fire(conn, m, tid, verb, actor, ctx=None, _nested=False, home=None, check_timeout=600):
     """Fire the (state,verb) edge as `actor`. Validates actor + guards, applies the state change,
     then runs effects — which themselves fire edges. Returns a result dict. Raises GuardFailure.
@@ -1365,7 +1411,8 @@ def fire(conn, m, tid, verb, actor, ctx=None, _nested=False, home=None, check_ti
     together or not at all — a failing effect rolls the whole fire back, so the DB never shows
     a half-applied release. Concurrency-safe: the state change is a compare-and-swap
     (`WHERE status=<from>`), so two racing fires can't both apply (and double-run effects) —
-    the loser sees the task moved and fails cleanly."""
+    the loser sees the task moved and fails cleanly. A standalone fire takes the write lock with
+    BEGIN IMMEDIATE, so a busy database makes it wait instead of fail (see `immediate`)."""
     ctx = ctx or {}
     eff_home = home or _home_of(conn)
     top = not _nested
@@ -1388,8 +1435,11 @@ def fire(conn, m, tid, verb, actor, ctx=None, _nested=False, home=None, check_ti
                         pre_verified = _precheck_verifiers(
                             m, pre_edge, pre_task, ctx, actor=actor, home=eff_home, check_timeout=check_timeout
                         )
-        # SAVEPOINT (not BEGIN) so a caller's open transaction is joined, not clobbered;
-        # standalone it opens one. Rollback-to-savepoint undoes only this fire's work.
+        # A caller's open transaction is joined, not clobbered; standalone we open our own.
+        # Rollback-to-savepoint undoes only this fire's work.
+        owns_txn = not conn.in_transaction
+        if owns_txn:
+            conn.execute("BEGIN IMMEDIATE")
         conn.execute("SAVEPOINT dais_fire")
     try:
         task = task_row(conn, tid)
@@ -1496,6 +1546,8 @@ def fire(conn, m, tid, verb, actor, ctx=None, _nested=False, home=None, check_ti
         if top:
             conn.execute("ROLLBACK TO SAVEPOINT dais_fire")
             conn.execute("RELEASE SAVEPOINT dais_fire")
+            if owns_txn:
+                conn.rollback()
         raise
     if top:
         conn.execute("RELEASE SAVEPOINT dais_fire")
@@ -1903,6 +1955,21 @@ def recover_interrupted(conn, m, project):
                               lambda e: e.get("verb") == "interrupt")
 
 
+def interrupt_task(conn, m, tid):
+    """Rewind ONE task whose run died: fire its machine's system `interrupt` edge, unless another
+    run is still live on it. The live check and the rewind share one write transaction, so a run
+    that starts in between can't lose its task. Returns True if the task was rewound."""
+    with immediate(conn):
+        if conn.execute("SELECT 1 FROM runs WHERE task_id=? AND status='running'", (tid,)).fetchone():
+            return False
+        task = task_row(conn, tid)
+        edge = _find_edge(m, task["status"], "interrupt") if task else None
+        if not edge or edge.get("by") != "system":
+            return False
+        fire(conn, m, tid, "interrupt", "system")
+        return True
+
+
 def yolo_sweep(conn, m, project, veto_min=0):
     """Yolo mode (design/yolo-mode.md): fire the human gates the machine explicitly tagged
     `"yolo": true`, as if the human clicked through. THE HONESTY RULE: only permission guards
@@ -2088,10 +2155,11 @@ def _main(argv):
         print(default_check_for(load(argv[1]), argv[2])); return 0
     if cmd == "check-cmd":             # check-cmd <machine> <name> -> the declared command ('' = none)
         print((load(argv[1]).get("checks") or {}).get(argv[2], "")); return 0
-    if cmd == "record-check":          # record-check <db> <task> <name> <0|1> [<pr>]
+    if cmd == "record-check":          # record-check <db> <task> <name> <0|1> [<pr>] [<sha>]
         conn = open_db(argv[1])
         try:
-            r = record_check(conn, argv[2], argv[3], argv[4] == "1", argv[5] if len(argv) > 5 else None)
+            r = record_check(conn, argv[2], argv[3], argv[4] == "1",
+                             argv[5] if len(argv) > 5 else None, argv[6] if len(argv) > 6 else None)
         except sqlite3.OperationalError:
             print("record-check: this db has no check_results column — run `dais migrate`", file=sys.stderr)
             return 1
@@ -2208,7 +2276,6 @@ def _main(argv):
             _name = _sc.get("name") if isinstance(_sc, dict) else str(_sc)
             _spath = os.path.join(os.path.dirname(os.path.abspath(mp)), "scripts", _name)
             if os.path.isfile(_spath) and os.access(_spath, os.X_OK):
-                import subprocess
                 try:  # task_row's narrow SELECT omits pr_url — fetch it directly
                     _row = conn.execute("SELECT pr_url FROM tasks WHERE id=?", (tid,)).fetchone()
                     _pr = (_row[0] or "") if _row else ""

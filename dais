@@ -49,13 +49,19 @@ dais — T3-native autonomous company control plane
 U
 }
 
+# Values reach python as argv, never inside its source: a quote in one would run as code.
 valid_status(){
   local mp; mp="$(machine_path "$1")"; [ -n "$mp" ] || return 1
-  python3 -c "import sys;sys.path.insert(0,'$DAIS_ROOT/harness');import machine as M;m=M.load('$mp');sys.exit(0 if '$2' in m.get('states',{}) else 1)" 2>/dev/null
+  python3 -c 'import sys;sys.path.insert(0,sys.argv[1]);import machine as M;sys.exit(0 if sys.argv[3] in M.load(sys.argv[2]).get("states",{}) else 1)' \
+    "$DAIS_ROOT/harness" "$mp" "$2" 2>/dev/null
 }
 status_help(){
   local mp; mp="$(machine_path "$1")"; [ -n "$mp" ] || return 0
-  python3 -c "import sys;sys.path.insert(0,'$DAIS_ROOT/harness');import machine as M;print(' '.join(M.load('$mp').get('states',{})))" 2>/dev/null
+  python3 -c 'import sys;sys.path.insert(0,sys.argv[1]);import machine as M;print(" ".join(M.load(sys.argv[2]).get("states",{})))' \
+    "$DAIS_ROOT/harness" "$mp" 2>/dev/null
+}
+check_task_id(){
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "invalid task id: $1 (letters, digits, . _ -)"; exit 1; }
 }
 
 cmd="${1:-status}"; shift 2>/dev/null || true
@@ -161,9 +167,10 @@ MD
     sub="${1:?task show|add|set}"; shift 2>/dev/null || true
     case "$sub" in
       show)
-        id="${1:?usage: dais task show <id>}"
+        id="${1:?usage: dais task show <id>}"; check_task_id "$id"
         [ -n "$(db "SELECT 1 FROM tasks WHERE id='$(sqlesc "$id")';")" ] || { echo "no task: $id"; exit 1; }
-        python3 -c "import sys;sys.path.insert(0,'$DAIS_ROOT/harness');import machine as M, scheduler as S;print(S.format_task_record(M.open_db('$DB'), '$id'))" ;;
+        python3 -c 'import sys;sys.path.insert(0,sys.argv[1]);import machine as M, scheduler as S;print(S.format_task_record(M.open_db(sys.argv[2]), sys.argv[3]))' \
+          "$DAIS_ROOT/harness" "$DB" "$id" ;;
       add)
         proj="${1:?usage: dais task add <project> \"title\" [...]}"; shift
         id=""; title=""; pri="medium"; st=""; asg=""; notes=""; dep=""; tm=""; meta=""
@@ -185,6 +192,7 @@ MD
           *) [ -n "$title" ] && { echo "task add: unexpected arg: $1"; exit 1; }; title="$1"; shift;;
         esac; done
         [ -n "$title" ] || { echo "need a title"; exit 1; }
+        [ -z "$id" ] || check_task_id "$id"
         [ -f "$DB" ] || db_init >/dev/null 2>&1
         MP="$(machine_path "$proj")"
         [ -n "$MP" ] || { echo "task add: no machine for project '$proj'"; exit 1; }
@@ -202,7 +210,7 @@ MD
         dup="$(db "SELECT notes FROM tasks WHERE id='$(sqlesc "$id")';" 2>/dev/null | grep -o 'possible duplicate of [^ ]* .*' | tail -1)"
         if [ -n "$dup" ]; then echo "  ⚠ $dup"; fi ;;
       set)
-        id="${1:?usage: dais task set <id> [...]}"; shift
+        id="${1:?usage: dais task set <id> [...]}"; shift; check_task_id "$id"
         [ -n "$(db "SELECT 1 FROM tasks WHERE id='$(sqlesc "$id")';")" ] || { echo "task set: no task '$id'"; exit 1; }
         sets=""; newst=""; dep=""; depset=0; notes_add=""; meta_patch=""
         while [ $# -gt 0 ]; do case "$1" in
@@ -341,6 +349,7 @@ MD
 
   fire)
     id="${1:?usage: dais fire <task-id> <verb> [...]}"; verb="${2:?usage: dais fire <task-id> <verb> [...]}"; shift 2 2>/dev/null || true
+    check_task_id "$id"
     proj="$(db "SELECT project FROM tasks WHERE id='$(sqlesc "$id")';")"
     [ -n "$proj" ] || { echo "no task: $id"; exit 1; }
     MP="$(machine_path "$proj")"
@@ -349,7 +358,7 @@ MD
     exec python3 "$DAIS_ROOT/harness/machine.py" fire "$DB" "$MP" "$id" "$verb" "$actor" "${args[@]+"${args[@]}"}" ;;
 
   check)
-    id="${1:?usage: dais check <task-id> [<check>] [--branch <branch>]}"; shift
+    id="${1:?usage: dais check <task-id> [<check>] [--branch <branch>]}"; shift; check_task_id "$id"
     name=""; branch=""
     while [ $# -gt 0 ]; do case "$1" in
       --branch) branch="$2"; shift 2;;
@@ -375,19 +384,20 @@ MD
     wt="$repo/.worktrees/check-$id"
     git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1 || true
     git -C "$repo" worktree add --detach --force "$wt" "$ref" >/dev/null 2>&1 || { echo "check: worktree add failed"; exit 1; }
+    sha="$(git -C "$wt" rev-parse HEAD 2>/dev/null)"
     echo "▶ $name on $id ($branch): $cmd_c"
     ( cd "$wt" && DAIS_TASK="$id" DAIS_PROJECT="$proj" DAIS_PR="$pr" bash -c "$cmd_c" ); rc=$?
     git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1; git -C "$repo" worktree prune >/dev/null 2>&1
     ok=0; [ "$rc" -eq 0 ] && ok=1
-    python3 "$DAIS_ROOT/harness/machine.py" record-check "$DB" "$id" "$name" "$ok" "$pr" >/dev/null || exit 1
+    python3 "$DAIS_ROOT/harness/machine.py" record-check "$DB" "$id" "$name" "$ok" "$pr" "$sha" >/dev/null || exit 1
     exit $rc ;;
 
   brief)
-    id="${1:?usage: dais brief <task-id>}"
+    id="${1:?usage: dais brief <task-id>}"; check_task_id "$id"
     exec python3 "$DAIS_ROOT/harness/brief.py" "$DB" "$DAIS_HOME" "$id" ;;
 
   edges|actions)
-    id="${1:?usage: dais edges <task-id>}"
+    id="${1:?usage: dais edges <task-id>}"; check_task_id "$id"
     row="$(db -separator '|' "SELECT project,status FROM tasks WHERE id='$(sqlesc "$id")';")"
     [ -n "$row" ] || { echo "no task: $id"; exit 1; }
     eproj="${row%%|*}"; estate="${row#*|}"

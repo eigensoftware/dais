@@ -74,7 +74,7 @@ machine_path(){
   local local_m="$DAIS_HOME/projects/$1/machine.json"
   [ -f "$local_m" ] && { printf '%s' "$local_m"; return 0; }
   local mach; mach="$(pcfg "$1" machine 2>/dev/null)"
-  DAIS_MACH="$mach" python3 -c "import os,sys;sys.path.insert(0,'$DAIS_ROOT/harness');import machine as M;print(M.default_machine_path('$DAIS_ROOT', os.environ.get('DAIS_MACH') or None))" 2>/dev/null
+  python3 -c 'import sys;sys.path.insert(0,sys.argv[1]+"/harness");import machine as M;print(M.default_machine_path(sys.argv[1], sys.argv[2] or None))' "$DAIS_ROOT" "$mach" 2>/dev/null
 }
 
 repo_path(){

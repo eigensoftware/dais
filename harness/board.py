@@ -5,6 +5,8 @@ Task / Run / Project / Snapshot shapes, `load_snapshot`, run history, and
 per-project config readers. Read-only: this module never writes dais.db.
 """
 import datetime as _dt
+import json
+import math
 import os
 import re
 import sqlite3
@@ -43,6 +45,28 @@ def seconds_between(a, b):
 
 def utc_now():
     return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+# --------------------------------------------------------------------------- #
+# JSON for browsers and MCP clients
+# --------------------------------------------------------------------------- #
+def _finite(v):
+    if isinstance(v, float):
+        return v if math.isfinite(v) else None
+    if isinstance(v, dict):
+        return {k: _finite(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_finite(x) for x in v]
+    return v
+
+
+def strict_json(obj, **kw):
+    """json.dumps that always emits valid JSON. Python writes Infinity and NaN as bare words that
+    JSON.parse rejects, so one bad ledger row would blank the whole HQ. They become null here."""
+    try:
+        return json.dumps(obj, allow_nan=False, **kw)
+    except ValueError:
+        return json.dumps(_finite(obj), allow_nan=False, **kw)
 
 
 # --------------------------------------------------------------------------- #

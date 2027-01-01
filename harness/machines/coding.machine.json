@@ -28,7 +28,7 @@
     "cancelled":        {"terminal": true}
   },
   "checks": {
-    "ci_green": "[ -z \"${DAIS_PR:-}\" ] || ! command -v gh >/dev/null 2>&1 || ! gh pr checks \"$DAIS_PR\" 2>/dev/null | grep -qiE '\\b(fail|failure|pending|queued|in_progress)\\b'"
+    "ci_green": "[ -z \"${DAIS_PR:-}\" ] || { out=$(gh pr checks \"$DAIS_PR\" 2>/dev/null) && [ -n \"$out\" ] && printf '%s\\n' \"$out\" | awk -F '\\t' '$2 != \"pass\" && $2 != \"skipping\" { bad = 1 } END { exit bad + 0 }'; }"
   },
   "edges": [
     {"from": "proposed",        "to": "proposal_review", "by": "lead",     "verb": "submit"},
