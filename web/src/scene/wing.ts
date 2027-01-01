@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { kindLabel, priorityRank, type Agent, type Wing } from '../model/company';
-import { hash, sentence } from '../model/format';
+import { hash, wingLabel } from '../model/format';
 import { Batch, boxUv, sector, sectorSlab, type MatKey } from './batch';
 import { nameplate, NoteBoard, runColors, runHistory, WallBoard } from './board';
 import { islandProp, islandRug } from './atrium';
@@ -201,7 +201,7 @@ export class WingView {
     this.group.add(this.wall);
 
     // Nameplate along the front edge
-    const tex = nameplate(sentence(wing.name.replace(/-/g, ' ')), kindLabel[wing.kind], kit.spec.name, this.accent);
+    const tex = nameplate(wingLabel(wing.name, wing.company), kindLabel[wing.kind], kit.spec.name, this.accent);
     tex.center.set(0.5, 0.5);
     tex.wrapS = THREE.RepeatWrapping;
     tex.repeat.x = -1;
