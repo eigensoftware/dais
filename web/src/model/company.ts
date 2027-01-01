@@ -4,7 +4,7 @@ import type { FeedEvent, GoalDiagnosis, Machine, MachineEdge, MilestoneItem, Mil
 
 /** Everything the 3D world and the HUD derive from a snapshot. Pure functions, no DOM. */
 
-export type WingKind = 'coding' | 'marketing' | 'support' | 'ops' | 'advisory';
+export type WingKind = 'coding' | 'marketing' | 'support' | 'ops' | 'advisory' | 'gm';
 export type AgentStatus = 'running' | 'gate' | 'over' | 'cooling' | 'blocked' | 'idle';
 
 export interface Agent {
@@ -85,6 +85,7 @@ export const kindLabel: Record<WingKind, string> = {
   support: 'Support desk',
   ops: 'Operations bay',
   advisory: 'Strategy lounge',
+  gm: 'Command table',
 };
 
 export const statusLabel: Record<AgentStatus, string> = {
@@ -151,13 +152,19 @@ function rolesOf(p: ProjectSnapshot): string[] {
 }
 
 function kindOf(p: ProjectSnapshot, roles: string[]): WingKind {
+  const explicit = (p.kind ?? '').trim().toLowerCase();
+  if (explicit === 'gm' || explicit === 'coding' || explicit === 'marketing' || explicit === 'support' || explicit === 'ops' || explicit === 'advisory') {
+    return explicit;
+  }
   const name = `${p.machine_name ?? ''} ${p.machine?.name ?? ''}`.toLowerCase();
+  if (/\bgm\b|general[-_ ]?manager/.test(name)) return 'gm';
   if (/market|content|growth/.test(name)) return 'marketing';
   if (/support|care|desk/.test(name)) return 'support';
   if (/\bops\b|operation|infra|sre/.test(name)) return 'ops';
   if (/advis|strateg|research/.test(name)) return 'advisory';
   if (/coding|lean|software/.test(name)) return 'coding';
   // A custom machine: read the cast instead.
+  if (roles.length === 1 && roles[0].toLowerCase() === 'gm') return 'gm';
   if (roles.some((r) => /engineer|developer|qa/.test(r))) return 'coding';
   if (roles.some((r) => /writer|editor|market/.test(r))) return 'marketing';
   if (roles.some((r) => /support|success/.test(r))) return 'support';

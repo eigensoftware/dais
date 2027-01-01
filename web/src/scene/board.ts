@@ -29,7 +29,7 @@ export function runHistory(wing: Wing): { id: string; tone: RunTone }[] {
 }
 
 // ------------------------------------------------------------------ privacy
-const DEPARTMENTS: Record<WingKind, string> = { coding: 'Engineering', marketing: 'Creative', support: 'Support', ops: 'Operations', advisory: 'Strategy' };
+const DEPARTMENTS: Record<WingKind, string> = { coding: 'Engineering', marketing: 'Creative', support: 'Support', ops: 'Operations', advisory: 'Strategy', gm: 'Command' };
 const CHORES = [
   'Improve the main flow', 'Review the next release', 'Prepare the weekly update', 'Tidy up the backlog',
   'Check the numbers', 'Draft the next version', 'Fix a small issue', 'Plan the next step',

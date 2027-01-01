@@ -1,12 +1,12 @@
 import type { Agent, WingKind } from '../model/company';
 import { hash } from '../model/format';
 import type { Character, Mode } from './character';
-import { FRONT_PAD, gardenPlots, PLAZA_RING, polar, toWorld, type DeckLayout, type Layout, type Spot, type WingLayout } from './layout';
+import { FRONT_PAD, gardenIdleAngles, PLAZA_RING, polar, toWorld, type DeckLayout, type Layout, type Spot, type WingLayout } from './layout';
 import { rng } from './textures';
 
 /** What people do when they have no work: the places for it, and who goes where and when. */
 
-type Zone = 'desk' | 'props' | 'stretch' | 'plaza' | 'garden' | 'pocket' | 'hub';
+type Zone = 'desk' | 'props' | 'stretch' | 'plaza' | 'atrium' | 'garden' | 'pocket' | 'hub';
 
 /** A place for a pause. One person at a time. */
 export interface IdleSpot {
@@ -21,7 +21,7 @@ export interface IdleSpot {
 }
 
 /** How often people choose a place. A trip to the hub of a campus is long, so it stays rare. */
-const WEIGHT: Record<Zone, number> = { desk: 3, props: 2, stretch: 2, plaza: 1.2, garden: 1, pocket: 1.6, hub: 0.35 };
+const WEIGHT: Record<Zone, number> = { desk: 3, props: 2, stretch: 2, plaza: 1.2, atrium: 1.4, garden: 1, pocket: 1.6, hub: 0.35 };
 const COMPANY = 3;
 /** Seconds in one place. */
 const DWELL = [20, 45];
@@ -44,6 +44,17 @@ export function wingSpots(w: WingLayout, kind: WingKind): IdleSpot[] {
   if (!ring) return out;
 
   const at = (x: number, z: number) => toWorld(w.theta, x, z, w.platform).add(w.origin);
+  if (w.courtyard) {
+    // Open-air GM command island: stand just inward of the island edge overlooking the monument, well clear of the command table.
+    out.push({
+      id: `props:${w.name}:0`, mode: 'admire', zone: 'props', fits: (a) => a.project === w.name,
+      spot: {
+        pos: polar(w.theta, w.inner - 0.24).add(w.origin), yaw: w.theta + Math.PI, sit: false, theta: w.theta, ring,
+        exit: [polar(w.theta, ring.r).add(w.origin)],
+      },
+    });
+    return out;
+  }
   const R = w.outer - 0.28;
   const board = Math.min(4.7, w.span * R * 0.5);
   const wall = R * Math.cos(Math.min(0.5, board / 2 / R)) - 0.4;
@@ -61,9 +72,34 @@ export function wingSpots(w: WingLayout, kind: WingKind): IdleSpot[] {
       id: `props:${w.name}:${s}`, mode: 'browse', zone: 'props', fits: (a) => a.project === w.name,
       spot: {
         pos: at(s * x, z), yaw: w.theta + s * Math.atan2(prop - x, wall - z), sit: false, theta: w.theta, ring,
-        exit: [...aisle, at(0, w.inner + 0.3), polar(w.theta, ring.r).add(ring.origin)],
+        exit: [...aisle, at(0, w.inner + 0.3), ...w.toRing.map((p) => p.clone())],
       },
     });
+  }
+  return out;
+}
+
+/** Collaborative huddle pods in a large deck's mid-ring atrium. */
+export function atriumSpots(d: DeckLayout): IdleSpot[] {
+  if (!d.atrium) return [];
+  const fits = (_: Agent, company: string) => company === d.company;
+  const id = (i: number) => `atrium:${d.company}:${i}`;
+  const out: IdleSpot[] = [];
+  let idx = 0;
+  for (const pod of d.atrium.pods) {
+    if (!pod.spots.length) continue;
+    const base = idx;
+    pod.spots.forEach((spot, k) => {
+      out.push({
+        id: id(base + k),
+        mode: 'sit',
+        zone: 'atrium',
+        mate: pod.spots.length > 1 ? id(base + (k ^ 1)) : undefined,
+        fits,
+        spot,
+      });
+    });
+    idx += pod.spots.length;
   }
   return out;
 }
@@ -83,10 +119,10 @@ export function deckSpots(d: DeckLayout): IdleSpot[] {
   const pocket = d.lounge.spots.map((spot, i): IdleSpot => ({
     id: id('pocket', i), mode: spot.sit ? 'sit' : 'mug', zone: 'pocket', mate: i < 2 ? id('pocket', i ^ 1) : undefined, fits, spot,
   }));
-  const garden = gardenPlots(d).filter((p) => p.i % 2).slice(0, 2).map(({ a }, i): IdleSpot => ({
+  const garden = gardenIdleAngles(d).map((a, i): IdleSpot => ({
     id: id('garden', i), mode: 'stretch', zone: 'garden', fits, spot: on(a, d.inner + 0.5, a + Math.PI),
   }));
-  return [...plaza, ...pocket, ...garden];
+  return [...plaza, ...pocket, ...atriumSpots(d), ...garden];
 }
 
 /** The lounge in front of the founder. It is open to all companies. */

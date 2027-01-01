@@ -62,6 +62,7 @@ const PATHS: Record<string, string> = {
   support: 'M4 5h16v11h-8.5L7 20v-4H4z',
   pulse: 'M3 12h4l3-7 4 14 3-7h4',
   advisory: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM15.5 8.5l-2 5-5 2 2-5z',
+  gm: 'M12 2.5v3.5M12 18v3.5M2.5 12H6M18 12h3.5M12 6.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11zM12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4z',
   queue: 'M4 6.5h16M4 12h16M4 17.5h9',
   gate: 'M12 3.5 20.5 12 12 20.5 3.5 12z',
 };

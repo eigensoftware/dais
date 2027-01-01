@@ -174,6 +174,8 @@ export interface ProjectSnapshot {
   name: string;
   /** Projects with the same company share one deck. */
   company?: string;
+  /** Optional explicit wing kind from the server (e.g. 'gm'). */
+  kind?: string;
   stage_goal: string;
   machine_name?: string;
   roles?: Record<string, RoleConfig>;

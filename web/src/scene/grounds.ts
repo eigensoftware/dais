@@ -3,7 +3,7 @@ import { Reflector } from 'three/addons/objects/Reflector.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { tierLevel, type ProsperityTier } from '../model/prosperity';
 import { Batch, boxUv, sector } from './batch';
-import { BRASS, espressoBar, fig, hedge, PLASTER, PROP_LAYER, roundTable, sofa, stool, WOOD } from './furniture';
+import { atriumScenery, BRASS, espressoBar, fig, hedge, PLASTER, PROP_LAYER, ringArcs, roundTable, sofa, stool, WOOD } from './furniture';
 import { CampusGrowth } from './growth';
 import { QuotaJars } from './jars';
 import type { Kit } from './kit';
@@ -213,8 +213,20 @@ export class Grounds implements Scenery {
       { geo: sector(0, R - 0.02, 0, Math.PI * 2, 96).translate(0, WAVE_Y, 0), order: 0 },
       ...layout.wings.map((w, i) => ({ geo: sector(w.inner, w.outer, w.theta, w.span).translate(0, w.platform + WAVE_Y, 0), order: i + 1 })),
     ];
-    if (loft) for (const r of [RING_RADIUS - 0.42, RING_RADIUS + 0.42, R - 0.5]) patches.push({ geo: sector(r - 0.05, r + 0.05, 0, Math.PI * 2, 128).translate(0, WAVE_Y + 0.003, 0), order: -1, inlay: true });
-    else patches.push({ geo: sector(R, R + 9, 0, Math.PI * 2, 96).translate(0, WAVE_Y, 0), order: -1 });
+    if (loft) {
+      for (const r of [RING_RADIUS - 0.42, RING_RADIUS + 0.42, R - 0.5]) patches.push({ geo: sector(r - 0.05, r + 0.05, 0, Math.PI * 2, 128).translate(0, WAVE_Y + 0.003, 0), order: -1, inlay: true });
+      const d0 = layout.decks[0];
+      if (d0?.atrium) {
+        const cuts = [{ at: 0, half: 0.16 }, ...(d0.gm ? [{ at: d0.gm.theta, half: d0.gm.span / 2 + 0.12 }] : [])];
+        for (const { mid, span } of ringArcs(cuts)) {
+          const seg = Math.max(12, Math.round(span * 24));
+          for (const dr of [-0.36, 0.36]) {
+            const r = d0.atrium.ringR + dr;
+            patches.push({ geo: sector(r - 0.04, r + 0.04, mid, span, seg).translate(0, WAVE_Y + 0.003, 0), order: -1, inlay: true });
+          }
+        }
+      }
+    } else patches.push({ geo: sector(R, R + 9, 0, Math.PI * 2, 96).translate(0, WAVE_Y, 0), order: -1 });
     return new FloorWave(kit, patches, RING_RADIUS - 1.5, loft ? R + 1 : R + 8);
   }
 
@@ -256,11 +268,13 @@ export class Grounds implements Scenery {
       b.add(sector(r - w / 2, r + w / 2, 0, Math.PI * 2, 128), 'metal', BRASS, { y: 0.004 });
     }
     // Trees in the gaps between the wings
+    const outerWings = layout.wings.filter((w) => !w.courtyard);
     const seams = this.seams(layout);
     seams.forEach((a, i) => {
-      const r = layout.wings[0] ? layout.wings[0].inner - 0.35 : 6;
+      const r = outerWings[0] ? outerWings[0].inner - 0.35 : 6;
       b.at({ x: Math.sin(a) * r, z: Math.cos(a) * r }, () => fig(b, kit, i + 3, 1.5));
     });
+    if (layout.decks[0]?.atrium) atriumScenery(b, kit, layout.decks[0], companyColor(kit.spec.name, 0), 17, 0);
     this.group.add(b.build(kit.mats));
 
     // The skylight is outside the picture. Its frame only casts shadows on the floor.
@@ -295,14 +309,19 @@ export class Grounds implements Scenery {
     line(RING_RADIUS + 0.5, 0.018, 0.75);
     line(R - 0.35, 0.03, 0.9);
     line(R + 0.15, 0.014, 0.5);
-    for (const w of layout.wings) for (let k = -2; k <= 2; k++) {
-      const a = w.theta + k * 0.045;
-      const m = (RING_RADIUS + 0.5 + w.inner) / 2;
-      b.box('glow', kit.accent('coding', 0), 0.02, 0.003, w.inner - RING_RADIUS - 0.5, { x: Math.sin(a) * m, y: 0.007, z: Math.cos(a) * m, ry: a, gain: 0.55 });
+    const outerWings = layout.wings.filter((w) => !w.courtyard);
+    if (layout.decks[0]?.atrium) {
+      atriumScenery(b, kit, layout.decks[0], companyColor(kit.spec.name, 0), 17, 0);
+    } else {
+      for (const w of outerWings) for (let k = -2; k <= 2; k++) {
+        const a = w.theta + k * 0.045;
+        const m = (RING_RADIUS + 0.5 + w.inner) / 2;
+        b.box('glow', kit.accent('coding', 0), 0.02, 0.003, w.inner - RING_RADIUS - 0.5, { x: Math.sin(a) * m, y: 0.007, z: Math.cos(a) * m, ry: a, gain: 0.55 });
+      }
     }
     // Light bollards in the gaps between the wings
     this.seams(layout).forEach((a, i) => {
-      for (const [k, rr] of [layout.wings[0]?.inner ?? 6, (layout.wings[0]?.outer ?? 14) + 0.5].entries()) {
+      for (const [k, rr] of [outerWings[0]?.inner ?? 6, (outerWings[0]?.outer ?? 14) + 0.5].entries()) {
         b.at({ x: Math.sin(a) * rr, z: Math.cos(a) * rr, ry: a }, () => {
           if (k === 0) return fig(b, kit, i + 5, 1.25);
           b.box('metal', '#39465a', 0.2, 1.1, 0.2, { y: 0.55 }, 0.03);
@@ -329,7 +348,7 @@ export class Grounds implements Scenery {
 
   /** Angles halfway between neighbours, where nothing else stands. */
   private seams(layout: Layout): number[] {
-    const w = layout.wings;
+    const w = layout.wings.filter((x) => !x.courtyard);
     if (!w.length) return [];
     const half = w[0].span / 2 + 0.03;
     const out = [w[0].theta - half - 0.02];
@@ -339,7 +358,8 @@ export class Grounds implements Scenery {
 
   /** A small company leaves part of the circle free. Trees and benches fill it until a team moves in. */
   private garden(kit: Kit, layout: Layout): void {
-    const { wings, lounge } = layout;
+    const wings = layout.wings.filter((x) => !x.courtyard);
+    const { lounge } = layout;
     if (!wings.length) return;
     const loft = kit.spec.name === 'loft';
     const b = new Batch();

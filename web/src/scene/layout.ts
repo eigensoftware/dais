@@ -26,6 +26,11 @@ const LOUNGE_SPAN = 0.74;
 const MAX_SPAN = 1.32;
 /** Free arc on a company deck, for the bridge, the pocket lounge and the garden. */
 const FREE_SPAN = 1.95;
+/** Angular clearance added past half of the GM island span for outer-bay bypass walkways. */
+export const GM_BYPASS_PAD = 0.24;
+/** Minimum walk-corridor clearances (center-to-segment) around atrium furniture. */
+export const HUDDLE_CLEAR = 1.55;
+export const PLANTER_CLEAR = 1.0;
 /** Extra characters that one role can have at work at the same time. */
 export const OVERFLOW = 2;
 export const PAD_RADIUS = 1.35;
@@ -95,6 +100,26 @@ export interface WingLayout {
   rows: number;
   stations: StationLayout[];
   center: THREE.Vector3;
+  /** True for a GM command island seated in the inner courtyard instead of an outer perimeter bay. */
+  courtyard?: boolean;
+  /** Obstacle-free waypoints from the front of the wing to its walkway ring. */
+  toRing: THREE.Vector3[];
+}
+
+export interface AtriumPod {
+  theta: number;
+  r: number;
+  kind: 'huddle' | 'planter';
+  spots: Spot[];
+}
+
+export interface AtriumLayout {
+  /** Radius of the concentric courtyard ring inlay. */
+  ringR: number;
+  /** Radial walkways connecting the inner ring / GM island to each outer bay. */
+  walkways: { theta: number; fromR: number; toR: number }[];
+  /** Low huddle seating pods and architectural planters placed in clear courtyard wedges. */
+  pods: AtriumPod[];
 }
 
 export interface DeckLayout {
@@ -108,6 +133,10 @@ export interface DeckLayout {
   outer: number;
   ring: Ring;
   wings: WingLayout[];
+  /** Inner-courtyard GM command island, if this company has a GM wing alongside execution wings. */
+  gm: WingLayout | null;
+  /** Mid-ring courtyard atrium geometry and seating pods when the deck annulus is wide. */
+  atrium: AtriumLayout | null;
   /** Angles, seen from the deck center, of the pocket lounge and of the free arc on both sides of the bridge. */
   lounge: { theta: number; spots: Spot[] };
   free: { side: 1 | -1; from: number; to: number }[];
@@ -137,23 +166,127 @@ export function layoutKey(c: Company): string {
   return c.companies.map((g) => `${g.name}=${g.wings.map((w) => `${w.name}:${w.kind}:${w.agents.map((a) => a.role).join(',')}`).join('|')}`).join('||');
 }
 
-const rowsOf = (g: CompanyGroup, min: number) => Math.max(min, ...g.wings.map((w) => Math.ceil(w.agents.length / 2)));
+const wrapAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+
+function distPointToSeg2D(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const len2 = dx * dx + dz * dz;
+  if (len2 < 1e-9) return Math.hypot(px - ax, pz - az);
+  const t = THREE.MathUtils.clamp(((px - ax) * dx + (pz - az) * dz) / len2, 0, 1);
+  return Math.hypot(px - (ax + t * dx), pz - (az + t * dz));
+}
+
+const outerWingsOf = (g: CompanyGroup) => {
+  const gm = g.wings.length > 1 ? g.wings.find((w) => w.kind === 'gm') ?? null : null;
+  return { gm, outer: gm ? g.wings.filter((w) => w !== gm) : g.wings };
+};
+
+const rowsOf = (g: CompanyGroup, min: number) => {
+  const { outer } = outerWingsOf(g);
+  return Math.max(min, ...outer.map((w) => Math.ceil(w.agents.length / 2)));
+};
 
 /** Rings of departments around one center. `middle` is the angle of the middle department. */
 function placeWings(g: CompanyGroup, o: { ring: Ring; free: number; floor: number; rows: number; middle: number; platform: number }) {
   const { ring, rows, platform } = o;
   const { origin } = ring;
-  const n = Math.max(1, g.wings.length);
+  const { gm: gmWing, outer: execWings } = outerWingsOf(g);
+
+  // Inner-courtyard GM command island between the central monument/ring and the outer execution bays.
+  let gmLayout: WingLayout | null = null;
+  let minFloor = o.floor;
+  if (gmWing) {
+    const gmInner = ring.r + 0.9;
+    const gmOuter = gmInner + 2.2;
+    const gmAgents = Math.max(1, gmWing.agents.length);
+    const gmSpan = Math.min(1.48, gmAgents === 1 ? 0.78 : 0.78 + (gmAgents - 1) * 0.44);
+    const gmTheta = o.middle;
+    const at = (x: number, z: number) => toWorld(gmTheta, x, z, platform).add(origin);
+    const seatZ = gmOuter - 0.54;
+    const halfArcW = ((gmInner + gmOuter) / 2) * Math.tan(gmSpan / 2);
+    const toRing = [polar(gmTheta + gmSpan / 2 + 0.14, ring.r).add(origin)];
+    const stations = gmWing.agents.map((a, k): StationLayout => {
+      const spread = gmAgents === 1 ? 0 : (k - (gmAgents - 1) / 2) * Math.min(2.45, (halfArcW * 1.65) / Math.max(1, gmAgents - 1));
+      const x = spread;
+      const z = seatZ;
+      const yaw = Math.PI - x * 0.12;
+      const exitSide = x < -0.05 ? -1 : 1;
+      const flankX = exitSide * Math.max(Math.abs(x) + 1.42, halfArcW + 0.16);
+      const ringAt = polar(gmTheta + exitSide * (gmSpan / 2 + 0.14), ring.r).add(origin);
+      const out = [at(flankX, z - 0.04), at(flankX, gmInner + 0.26), ringAt];
+      const vx = x + exitSide * 1.42;
+      const vz = z - 0.85;
+      const visit: Spot = {
+        pos: at(vx, vz),
+        yaw: gmTheta + Math.atan2(x - vx, z - 0.6 - vz),
+        sit: false,
+        theta: gmTheta,
+        ring,
+        exit: [at(flankX, gmInner + 0.26), ringAt],
+      };
+      const overflow: Spot[] = ([-1, 1] as const).map((side) => {
+        const ox = side * (halfArcW + 0.68);
+        const oz = (gmInner + gmOuter) / 2 + 0.15;
+        const oRing = polar(gmTheta + side * (gmSpan / 2 + 0.22), ring.r).add(origin);
+        return {
+          pos: toWorld(gmTheta, ox, oz, 0).add(origin),
+          yaw: gmTheta + Math.PI - side * 0.28,
+          sit: true,
+          theta: gmTheta,
+          ring,
+          exit: [toWorld(gmTheta, ox, gmInner + 0.15, 0).add(origin), oRing],
+        };
+      });
+      return {
+        key: a.key,
+        role: a.role,
+        local: { x, z, yaw },
+        visit,
+        spot: { pos: at(x, z), yaw: yaw + gmTheta, sit: true, theta: gmTheta, ring, exit: out },
+        overflow,
+      };
+    });
+    gmLayout = {
+      name: gmWing.name,
+      origin,
+      theta: gmTheta,
+      span: gmSpan,
+      inner: gmInner,
+      outer: gmOuter,
+      platform,
+      rows: 1,
+      stations,
+      center: polar(gmTheta, (gmInner + gmOuter) / 2).add(origin),
+      courtyard: true,
+      toRing,
+    };
+    minFloor = Math.max(o.floor, gmOuter + 0.85);
+  }
+
+  const n = Math.max(1, execWings.length);
   const span = Math.min(MAX_SPAN, (Math.PI * 2 - o.free) / n);
   // The first row needs room for two desks and an aisle.
-  const inner = Math.max(o.floor, 3.75 / Math.tan(span / 2 - 0.04) - FRONT_PAD);
+  const inner = Math.max(minFloor, 3.75 / Math.tan(span / 2 - 0.04) - FRONT_PAD);
   const outer = inner + FRONT_PAD + (rows - 1) * ROW_GAP + 1.3 + BACK_PAD;
   const gap = 0.32 / ((inner + outer) / 2);
   const first = o.middle - (span * (n - 1)) / 2;
-  const wings = g.wings.map((w, i): WingLayout => {
+
+  const execMap = new Map<string, WingLayout>();
+  execWings.forEach((w, i) => {
     const theta = first + span * i;
     const half = span / 2 - gap;
     const at = (x: number, z: number) => toWorld(theta, x, z, platform).add(origin);
+    // Route cleanly around the GM command island when an outer bay sits directly behind it.
+    let toRing: THREE.Vector3[];
+    if (gmLayout && Math.abs(wrapAngle(theta - gmLayout.theta)) < gmLayout.span / 2 + 0.22) {
+      const side = wrapAngle(theta - gmLayout.theta) >= 0 ? 1 : -1;
+      const promR = Math.min(inner - 0.35, gmLayout.outer + 0.48);
+      const bypass = gmLayout.theta + side * (gmLayout.span / 2 + GM_BYPASS_PAD);
+      toRing = [polar(theta, promR).add(origin), polar(bypass, promR).add(origin), polar(bypass, ring.r).add(origin)];
+    } else {
+      toRing = [polar(theta, ring.r).add(origin)];
+    }
     const stations = w.agents.map((a, k): StationLayout => {
       const side = k % 2 === 0 ? -1 : 1;
       const z = inner + FRONT_PAD + Math.floor(k / 2) * ROW_GAP;
@@ -161,7 +294,7 @@ function placeWings(g: CompanyGroup, o: { ring: Ring; free: number; floor: numbe
       const yaw = Math.PI + 0.42 * side;
       const [fx, fz] = [Math.sin(yaw), Math.cos(yaw)];
       const back = { x: x - fx * 0.85, z: z - fz * 0.85 };
-      const out = [at(0, back.z), at(0, inner + 0.3), polar(theta, ring.r).add(origin)];
+      const out = [at(0, back.z), at(0, inner + 0.3), ...toRing.map((p) => p.clone())];
       // One step behind the main desk and to the side of it. This is the only floor that the next row and the corner plant leave free.
       const seat = (away: number, behind: number, exit: (z: number) => THREE.Vector3[]): Spot => {
         const [sx, sz] = [x - away * side * fz - behind * fx, z + away * side * fx - behind * fz];
@@ -176,9 +309,193 @@ function placeWings(g: CompanyGroup, o: { ring: Ring; free: number; floor: numbe
         overflow: [seat(0.92, 0.95, () => [at(back.x, back.z), ...out]), seat(-0.95, 0.9, (sz) => [at(0, sz), ...out.slice(1)])],
       };
     });
-    return { name: w.name, origin, theta, span: half * 2, inner, outer, platform, rows, stations, center: polar(theta, (inner + outer) / 2).add(origin) };
+    execMap.set(w.name, {
+      name: w.name, origin, theta, span: half * 2, inner, outer, platform, rows, stations,
+      center: polar(theta, (inner + outer) / 2).add(origin), toRing,
+    });
   });
-  return { wings, inner, outer, first: first - span / 2, last: first + span * (n - 0.5) };
+
+  // Preserve the exact input order of `g.wings` so `company.wings[i]` matches `layout.wings[i]`.
+  const wings = g.wings.map((w) => (gmLayout && w.name === gmLayout.name ? gmLayout : execMap.get(w.name)!));
+  return { wings, inner, outer, first: first - span / 2, last: first + span * (n - 0.5), gm: gmLayout };
+}
+
+/**
+ * Populate the open courtyard annulus between the inner walkway ring and outer bays whenever the deck
+ * grows large (`inner > 5.25` and annulus width `>= 2.25`), keeping every radial corridor, GM bypass
+ * route, lounge exit, garden walk, launch-pad corridor, and the GM island completely clear.
+ */
+function buildAtrium(o: {
+  ring: Ring;
+  inner: number;
+  inward: number;
+  wings: WingLayout[];
+  gm: WingLayout | null;
+  loungeTheta: number | null;
+  loungeSpots: Spot[];
+  free: { side: 1 | -1; from: number; to: number }[];
+  extraCorridors?: THREE.Vector3[][];
+}): AtriumLayout | null {
+  const { ring, inner, inward, wings, gm, loungeTheta, loungeSpots, free, extraCorridors = [] } = o;
+  const gap = inner - ring.r;
+  if (inner <= 5.25 || gap < 2.25) return null;
+
+  const outerWings = wings.filter((w) => !w.courtyard);
+  const ringR = (ring.r + 0.45 + inner) / 2;
+  const walkways = outerWings.map((w) => {
+    const behindGm = !!gm && Math.abs(wrapAngle(w.theta - gm.theta)) < gm.span / 2 + 0.18;
+    const fromR = behindGm ? gm!.outer + 0.08 : ring.r + 0.45;
+    return { theta: w.theta, fromR, toR: inner - 0.04 };
+  });
+
+  const canHuddle = gap >= 3.2;
+  const podR = canHuddle ? THREE.MathUtils.clamp(ringR, ring.r + 1.45, inner - 1.45) : ringR;
+
+  // Collect every deck-local walk polyline that traverses or skirts the atrium annulus so no pod obstructs any path.
+  const toLocal = (p: THREE.Vector3) => p.clone().sub(ring.origin);
+  const corridors: THREE.Vector3[][] = [
+    [polar(inward, ring.r), polar(inward, inner + 2)],
+    ...outerWings.map((w) => [polar(w.theta, inner + 0.3), ...w.toRing.map(toLocal)]),
+    ...loungeSpots.map((s) => [toLocal(s.pos), ...s.exit.map(toLocal)]),
+    ...extraCorridors.map((pts) => pts.map(toLocal)),
+  ];
+  if (gm) {
+    corridors.push([polar(gm.theta, gm.inner - 0.24), polar(gm.theta, ring.r)]);
+    for (const st of gm.stations) {
+      corridors.push([toLocal(st.spot.pos), ...st.spot.exit.map(toLocal)]);
+      corridors.push([toLocal(st.visit.pos), ...st.visit.exit.map(toLocal)]);
+      for (const ov of st.overflow) corridors.push([toLocal(ov.pos), ...ov.exit.map(toLocal)]);
+    }
+  }
+  if (loungeTheta !== null) {
+    for (const ga of gardenIdleAngles({ free, lounge: { theta: loungeTheta, spots: loungeSpots } })) {
+      corridors.push([polar(ga, inner + 0.5), polar(ga, ring.r)]);
+    }
+  }
+  // Campus launch-pad spectators walk straight inward through the gap just beside the first/last wing.
+  for (const f of free) {
+    const gapAngle = f.side < 0 ? f.from + 0.06 : f.to - 0.06;
+    corridors.push([polar(gapAngle, inner + 1), polar(gapAngle, ring.r)]);
+  }
+
+  // Candidate wedge angles: seams between adjacent outer bays, plus open courtyard sectors flanking the bridge/lounge.
+  const raw: number[] = [];
+  for (let i = 0; i < outerWings.length - 1; i++) {
+    raw.push((outerWings[i].theta + outerWings[i + 1].theta) / 2);
+  }
+  for (const f of free) {
+    const span = f.to - f.from;
+    if (span < 0.45) continue;
+    const fracs = span > 0.65 ? [0.08, 0.22, 0.36, 0.5, 0.64, 0.78, 0.92] : [0.25, 0.5, 0.75];
+    for (const t of fracs) raw.push(f.from + span * t);
+  }
+  if (!free.length && outerWings.length >= 2) {
+    // Single-company deck: also consider open wedges between the front lounge and the outermost bays.
+    const first = outerWings[0].theta - outerWings[0].span / 2;
+    const last = outerWings[outerWings.length - 1].theta + outerWings[outerWings.length - 1].span / 2;
+    raw.push((LOUNGE_SPAN / 2 + first) / 2, (last + (Math.PI * 2 - LOUNGE_SPAN / 2)) / 2);
+  }
+
+  const clearOfObstacles = (a: number, tight: boolean): boolean => {
+    const clearR = tight ? PLANTER_CLEAR : HUDDLE_CLEAR;
+    if (outerWings.some((w) => Math.abs(wrapAngle(a - w.theta)) * podR < (tight ? 0.95 : 1.42))) return false;
+    if (Math.abs(wrapAngle(a - inward)) * podR < (tight ? 1.15 : 1.65)) return false;
+    if (loungeTheta !== null && Math.abs(wrapAngle(a - loungeTheta)) * podR < (tight ? 0.95 : 1.38)) return false;
+    if (gm) {
+      const d = Math.abs(wrapAngle(a - gm.theta));
+      if (d < gm.span / 2 + (tight ? GM_BYPASS_PAD : GM_BYPASS_PAD + 0.1)) return false;
+      if ((d - gm.span / 2) * podR < (tight ? 0.95 : 1.35)) return false;
+      if (outerWings.some((w) => w.toRing.length > 1) && Math.abs(d - (gm.span / 2 + GM_BYPASS_PAD)) * podR < clearR) return false;
+    }
+    const px = Math.sin(a) * podR;
+    const pz = Math.cos(a) * podR;
+    for (const pts of corridors) {
+      for (let i = 0; i < pts.length - 1; i++) {
+        if (distPointToSeg2D(px, pz, pts[i].x, pts[i].z, pts[i + 1].x, pts[i + 1].z) < clearR) return false;
+      }
+    }
+    return true;
+  };
+
+  // Sort by angle relative to `inward` and keep candidates well separated.
+  const sorted = raw
+    .filter((a) => clearOfObstacles(a, !canHuddle))
+    .map((a) => ({ a, rel: wrapAngle(a - (inward + Math.PI)) }))
+    .sort((p, q) => p.rel - q.rel);
+
+  const minSep = Math.max(0.42, (canHuddle ? 2.65 : 1.55) / podR);
+  const valid: number[] = [];
+  for (const { a } of sorted) {
+    if (valid.every((v) => Math.abs(wrapAngle(a - v)) >= minSep)) valid.push(a);
+  }
+
+  // Choose 2-4 huddle pods spaced evenly around the ring, with low architectural planters in the remaining wedges.
+  const huddleIdx = new Set<number>();
+  if (canHuddle && valid.length) {
+    const targetHuddles = Math.min(4, Math.max(2, valid.length <= 3 ? valid.length : Math.min(4, Math.ceil(valid.length * 0.55))));
+    if (valid.length <= targetHuddles) {
+      valid.forEach((_, i) => huddleIdx.add(i));
+    } else {
+      for (let k = 0; k < targetHuddles; k++) {
+        const idx = Math.round((k * (valid.length - 1)) / Math.max(1, targetHuddles - 1));
+        huddleIdx.add(idx);
+      }
+    }
+  }
+
+  const pods: AtriumPod[] = [];
+  let planters = 0;
+  valid.forEach((a, i) => {
+    const isHuddle = huddleIdx.has(i);
+    if (!isHuddle) {
+      if (planters >= 4) return;
+      planters++;
+      pods.push({ theta: a, r: podR, kind: 'planter', spots: [] });
+      return;
+    }
+    const spots: Spot[] = ([-1, 1] as const).map((side) => ({
+      pos: toWorld(a, side * 0.86, podR).add(ring.origin),
+      yaw: a - side * (Math.PI / 2),
+      sit: true,
+      theta: a,
+      ring,
+      exit: [
+        toWorld(a, side * 0.86, podR - 0.68).add(ring.origin),
+        polar(a, ring.r).add(ring.origin),
+      ],
+    }));
+    pods.push({ theta: a, r: podR, kind: 'huddle', spots });
+  });
+
+  // If all wide wedges went to huddle pods (e.g. 5 outer bays + GM), add 1-2 low architectural planters in secondary wedges.
+  if (planters < 2) {
+    const planterClear = (a: number) => {
+      const px = Math.sin(a) * podR;
+      const pz = Math.cos(a) * podR;
+      for (const p of pods) {
+        const minArc = p.kind === 'huddle' ? Math.max(0.36, 2.25 / podR) : Math.max(0.32, 1.85 / podR);
+        if (Math.abs(wrapAngle(a - p.theta)) < minArc) return false;
+        for (const s of p.spots) {
+          const pts = [toLocal(s.pos), ...s.exit.map(toLocal)];
+          for (let i = 0; i < pts.length - 1; i++) {
+            if (distPointToSeg2D(px, pz, pts[i].x, pts[i].z, pts[i + 1].x, pts[i + 1].z) < PLANTER_CLEAR) return false;
+          }
+        }
+      }
+      return true;
+    };
+    const extras = raw
+      .filter((a) => clearOfObstacles(a, true))
+      .filter(planterClear);
+    for (const a of extras) {
+      if (planters >= 2) break;
+      if (!planterClear(a)) continue;
+      planters++;
+      pods.push({ theta: a, r: podR, kind: 'planter', spots: [] });
+    }
+  }
+
+  return { ringR, walkways, pods };
 }
 
 function mainLounge(ring: Ring, outer: number): Layout['lounge'] {
@@ -210,13 +527,27 @@ function singleLayout(c: Company, platform: number): Layout {
   const g = c.companies[0];
   const placed = g
     ? placeWings(g, { ring: hubRing, free: LOUNGE_SPAN, floor: 5.25, rows: rowsOf(g, 2), middle: Math.PI, platform })
-    : { wings: [], inner: 5.25, outer: 12.35 };
-  const { wings, inner, outer } = placed;
+    : { wings: [], inner: 5.25, outer: 12.35, gm: null };
+  const { wings, inner, outer, gm } = placed;
   const lounge = mainLounge(hubRing, outer);
   const radius = outer + 1.1;
+  const pads = g ? [singlePad(g.name, hubRing, radius)] : [];
+  const atrium = g
+    ? buildAtrium({
+        ring: hubRing,
+        inner,
+        inward: 0,
+        wings,
+        gm,
+        loungeTheta: null,
+        loungeSpots: lounge.spots,
+        free: [],
+        extraCorridors: pads.flatMap((p) => p.rail.map((s) => [s.pos, ...s.exit])),
+      })
+    : null;
   return {
-    key: layoutKey(c), campus: false, wings, hubY: 0, hubRing, lounge, radius, pads: g ? [singlePad(g.name, hubRing, radius)] : [],
-    decks: g ? [{ company: g.name, index: 0, origin: hubRing.origin, theta: Math.PI, radius, inner, outer, ring: hubRing, wings, lounge, free: [] }] : [],
+    key: layoutKey(c), campus: false, wings, hubY: 0, hubRing, lounge, radius, pads,
+    decks: g ? [{ company: g.name, index: 0, origin: hubRing.origin, theta: Math.PI, radius, inner, outer, ring: hubRing, wings, gm, atrium, lounge, free: [] }] : [],
   };
 }
 
@@ -232,6 +563,10 @@ export function gardenPlots(d: Pick<DeckLayout, 'free' | 'lounge'>): { a: number
     return Array.from({ length: n }, (_, i) => ({ a: f.from + 0.08 + ((i + 0.5) * room) / n, i }));
   }).filter((x) => clear(x.a));
 }
+
+/** Angles of the garden idle spots on a campus deck (used by both idle routines and atrium obstacle avoidance). */
+export const gardenIdleAngles = (d: Pick<DeckLayout, 'free' | 'lounge'>): number[] =>
+  gardenPlots(d).filter((p) => p.i % 2).slice(0, 2).map((p) => p.a);
 
 function campusLayout(c: Company, platform: number): Layout {
   const hubRing: Ring = { origin: new THREE.Vector3(0, HUB_HEIGHT, 0), r: RING_RADIUS, bridge: null };
@@ -259,7 +594,7 @@ function campusLayout(c: Company, platform: number): Layout {
       origin, r: PLAZA_RING,
       bridge: [polar(inward, PLAZA_RING).add(origin), polar(theta, HUB_RADIUS + reach), polar(theta, HUB_RADIUS - 0.2, HUB_HEIGHT), polar(theta, RING_RADIUS, HUB_HEIGHT)],
     };
-    const { wings, inner, outer, first, last } = placeWings(g, { ring, free: FREE_SPAN, floor: 3.75, rows: rowsOf(g, 1), middle: theta, platform });
+    const { wings, inner, outer, first, last, gm } = placeWings(g, { ring, free: FREE_SPAN, floor: 3.75, rows: rowsOf(g, 1), middle: theta, platform });
     // The free arc runs from the last wing, past the bridge, to the first one.
     const door = 0.24;
     const free: DeckLayout['free'] = [{ side: -1, from: last, to: inward - door }, { side: 1, from: inward + door, to: first + Math.PI * 2 }];
@@ -272,16 +607,15 @@ function campusLayout(c: Company, platform: number): Layout {
       pos: toWorld(lt, x, z + dz).add(origin), yaw: yaw + lt, sit, theta: lt, ring,
       exit: [...via.map(([vx, vz]) => toWorld(lt, vx, z + vz).add(origin)), polar(lt, PLAZA_RING).add(origin)],
     });
+    const loungeSpots = [
+      spot(-0.475, 0.83, Math.PI, true, [[-0.95, 0.1], [-0.8, -1.4]]),
+      spot(0.475, 0.83, Math.PI, true, [[0.95, 0.1], [0.8, -1.4]]),
+      spot(-1.0, -1.1, 0.7, false, [[-0.6, -2]]),
+    ];
+    const atrium = buildAtrium({ ring, inner, inward, wings, gm, loungeTheta: lt, loungeSpots, free });
     return {
-      company: g.name, index: g.index, origin, theta, radius: size[i], inner, outer, ring, wings, free,
-      lounge: {
-        theta: lt,
-        spots: [
-          spot(-0.475, 0.83, Math.PI, true, [[-0.95, 0.1], [-0.8, -1.4]]),
-          spot(0.475, 0.83, Math.PI, true, [[0.95, 0.1], [0.8, -1.4]]),
-          spot(-1.0, -1.1, 0.7, false, [[-0.6, -2]]),
-        ],
-      },
+      company: g.name, index: g.index, origin, theta, radius: size[i], inner, outer, ring, wings, gm, atrium, free,
+      lounge: { theta: lt, spots: loungeSpots },
     };
   });
   return {

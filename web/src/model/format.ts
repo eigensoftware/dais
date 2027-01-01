@@ -1,10 +1,10 @@
-export const words = (s: string | null | undefined) => (s ?? '').replace(/_/g, ' ').replace(/\b(qa|ci|pr|sla|slo)\b/gi, (m) => m.toUpperCase());
+export const words = (s: string | null | undefined) => (s ?? '').replace(/_/g, ' ').replace(/\b(qa|ci|pr|sla|slo|gm)\b/gi, (m) => m.toUpperCase());
 export const sentence = (s: string | null | undefined) => {
   const w = words(s);
   return w.charAt(0).toUpperCase() + w.slice(1);
 };
 
-const ROLE_NAMES: Record<string, string> = { qa: 'QA', ops: 'Ops', sre: 'SRE' };
+const ROLE_NAMES: Record<string, string> = { qa: 'QA', ops: 'Ops', sre: 'SRE', gm: 'GM' };
 export const roleName = (role: string) => ROLE_NAMES[role.toLowerCase()] ?? sentence(role);
 
 /** Server stamps are UTC without a zone: `2026-09-09 14:03:22`. */

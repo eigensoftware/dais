@@ -4,7 +4,7 @@ import { hash, sentence } from '../model/format';
 import { Batch, boxUv, sector, sectorSlab, type MatKey } from './batch';
 import { nameplate, NoteBoard, runColors, runHistory, WallBoard } from './board';
 import {
-  bookcase, bookStand, DESK_HEIGHT, easel, fig, hedge, learningBook, Prop, PROP_LAYER, roundTable, serverRack, STAND_HEIGHT, stool, TRAY, trayItem, tripodCamera, workstation,
+  bookcase, bookStand, commandTable, DESK_HEIGHT, easel, fig, hedge, learningBook, Prop, PROP_LAYER, roundTable, serverRack, STAND_HEIGHT, stool, TRAY, trayItem, tripodCamera, workstation,
   BRASS, PLASTER, WALNUT, WOOD,
 } from './furniture';
 import { wingSpots, type IdleSpot } from './idle';
@@ -114,9 +114,9 @@ export class WingView {
     const fixed = new Batch();
     // Zone border: a brass or light inlay that follows the edge of the platform.
     const y = platform + 0.006;
-    const inset = 0.2;
+    const inset = layout.courtyard ? 0.1 : 0.2;
     const inSpan = span - (inset * 2) / outer;
-    const line = loft ? 0.075 : 0.035;
+    const line = loft ? (layout.courtyard ? 0.06 : 0.075) : 0.035;
     const borderParts = new Batch();
     for (const [a, b] of [[inner + inset, inner + inset + line], [outer - inset - line, outer - inset]]) {
       borderParts.add(sector(a, b, theta, inSpan), 'glow', '#ffffff', { y });
@@ -131,35 +131,51 @@ export class WingView {
 
     // Everything below uses the frame of the wing: +z outward, x along the arc.
     fixed.push({ ry: theta });
-    if (loft) {
-      // A woven runner on the aisle.
-      const len = layout.rows * ROW_GAP - 0.6;
-      fixed.box('fabric', new THREE.Color(this.accent).lerp(new THREE.Color('#f6ead6'), 0.55), 1.25, 0.018, len, { y: platform + 0.009, z: inner + 1.3 + len / 2 }, 0.006);
-      for (const s of [-1, 1]) fixed.box('fabric', '#fbf3e4', 0.05, 0.02, len - 0.2, { x: s * 0.5, y: platform + 0.0105, z: inner + 1.3 + len / 2 });
-    }
-    layout.stations.forEach((st) => {
-      fixed.at({ x: st.local.x, y: platform, z: st.local.z, ry: st.local.yaw }, () => workstation(fixed, kit, this.accent, st.role, hash(st.key)));
-      this.addStation(st.key, st.spot.pos.clone().sub(layout.origin), st.spot.yaw, wing);
-    });
-    // Plants keep the front corners soft and mark the entrance.
-    const seed = hash(wing.name);
-    const cornerX = (r: number) => r * Math.tan(span / 2) - 0.75;
-    for (const s of [-1, 1]) {
-      // With a single row, this corner is where the fold-out desks go, so the plant stands farther back.
-      const zc = outer - (layout.rows > 1 ? 2.4 : 1.85);
-      fixed.at({ x: s * (cornerX(zc) + (layout.rows > 1 ? 0 : 0.35)), y: platform, z: zc, ry: s * 0.4 }, () => fig(fixed, kit, (seed % 97) + s + 2, loft ? 1.75 : 1.45));
-    }
-    if (wing.agents.length <= 2 && layout.rows > 1) {
-      // A small team leaves its second row free: give it a meeting spot.
-      const zc = layout.inner + FRONT_PAD + ROW_GAP;
-      fixed.at({ x: 0, y: platform, z: zc }, () => {
-        roundTable(fixed, kit, 0.72, 0.72);
-        for (let i = 0; i < 4; i++) {
-          const a = (i / 4) * Math.PI * 2 + 0.6;
-          fixed.at({ x: Math.sin(a) * 1.12, z: Math.cos(a) * 1.12 }, () => stool(fixed, kit, loft ? this.accent : '#33425a'));
-        }
+    if (layout.courtyard) {
+      // Executive brass/accent double-trim around the inner-courtyard command island.
+      const rimColor = loft ? BRASS : '#d8a94e';
+      fixed.add(sector(inner + 0.02, inner + 0.055, 0, span - 0.02), 'metal', rimColor, { y: platform + 0.005 });
+      fixed.add(sector(outer - 0.055, outer - 0.02, 0, span - 0.02), 'metal', rimColor, { y: platform + 0.005 });
+      if (loft) {
+        const rugSpan = Math.max(0.24, span - 0.14);
+        fixed.add(sector(inner + 0.22, outer - 0.22, 0, rugSpan), 'fabric', new THREE.Color(this.accent).lerp(new THREE.Color('#f4e6cf'), 0.62), { y: platform + 0.007 });
+      }
+      layout.stations.forEach((st) => {
+        const scheduled = isScheduled(wing.agents.find((a) => a.key === st.key));
+        fixed.at({ x: st.local.x, y: platform, z: st.local.z, ry: st.local.yaw }, () => commandTable(fixed, kit, this.accent, st.role, hash(st.key), scheduled));
+        this.addStation(st.key, st.spot.pos.clone().sub(layout.origin), st.spot.yaw, wing);
       });
-      for (const s of [-1, 1]) fixed.at({ x: s * Math.min(3, cornerX(zc) - 0.4), y: platform, z: zc, ry: Math.PI / 2 }, () => hedge(fixed, kit, 1.7, s + 9));
+    } else {
+      if (loft) {
+        // A woven runner on the aisle.
+        const len = layout.rows * ROW_GAP - 0.6;
+        fixed.box('fabric', new THREE.Color(this.accent).lerp(new THREE.Color('#f6ead6'), 0.55), 1.25, 0.018, len, { y: platform + 0.009, z: inner + 1.3 + len / 2 }, 0.006);
+        for (const s of [-1, 1]) fixed.box('fabric', '#fbf3e4', 0.05, 0.02, len - 0.2, { x: s * 0.5, y: platform + 0.0105, z: inner + 1.3 + len / 2 });
+      }
+      layout.stations.forEach((st) => {
+        fixed.at({ x: st.local.x, y: platform, z: st.local.z, ry: st.local.yaw }, () => workstation(fixed, kit, this.accent, st.role, hash(st.key)));
+        this.addStation(st.key, st.spot.pos.clone().sub(layout.origin), st.spot.yaw, wing);
+      });
+      // Plants keep the front corners soft and mark the entrance.
+      const seed = hash(wing.name);
+      const cornerX = (r: number) => r * Math.tan(span / 2) - 0.75;
+      for (const s of [-1, 1]) {
+        // With a single row, this corner is where the fold-out desks go, so the plant stands farther back.
+        const zc = outer - (layout.rows > 1 ? 2.4 : 1.85);
+        fixed.at({ x: s * (cornerX(zc) + (layout.rows > 1 ? 0 : 0.35)), y: platform, z: zc, ry: s * 0.4 }, () => fig(fixed, kit, (seed % 97) + s + 2, loft ? 1.75 : 1.45));
+      }
+      if (wing.agents.length <= 2 && layout.rows > 1) {
+        // A small team leaves its second row free: give it a meeting spot.
+        const zc = layout.inner + FRONT_PAD + ROW_GAP;
+        fixed.at({ x: 0, y: platform, z: zc }, () => {
+          roundTable(fixed, kit, 0.72, 0.72);
+          for (let i = 0; i < 4; i++) {
+            const a = (i / 4) * Math.PI * 2 + 0.6;
+            fixed.at({ x: Math.sin(a) * 1.12, z: Math.cos(a) * 1.12 }, () => stool(fixed, kit, loft ? this.accent : '#33425a'));
+          }
+        });
+        for (const s of [-1, 1]) fixed.at({ x: s * Math.min(3, cornerX(zc) - 0.4), y: platform, z: zc, ry: Math.PI / 2 }, () => hedge(fixed, kit, 1.7, s + 9));
+      }
     }
     fixed.pop();
     this.group.add(fixed.build(kit.mats));
@@ -179,7 +195,8 @@ export class WingView {
       })));
     }
 
-    this.buildWall(variant, cornerX(outer - 0.8));
+    if (layout.courtyard) this.buildCourtyardProps();
+    else this.buildWall(variant, (outer - 0.8) * Math.tan(span / 2) - 0.75);
     this.group.add(this.wall);
 
     // Nameplate along the front edge
@@ -187,10 +204,14 @@ export class WingView {
     tex.center.set(0.5, 0.5);
     tex.wrapS = THREE.RepeatWrapping;
     tex.repeat.x = -1;
-    const plateSpan = Math.min(inSpan * 0.92, 7.2 / (inner + 0.95));
-    const arc = plateSpan * (inner + 0.85);
+    const plateSpan = layout.courtyard
+      ? Math.min(inSpan * 0.84, 3.1 / (inner + 0.32))
+      : Math.min(inSpan * 0.92, 7.2 / (inner + 0.95));
+    const arc = plateSpan * (inner + (layout.courtyard ? 0.32 : 0.85));
+    const plateIn = layout.courtyard ? inner + 0.19 : inner + 0.36;
+    const plateBand = layout.courtyard ? Math.min(0.24, arc / 8) : arc / 8;
     this.plate = new THREE.Mesh(
-      sector(inner + 0.36, inner + 0.36 + arc / 8, theta, plateSpan),
+      sector(plateIn, plateIn + plateBand, theta, plateSpan),
       new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, fog: true }),
     );
     this.plate.position.y = platform + 0.024;
@@ -273,13 +294,26 @@ export class WingView {
     const loft = this.kit.spec.name === 'loft';
     const metal = loft ? BRASS : '#93a0b4';
     const b = new Batch();
-    b.cyl('metal', metal, 0.05, 0.06, 0.016, { y: 0.008 }, 18);
-    b.cyl('metal', metal, 0.008, 0.008, 0.34, { x: 0.018, y: 0.18, rz: -0.1 }, 8);
-    b.cyl('satin', loft ? '#5f7f6d' : '#26344a', 0.03, 0.085, 0.09, { x: 0.06, y: 0.36, rz: 0.24 }, 18);
-    const lamp = b.build(this.kit.mats, false);
     const bulb = new THREE.MeshBasicMaterial();
-    lamp.add(new THREE.Mesh(new THREE.SphereGeometry(0.036, 10, 8).translate(0.07, 0.315, 0), bulb));
-    lamp.position.set(-0.83, DESK_HEIGHT, 0.86);
+    let lamp: THREE.Group;
+    if (this.layout.courtyard && loft) {
+      // On a Loft GM command island, the quiet-hours lamp takes the form of the warm brass war-room banker's lamp.
+      b.cyl('metal', BRASS, 0.085, 0.1, 0.026, { y: 0.013 }, 22);
+      b.cyl('metal', BRASS, 0.012, 0.014, 0.38, { x: -0.02, y: 0.2, rz: 0.14 }, 10);
+      b.box('satin', '#2d684a', 0.26, 0.085, 0.13, { x: 0.02, y: 0.4, rx: -0.18 }, 0.028);
+      b.box('metal', BRASS, 0.27, 0.014, 0.14, { x: 0.02, y: 0.44, rx: -0.18 }, 0.005);
+      lamp = b.build(this.kit.mats, false);
+      lamp.add(new THREE.Mesh(new THREE.SphereGeometry(0.042, 12, 10).translate(0.02, 0.355, 0), bulb));
+      lamp.position.set(-0.88, DESK_HEIGHT, 0.94);
+      lamp.rotation.y = 0.35;
+    } else {
+      b.cyl('metal', metal, 0.05, 0.06, 0.016, { y: 0.008 }, 18);
+      b.cyl('metal', metal, 0.008, 0.008, 0.34, { x: 0.018, y: 0.18, rz: -0.1 }, 8);
+      b.cyl('satin', loft ? '#5f7f6d' : '#26344a', 0.03, 0.085, 0.09, { x: 0.06, y: 0.36, rz: 0.24 }, 18);
+      lamp = b.build(this.kit.mats, false);
+      lamp.add(new THREE.Mesh(new THREE.SphereGeometry(0.036, 10, 8).translate(0.07, 0.315, 0), bulb));
+      lamp.position.set(this.layout.courtyard ? -0.94 : -0.83, DESK_HEIGHT, this.layout.courtyard ? 0.94 : 0.86);
+    }
     lamp.traverse((o) => o.layers.set(PROP_LAYER));
     const light = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 0.95).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: this.kit.blob, color: LAMPLIGHT, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
     light.position.set(-0.28, DESK_HEIGHT + 0.008, 0.82);
@@ -411,6 +445,40 @@ export class WingView {
   /** Where idle people of this department can be. */
   idleSpots(): IdleSpot[] {
     return wingSpots(this.layout, this.wing.kind);
+  }
+
+  /**
+   * Low-profile architectural finishing for an inner-courtyard GM command island: no tall back wall,
+   * keeping sightlines to the central monument and outer execution wings completely open.
+   */
+  private buildCourtyardProps(): void {
+    const { kit, layout } = this;
+    const { theta, span, inner, outer, platform } = layout;
+    const loft = kit.spec.name === 'loft';
+    const b = new Batch();
+    b.push({ ry: theta });
+    // Low curved back rail behind the GM chair so the island reads as a distinct command alcove.
+    const railSpan = Math.max(0.24, span - 0.08);
+    if (loft) {
+      b.add(sectorSlab(outer - 0.14, outer - 0.05, 0, railSpan, 0.24, 0.015), 'wood', WALNUT, {});
+      b.add(sectorSlab(outer - 0.13, outer - 0.06, 0, railSpan, 0.03, 0.008), 'metal', BRASS, { y: 0.24 });
+    } else {
+      b.add(sectorSlab(outer - 0.13, outer - 0.05, 0, railSpan, 0.22, 0.012), 'satin', '#182332', {});
+      b.add(sector(outer - 0.13, outer - 0.05, 0, railSpan), 'metal', BRASS, { y: 0.225 });
+      b.add(sector(outer - 0.145, outer - 0.125, 0, railSpan), 'glow', this.accent, { y: 0.16, gain: kit.spec.glowGain * 0.85 });
+    }
+    // Pending learnings stand tucked cleanly inside the left flank of the island.
+    const standZ = inner + 0.62;
+    const standX = -Math.max(0.92, standZ * Math.tan(span / 2) - 0.3);
+    const stand = { x: standX, z: standZ };
+    b.at(stand, () => bookStand(b, kit));
+    const { parts, cover, pitch } = learningBook(kit);
+    const prop = new Prop(kit, parts, BOOKS_MAX);
+    this.books = { prop, cover, pitch, at: new THREE.Matrix4().makeRotationY(theta).multiply(new THREE.Matrix4().makeTranslation(stand.x, STAND_HEIGHT, stand.z)) };
+    this.wall.add(prop.group);
+    b.pop();
+    this.wall.add(b.build(kit.mats));
+    this.wall.position.y = platform;
   }
 
   private buildWall(variant: number, edgeX: number): void {
@@ -637,19 +705,29 @@ export class WingView {
 
   tick(dt: number, time: number, camera: THREE.Camera, seated: (key: string) => boolean): void {
     const loft = this.kit.spec.name === 'loft';
-    // Sink the wall when the camera looks at its back, as in an architect's cutaway model.
     const out = polar(this.layout.theta, 1);
     const toCam = camera.position.clone().sub(this.layout.center).setY(0).normalize();
     const facing = out.dot(toCam);
-    const target = facing > 0.12 ? 0.02 : 1;
-    if (this.wallHeight < 0) this.wallHeight = target;
-    this.wallHeight += (target - this.wallHeight) * Math.min(1, dt * 7);
-    this.wall.scale.y = this.wallHeight;
-    this.wall.visible = this.wallHeight > 0.03;
+    if (this.layout.courtyard) {
+      this.wallHeight = 1;
+      this.wall.scale.y = 1;
+      this.wall.visible = true;
+    } else {
+      // Sink the wall when the camera looks at its back, as in an architect's cutaway model.
+      const target = facing > 0.12 ? 0.02 : 1;
+      if (this.wallHeight < 0) this.wallHeight = target;
+      this.wallHeight += (target - this.wallHeight) * Math.min(1, dt * 7);
+      this.wall.scale.y = this.wallHeight;
+      this.wall.visible = this.wallHeight > 0.03;
+    }
     const near = camera.position.distanceTo(this.layout.center) < PROP_RANGE;
     this.trays.sheet.group.visible = this.trays.mark.group.visible = this.books!.prop.group.visible = near;
     const { inner, outer, theta, origin, platform } = this.layout;
-    this.anchor.copy(polar(theta, THREE.MathUtils.lerp((inner + outer) / 2, outer - 0.3, this.wallHeight), platform + THREE.MathUtils.lerp(2.1, 2.7, this.wallHeight))).add(origin);
+    if (this.layout.courtyard) {
+      this.anchor.copy(polar(theta, (inner + outer) / 2, platform + 2.05)).add(origin);
+    } else {
+      this.anchor.copy(polar(theta, THREE.MathUtils.lerp((inner + outer) / 2, outer - 0.3, this.wallHeight), platform + THREE.MathUtils.lerp(2.1, 2.7, this.wallHeight))).add(origin);
+    }
 
     // Turn the nameplate so the visitor can always read it.
     const flip = facing > 0.05;
