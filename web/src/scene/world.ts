@@ -7,9 +7,11 @@ import { silentMinutes, type Agent, type Company, type Transition } from '../mod
 import { modelName, roleName, sentence } from '../model/format';
 import { isFounderDecision, type Moment } from '../model/moments';
 import type { OverlayMode, ThemeName } from '../types';
+import { neutralCompany, setPrivacyMode as maskSigns } from './board';
 import { Campus } from './campus';
 import { Character, type Mode, type Reaction } from './character';
 import { DaisView } from './dais';
+import { Director, type Stage } from './director';
 import type { Gesture } from './founder';
 import { PROP_LAYER } from './furniture';
 import { Grounds, type Scenery } from './grounds';
@@ -19,8 +21,8 @@ import { Labels } from './labels';
 import { buildLayout, HUB_RADIUS, layoutKey, polar, RING_RADIUS, TERRACE, WAIT_RADIUS, type Layout, type Spot } from './layout';
 import { Packets } from './packets';
 import { CompanyPlate, WingPlate } from './plates';
-import { CameraRig } from './rig';
-import { companyColor, THEMES } from './themes';
+import { CameraRig, type Drift, type Shot } from './rig';
+import { companyColor, daylight, THEMES } from './themes';
 import { WingView } from './wing';
 
 export type Selection =
@@ -33,6 +35,8 @@ export type Selection =
 export interface WorldEvents {
   onPick(s: Selection | null): void;
   onHover(s: Selection | null): void;
+  /** The pointer or the wheel moved the camera. */
+  onTake(): void;
 }
 
 export const sameTarget = (a: Selection | null, b: Selection | null) => JSON.stringify(a) === JSON.stringify(b);
@@ -46,8 +50,18 @@ const NOTICE_AFTER = 0.15;
 const SILENT = [10, 45];
 const RESULTS: Record<string, Reaction> = { 'run-ok': 'ok', 'run-failed': 'failed', capped: 'capped' };
 
-export class World {
+/** How the director films each theme: a slow orbit round the dark one, a nearly still frame for the light one. */
+const CREW: Record<ThemeName, { flight: number; drift: Drift }> = {
+  obsidian: { flight: 2.8, drift: { swing: 0.34, push: 0.05, period: 64 } },
+  loft: { flight: 3.4, drift: { swing: 0.05, push: 0.07, period: 48 } },
+};
+/** Milliseconds until the shade covers the floor for a soft cut. It matches `.shade` in the styles. */
+const CUT = 260;
+const MINUTE = 60_000;
+
+export class World implements Stage {
   readonly rig: CameraRig;
+  readonly director = new Director(this);
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
   private composer: EffectComposer;
@@ -65,6 +79,12 @@ export class World {
   private companyOf = new Map<string, string>();
   private campus: Campus | null = null;
   private sun: THREE.DirectionalLight | null = null;
+  private lamps: { hemi: THREE.HemisphereLight; fill: THREE.DirectionalLight; rim: THREE.DirectionalLight } | null = null;
+  /** Toward the sun. Length 1. */
+  private sunward = new THREE.Vector3(0, 1, 0);
+  /** Null follows the clock. */
+  private hour: number | null = null;
+  private daylightAt = 0;
   private sunKey = '';
   private overlay: OverlayMode = 'auto';
   /** Companies that the camera is close to. Their departments replace their company card. */
@@ -92,6 +112,11 @@ export class World {
   private quality = 2;
   private skip = false;
   private reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  /** What the director films, and the timer of a soft cut. */
+  private filmed: Selection | null = null;
+  private cut = 0;
+  private shade = document.createElement('div');
+  private privacy = false;
 
   constructor(private container: HTMLElement, labelRoot: HTMLElement, private theme: ThemeName, private events: WorldEvents) {
     const q = new URLSearchParams(location.search).get('quality');
@@ -106,6 +131,12 @@ export class World {
     this.reduced.addEventListener('change', () => { this.rig.reduced = this.reduced.matches; });
     this.labels = new Labels(labelRoot);
     this.labelRoot = labelRoot;
+    this.shade.className = 'shade';
+    labelRoot.after(this.shade);
+    this.rig.onTake = () => {
+      this.endCut();
+      this.events.onTake();
+    };
 
     this.renderPass = new RenderPass(this.scene, this.rig.camera);
     this.bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.4, 0.6, 0.9);
@@ -132,6 +163,7 @@ export class World {
     const who = asked && this.characters.get(asked.key);
     const face = who && this.nearHub(who) ? who.group.position.clone() : null;
     this.company = company;
+    this.director.setCompany(company);
     if (!this.layout || this.layout.key !== layoutKey(company)) this.rebuild();
     else this.sync(false);
     for (const t of transitions) this.packets?.send(this.pointOf(t.from), this.pointOf(t.to), this.colorOf(t));
@@ -172,6 +204,7 @@ export class World {
   setTheme(theme: ThemeName): void {
     if (theme === this.theme) return;
     this.theme = theme;
+    if (this.director.active) this.rig.setDrift(CREW[theme].drift);
     if (this.company) this.rebuild();
   }
 
@@ -182,6 +215,8 @@ export class World {
 
   /** Pixels below the top bar that a notice covers. Labels stay clear of it. */
   headroom = 0;
+  /** Holds the camera and the director, so that a picture can be taken again from the same place. */
+  still = false;
 
   setOverlay(mode: OverlayMode): void {
     this.overlay = mode;
@@ -196,28 +231,154 @@ export class World {
   }
 
   focus(s: Selection | 'overview'): void {
-    if (s === 'overview') return this.rig.flyOverview();
+    this.endCut();
+    const shot = this.shotOf(s);
+    if (shot === 'overview') this.rig.flyOverview();
+    else if (shot) this.rig.fly(shot.shot, shot.time);
+  }
+
+  /** Null when the place is not on the floor. `atDesk` shows a person at work where the desk is, also when they still walk to it. */
+  private shotOf(s: Selection | 'overview', atDesk = false): { shot: Shot; time?: number } | 'overview' | null {
+    if (s === 'overview') return s;
     const layout = this.layout;
-    if (!layout) return;
+    if (!layout) return null;
     if (s.type === 'dais' || s.type === 'task') {
-      this.rig.fly({ target: new THREE.Vector3(0, layout.hubY + 1.15, 0), azimuth: -0.3, polar: 1.1, distance: 15.5, span: 4.1 });
-    } else if (s.type === 'company') {
+      return { shot: { target: new THREE.Vector3(0, layout.hubY + 1.15, 0), azimuth: -0.3, polar: 1.1, distance: 15.5, span: 4.1 } };
+    }
+    if (s.type === 'company') {
       const d = layout.decks.find((x) => x.company === s.company);
-      if (!d) return;
-      if (!layout.campus) return this.rig.flyOverview();
+      if (!d) return null;
+      if (!layout.campus) return 'overview';
       // Look outward from the hub, but do not swing all the way round: the walls sink when they hide the floor.
       const swing = THREE.MathUtils.clamp(wrap(d.theta + Math.PI + 0.36), -0.95, 0.95);
-      this.rig.fly({ target: polar(d.theta, 0.6).add(d.origin), azimuth: -0.36 + swing, polar: 0.92, distance: d.radius * 3.35, span: d.radius * 0.98 }, 1.4);
-    } else if (s.type === 'wing') {
-      const w = layout.wings.find((x) => x.name === s.project);
-      if (!w) return;
-      this.rig.fly({ target: polar(w.theta, (w.inner + w.outer) / 2 - 0.4, 0.6).add(w.origin), azimuth: this.viewAngle(w.theta), polar: 1.0, distance: 21 + (w.outer - w.inner - 9) * 1.1, span: 6 });
-    } else {
-      const c = this.characters.get(s.key);
-      if (!c) return;
-      const yaw = c.group.rotation.y;
-      this.rig.fly({ target: c.group.position.clone().setY(c.group.position.y + 1.05), azimuth: yaw + 0.85, polar: 1.08, distance: 8.6, span: 1.9 });
+      return { shot: { target: polar(d.theta, 0.6).add(d.origin), azimuth: -0.36 + swing, polar: 0.92, distance: d.radius * 3.35, span: d.radius * 0.98 }, time: 1.4 };
     }
+    if (s.type === 'wing') {
+      const w = layout.wings.find((x) => x.name === s.project);
+      return w ? { shot: { target: polar(w.theta, (w.inner + w.outer) / 2 - 0.4, 0.6).add(w.origin), azimuth: this.viewAngle(w.theta), polar: 1.0, distance: 21 + (w.outer - w.inner - 9) * 1.1, span: 6 } } : null;
+    }
+    const c = this.characters.get(s.key);
+    if (!c) return null;
+    const desk = atDesk && c.agent.status === 'running' ? this.desks.get(s.key) : undefined;
+    const at = desk?.pos ?? c.group.position;
+    return { shot: { target: at.clone().setY(at.y + 1.05), azimuth: (desk?.yaw ?? c.group.rotation.y) + 0.85, polar: 1.08, distance: 8.6, span: 1.9 } };
+  }
+
+  // ------------------------------------------------------------------ director
+  /** For the director: a slow flight and then a drift, or a soft cut to a still picture. */
+  film(s: Selection | 'overview'): boolean {
+    const shot = this.shotOf(s, true);
+    if (!shot) return false;
+    const { flight, drift } = CREW[this.theme];
+    this.endCut();
+    const go = () => {
+      this.filmed = s === 'overview' ? null : s;
+      if (shot === 'overview') this.rig.flyOverview(flight);
+      else this.rig.fly(shot.shot, flight);
+      if (this.director.active) this.rig.setDrift(drift);
+    };
+    if (!this.reduced.matches) go();
+    else {
+      this.shade.classList.add('on');
+      this.cut = window.setTimeout(() => {
+        this.endCut();
+        go();
+      }, CUT);
+    }
+    return true;
+  }
+
+  get filming(): boolean {
+    return !!this.cut || this.rig.flying;
+  }
+
+  release(finish = false): void {
+    this.filmed = null;
+    if (finish) return this.rig.setDrift(null);
+    this.endCut();
+    this.rig.halt();
+  }
+
+  private endCut(): void {
+    clearTimeout(this.cut);
+    this.cut = 0;
+    this.shade.classList.remove('on');
+  }
+
+  // ------------------------------------------------------------------ daylight
+  /** Show the light of an hour from 0 to 24. Null follows the clock of this computer again. */
+  setDaylightHour(hour: number | null): void {
+    this.hour = hour !== null && Number.isFinite(hour) ? hour : null;
+    this.applyDaylight();
+  }
+
+  /** Only the lamps change. The environment map and the background stay as they are. */
+  private applyDaylight(): void {
+    this.daylightAt = Date.now();
+    const { sun, lamps } = this;
+    if (!sun || !lamps) return;
+    const now = new Date();
+    const light = daylight(this.kit.spec.name, this.hour ?? now.getHours() + now.getMinutes() / 60);
+    sun.color.copy(light.key.color);
+    sun.intensity = light.key.intensity;
+    lamps.hemi.color.copy(light.hemi.sky);
+    lamps.hemi.intensity = light.hemi.intensity;
+    lamps.fill.color.copy(light.fill.color);
+    lamps.fill.intensity = light.fill.intensity;
+    lamps.rim.intensity = light.rim.intensity;
+    this.sunward.copy(light.sun);
+    // Aim the shadow camera again.
+    this.sunKey = '';
+  }
+
+  // ------------------------------------------------------------------ postcard
+  /** Neutral names on every sign, display and label of the floor, or the real ones again. */
+  setPrivacyMode(on: boolean): void {
+    if (on === this.privacy) return;
+    this.privacy = on;
+    this.maskSigns();
+    for (const p of [...this.companyPlates.values(), ...this.wingPlates.values()]) p.setPrivacyMode(on);
+    for (const c of this.characters.values()) {
+      this.fillPill(c);
+      // The same news in other words must not slide in again.
+      this.pills.get(c.agent.key)?.querySelector('.pill-act')?.classList.remove('swap');
+    }
+    if (this.company) this.fillPlates(this.company);
+  }
+
+  private maskSigns(): void {
+    maskSigns(this.privacy, this.companyNames());
+  }
+
+  private companyNames(): string[] {
+    return this.company?.companies.map((g) => g.name) ?? [];
+  }
+
+  /**
+   * The floor as a picture, without labels and panels. All of it happens in one task: the browser never
+   * shows the neutral names or the other size. Null before the first data.
+   */
+  capture(w: number, h: number, hideNames: boolean): HTMLCanvasElement | null {
+    if (!this.layout) return null;
+    const out = document.createElement('canvas');
+    [out.width, out.height] = [w, h];
+    const was = this.privacy;
+    const scale = this.quality > 0 ? 2 : 1;
+    try {
+      this.setPrivacyMode(hideNames);
+      this.renderPass.camera = this.rig.portrait(w / h);
+      this.setBuffers(w, h, scale);
+      this.composer.render(0);
+      const g = out.getContext('2d')!;
+      g.imageSmoothingQuality = 'high';
+      g.drawImage(this.renderer.domElement, 0, 0, w, h);
+    } finally {
+      this.setPrivacyMode(was);
+      this.renderPass.camera = this.rig.camera;
+      this.fitBuffers();
+      this.composer.render(0);
+    }
+    return out;
   }
 
   /** Look at a wing from the dais side, turned a little toward the overview. */
@@ -237,6 +398,7 @@ export class World {
     const first = !this.layout;
     const old = this.characters;
     this.disposeStage();
+    if (this.privacy) this.maskSigns();
     this.kit = this.kitFor(this.theme);
     const { spec } = this.kit;
     const loft = spec.name === 'loft';
@@ -311,8 +473,7 @@ export class World {
       return l;
     };
     const key = make(spec.key);
-    make(spec.fill);
-    make(spec.rim);
+    this.lamps = { hemi, fill: make(spec.fill), rim: make(spec.rim) };
     this.stage.add(hemi);
     key.castShadow = true;
     const s = key.shadow;
@@ -322,7 +483,7 @@ export class World {
     s.radius = spec.key.radius;
     s.intensity = spec.key.shadow;
     this.sun = key;
-    this.sunKey = '';
+    this.applyDaylight();
   }
 
   /** Spend the shadow map on what the camera looks at: the whole campus, or one deck. */
@@ -338,9 +499,8 @@ export class World {
     }
     if (key === this.sunKey) return;
     this.sunKey = key;
-    const dir = new THREE.Vector3(...this.kit.spec.key.position);
-    const reach = Math.max(dir.length(), half * 2.1);
-    sun.position.copy(center).addScaledVector(dir.normalize(), reach);
+    const reach = Math.max(Math.hypot(...this.kit.spec.key.position), half * 2.1);
+    sun.position.copy(center).addScaledVector(this.sunward, reach);
     sun.target.position.copy(center);
     Object.assign(sun.shadow.camera, { left: -half, right: half, top: half, bottom: -half, near: 1, far: Math.max(70, reach + half * 1.6 + 6) });
     sun.shadow.camera.updateProjectionMatrix();
@@ -386,7 +546,6 @@ export class World {
     el.className = 'founder-tag';
     el.type = 'button';
     el.tabIndex = -1;
-    el.textContent = company.founder;
     this.target(el, { type: 'dais' });
     this.labels.set('#founder', el, { anchor: () => founder.anchor, visible: () => true, priority: 3 });
     this.founderTag = el;
@@ -396,7 +555,8 @@ export class World {
     const layout = this.layout!;
     for (const g of company.companies) {
       const to: Selection = { type: 'company', company: g.name };
-      const plate = new CompanyPlate(companyColor(this.theme, g.index), () => this.events.onPick(to));
+      const plate = new CompanyPlate(companyColor(this.theme, g.index), neutralCompany(g.name, this.companyNames()), () => this.events.onPick(to));
+      plate.setPrivacyMode(this.privacy);
       this.target(plate.el, to, false);
       // The only deck has the founder in the middle, so its card stands on the front rim, where no department is.
       const at = this.campus?.mast(g.name) ?? polar(-0.46, layout.radius - 0.6, 0.1);
@@ -407,6 +567,7 @@ export class World {
       const { name, company: owner } = view.wing;
       const to: Selection = { type: 'wing', project: name };
       const plate = new WingPlate(view.accent, () => this.events.onPick(to));
+      plate.setPrivacyMode(this.privacy);
       this.target(plate.el, to, false);
       this.labels.set(`#w/${name}`, plate.el, { anchor: () => view.anchor, visible: () => this.overlay === 'all' || (this.overlay === 'auto' && this.detailed.has(owner)), priority: 1, stem: true });
       this.wingPlates.set(name, plate);
@@ -424,7 +585,8 @@ export class World {
   }
 
   private fillPlates(company: Company): void {
-    if (this.founderTag && this.founderTag.textContent !== company.founder) this.founderTag.textContent = company.founder;
+    const founder = this.privacy ? 'Founder' : company.founder;
+    if (this.founderTag && this.founderTag.textContent !== founder) this.founderTag.textContent = founder;
     for (const g of company.companies) this.companyPlates.get(g.name)?.update(g);
     for (const w of company.wings) this.wingPlates.get(w.name)?.update(w);
   }
@@ -440,7 +602,8 @@ export class World {
     const { reach, aim } = rig;
     const home = rig.distance / reach;
     const atHub = Math.hypot(aim.x, aim.z) < HUB_RADIUS;
-    const hubShot = this.selection?.type === 'dais' || this.selection?.type === 'task';
+    const shot = this.selection ?? this.filmed;
+    const hubShot = shot?.type === 'dais' || shot?.type === 'task';
     const target = layout.decks.find((d) => Math.hypot(aim.x - d.origin.x, aim.z - d.origin.z) < d.radius * 1.15);
     for (const d of layout.decks) {
       const limit = DETAIL[this.detailed.has(d.company) ? 1 : 0];
@@ -468,7 +631,7 @@ export class World {
     if (!node) return;
     this.pills.set(a.key, node);
     const [name, badge, act] = [node.querySelector('b')!, node.querySelector('em')!, node.querySelector<HTMLElement>('.pill-act')!];
-    const text = pillText(a);
+    const text = pillText(a, this.privacy);
     node.dataset.status = a.status;
     if (name.textContent !== roleName(a.role)) name.textContent = roleName(a.role);
     const model = a.status === 'running' ? modelName(a.model) : '';
@@ -653,12 +816,23 @@ export class World {
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
     this.size = { w, h };
-    const ratio = Math.min(devicePixelRatio || 1, [1, 1.35, 2][this.quality]);
+    this.fitBuffers();
+    this.rig.resize(w, h);
+  }
+
+  /** The buffers for the window. The quality sets how fine they are. */
+  private fitBuffers(): void {
+    const { w, h } = this.size;
+    this.renderer.domElement.style.width = `${w}px`;
+    this.renderer.domElement.style.height = `${h}px`;
+    this.setBuffers(w, h, Math.min(devicePixelRatio || 1, [1, 1.35, 2][this.quality]));
+  }
+
+  private setBuffers(w: number, h: number, ratio: number): void {
     this.renderer.setPixelRatio(ratio);
-    this.renderer.setSize(w, h);
+    this.renderer.setSize(w, h, false);
     this.composer.setPixelRatio(ratio);
     this.composer.setSize(w, h);
-    this.rig.resize(w, h);
   }
 
   // ------------------------------------------------------------------ frame
@@ -706,7 +880,9 @@ export class World {
     this.packets!.tick(dt);
     if (this.ambient && this.time > this.nextAmbient) this.ambientPacket();
 
-    this.rig.tick(dt);
+    if (!this.still) this.director.tick(dt);
+    this.rig.tick(this.still ? 0 : dt);
+    if (Date.now() - this.daylightAt >= MINUTE) this.applyDaylight();
     this.aimSun();
     this.haze();
     this.rig.camera.updateMatrixWorld();
@@ -764,12 +940,13 @@ export class World {
 /** An angle in the range from -PI to PI. */
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
-function pillText(a: Agent): string {
+/** `neutral` leaves out everything that tells what the work is about. */
+function pillText(a: Agent, neutral: boolean): string {
   if (a.pendingApproval) return a.pendingApproval.kind === 'command' ? 'Needs command approval' : 'Needs permission in T3';
-  if (a.status === 'running') return a.activity || a.taskId || 'Working';
+  if (a.status === 'running') return neutral ? 'Working' : a.activity || a.taskId || 'Working';
   if (a.status === 'gate') return a.gateTasks.length > 1 ? `${a.gateTasks.length} decisions for you` : `Needs you: ${sentence(a.gateTasks[0]?.status)}`;
   if (a.status === 'over') return 'Over budget';
   if (a.status === 'cooling') return `${a.provider ?? 'Provider'} is cooling down`;
-  if (a.status === 'blocked') return `Blocked by ${a.tasks[0]?.blocked_on ?? 'another task'}`;
+  if (a.status === 'blocked') return `Blocked by ${(!neutral && a.tasks[0]?.blocked_on) || 'another task'}`;
   return a.tasks.length ? `${a.tasks.length} in the queue` : '';
 }

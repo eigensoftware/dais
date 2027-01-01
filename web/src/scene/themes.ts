@@ -76,6 +76,69 @@ export const THEMES: Record<ThemeName, ThemeSpec> = {
   },
 };
 
+// ------------------------------------------------------------------ daylight
+/** The light of one moment of the day, ready for the lamps. */
+export interface Daylight {
+  /** Toward the sun. Length 1. */
+  sun: THREE.Vector3;
+  key: { color: THREE.Color; intensity: number };
+  hemi: { sky: THREE.Color; intensity: number };
+  fill: { color: THREE.Color; intensity: number };
+  rim: { intensity: number };
+}
+
+/**
+ * How the light differs from the design of the theme, which is the light of midday. `swing` and `lift` turn the
+ * sun in radians. Numbers after a color are gains. They stay near 1, because the engraved names need their contrast.
+ */
+interface DayStop { hour: number; swing: number; lift: number; key: [string, number]; sky: [string, number]; fill: [string, number]; rim: number }
+
+const midday = (t: ThemeName, hour: number, swing: number): DayStop => {
+  const { key, hemi, fill } = THEMES[t];
+  return { hour, swing, lift: 0, key: [key.color, 1], sky: [hemi.sky, 1], fill: [fill.color, 1], rim: 1 };
+};
+
+const DAY: Record<ThemeName, DayStop[]> = {
+  obsidian: [
+    { hour: 4.5, swing: 0.1, lift: 0.04, key: ['#9dbcff', 0.6], sky: ['#5c84d6', 0.85], fill: ['#ffb877', 1.35], rim: 0.9 },
+    { hour: 7, swing: -0.45, lift: -0.3, key: ['#ffdcb8', 0.88], sky: ['#8ea6c8', 0.95], fill: ['#ffc58f', 1], rim: 1.1 },
+    midday('obsidian', 10.5, -0.12),
+    midday('obsidian', 14.5, 0.12),
+    { hour: 17.5, swing: 0.45, lift: -0.32, key: ['#ffc48a', 0.95], sky: ['#8c92bc', 0.95], fill: ['#ffb877', 1.3], rim: 1.1 },
+    { hour: 20.5, swing: 0.3, lift: 0.04, key: ['#9dbcff', 0.6], sky: ['#5c84d6', 0.85], fill: ['#ffb877', 1.35], rim: 0.9 },
+  ],
+  loft: [
+    { hour: 4.5, swing: 0.1, lift: 0.04, key: ['#d3deff', 0.62], sky: ['#c3d3f2', 0.88], fill: ['#ffcf96', 2], rim: 1.3 },
+    { hour: 7, swing: -0.45, lift: -0.3, key: ['#ffd2a0', 0.95], sky: ['#ffeeda', 1], fill: ['#cfe4ff', 1.1], rim: 1.2 },
+    midday('loft', 10.5, -0.12),
+    midday('loft', 14.5, 0.12),
+    { hour: 17.5, swing: 0.45, lift: -0.32, key: ['#ffbe74', 0.98], sky: ['#ffe2c4', 1], fill: ['#d9d8f5', 1.1], rim: 1.5 },
+    { hour: 20.5, swing: 0.3, lift: 0.04, key: ['#d3deff', 0.62], sky: ['#c3d3f2', 0.88], fill: ['#ffcf96', 2], rim: 1.3 },
+  ],
+};
+
+/** The light at an hour from 0 to 24. Parts of an hour count, and the night joins the evening to the morning. */
+export function daylight(theme: ThemeName, hour: number): Daylight {
+  const spec = THEMES[theme];
+  const stops = DAY[theme];
+  const h = ((hour % 24) + 24) % 24;
+  const next = stops.findIndex((s) => s.hour > h);
+  const b = stops[Math.max(0, next)];
+  const a = stops[next > 0 ? next - 1 : stops.length - 1];
+  const gap = (b.hour - a.hour + 24) % 24;
+  const k = THREE.MathUtils.smoothstep(((h - a.hour + 24) % 24) / gap, 0, 1);
+  const mix = (x: number, y: number) => x + (y - x) * k;
+  const tint = (x: string, y: string) => new THREE.Color(x).lerp(new THREE.Color(y), k);
+  const at = new THREE.Spherical().setFromVector3(new THREE.Vector3(...spec.key.position));
+  return {
+    sun: new THREE.Vector3().setFromSphericalCoords(1, at.phi - mix(a.lift, b.lift), at.theta + mix(a.swing, b.swing)),
+    key: { color: tint(a.key[0], b.key[0]), intensity: spec.key.intensity * mix(a.key[1], b.key[1]) },
+    hemi: { sky: tint(a.sky[0], b.sky[0]), intensity: spec.hemi.intensity * mix(a.sky[1], b.sky[1]) },
+    fill: { color: tint(a.fill[0], b.fill[0]), intensity: spec.fill.intensity * mix(a.fill[1], b.fill[1]) },
+    rim: { intensity: spec.rim.intensity * mix(a.rim, b.rim) },
+  };
+}
+
 export const companyColor = (theme: ThemeName, index: number): string => {
   const list = THEMES[theme].companies;
   return list[index % list.length];

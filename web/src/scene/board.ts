@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { bandTasks, byPriority, type Wing } from '../model/company';
+import { allTasks, bandTasks, byPriority, kindLabel, type Wing, type WingKind } from '../model/company';
 import { clock, duration, hash, parseTs, roleName, sentence, words } from '../model/format';
 import { canvas, FONT, rng, toTexture } from './textures';
 import type { TaskItem, ThemeName } from '../types';
@@ -28,6 +28,57 @@ export function runHistory(wing: Wing): { id: string; tone: RunTone }[] {
   ];
 }
 
+// ------------------------------------------------------------------ privacy
+const DEPARTMENTS: Record<WingKind, string> = { coding: 'Engineering', marketing: 'Creative', support: 'Support', ops: 'Operations', advisory: 'Strategy' };
+const CHORES = [
+  'Improve the main flow', 'Review the next release', 'Prepare the weekly update', 'Tidy up the backlog',
+  'Check the numbers', 'Draft the next version', 'Fix a small issue', 'Plan the next step',
+];
+
+/** The real company names in portfolio order while names are hidden, or else null. */
+let hidden: string[] | null = null;
+/** How to draw each sign again. A sign leaves the list when its texture is disposed. */
+const signs = new Set<() => void>();
+
+function sign(texture: THREE.Texture, redraw: () => void): void {
+  signs.add(redraw);
+  texture.addEventListener('dispose', () => signs.delete(redraw));
+}
+
+/**
+ * Put neutral text on every sign and display, or put the real text back. It draws on the same canvases,
+ * so it makes no new texture. A company that is not in the list still gets a neutral name.
+ */
+export function setPrivacyMode(on: boolean, companies: string[] = []): void {
+  if (!on && !hidden) return;
+  hidden = on ? companies : null;
+  for (const redraw of [...signs]) redraw();
+}
+
+/** `Company A` for the first company of the portfolio. */
+export function neutralCompany(name: string, companies: string[]): string {
+  const i = companies.indexOf(name);
+  return i < 0 ? 'Company' : `Company ${i < 26 ? String.fromCharCode(65 + i) : i + 1}`;
+}
+
+export const neutralDepartment = (kind: WingKind): string => DEPARTMENTS[kind];
+
+/** The same department with the same numbers and states, but without its names, task titles and task ids. */
+function neutralWing(wing: Wing): Wing {
+  const p = wing.project;
+  const tasks = new Map(allTasks(p).map((t, i) => [t, { ...t, id: `Task ${i + 1}`, title: CHORES[i % CHORES.length] }]));
+  const ids = new Map([...tasks].map(([t, neutral]) => [t.id, neutral.id]));
+  const swap = (list: TaskItem[]) => list.map((t) => tasks.get(t) ?? { ...t, id: 'Task', title: CHORES[0] });
+  return {
+    ...wing, name: neutralDepartment(wing.kind), gates: swap(wing.gates),
+    project: {
+      ...p, name: neutralDepartment(wing.kind),
+      tasks_by_status: Object.fromEntries(Object.entries(p.tasks_by_status ?? {}).map(([state, list]) => [state, swap(list)])),
+      running: p.running.map((r) => ({ ...r, task_id: r.task_id ? ids.get(r.task_id) ?? 'Task' : r.task_id })),
+    },
+  };
+}
+
 /**
  * The big display on the back wall of a wing. It draws the real board: counts, recent runs and
  * the work in progress. Each department has its own layout.
@@ -36,14 +87,18 @@ export class WallBoard {
   readonly texture: THREE.CanvasTexture;
   private g: CanvasRenderingContext2D;
   private signature = '';
+  private real: Wing | null = null;
 
   constructor(private theme: ThemeName, private accent: string) {
     const [c, g] = canvas(W, H);
     this.g = g;
     this.texture = toTexture(c);
+    sign(this.texture, () => { if (this.real) this.draw(this.real); });
   }
 
-  draw(wing: Wing, force = false): void {
+  draw(real: Wing, force = false): void {
+    this.real = real;
+    const wing = hidden ? neutralWing(real) : real;
     const p = wing.project;
     const queued = bandTasks(p, 'QUEUED');
     const archive = wing.kind === 'marketing' ? bandTasks(p, 'ARCHIVE') : [];
@@ -257,16 +312,19 @@ export class NoteBoard {
   readonly texture: THREE.CanvasTexture;
   private g: CanvasRenderingContext2D;
   private signature = '';
+  private real: Wing | null = null;
 
   constructor(private theme: ThemeName) {
     const [c, g] = canvas(NOTES_W, NOTES_H);
     this.g = g;
     this.texture = toTexture(c);
+    sign(this.texture, () => { if (this.real) this.draw(this.real); });
   }
 
-  draw(wing: Wing, force = false): void {
+  draw(real: Wing, force = false): void {
+    this.real = real;
     const rows = 4;
-    const columns = openTasks(wing);
+    const columns = openTasks(hidden ? neutralWing(real) : real);
     const sig = JSON.stringify(columns.map((c) => [c.tasks.length, c.tasks.slice(0, rows).map((t) => [t.id, t.title])]));
     if (sig === this.signature && !force) return;
     this.signature = sig;
@@ -343,42 +401,58 @@ function wrapText(g: CanvasRenderingContext2D, s: string, width: number, max: nu
   return shown;
 }
 
-/** Department name, engraved along the front arc of the platform. */
-export function nameplate(name: string, sub: string, theme: ThemeName, accent: string): THREE.CanvasTexture {
+/** A sign of 1024 by 128. It draws itself again when the names are hidden or come back. */
+function engrave(draw: (g: CanvasRenderingContext2D) => void): THREE.CanvasTexture {
   const [c, g] = canvas(1024, 128);
+  const texture = toTexture(c);
+  const redraw = () => {
+    g.clearRect(0, 0, 1024, 128);
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.shadowBlur = 0;
+    draw(g);
+    texture.needsUpdate = true;
+  };
+  redraw();
+  sign(texture, redraw);
+  return texture;
+}
+
+/** Department name, engraved along the front arc of the platform. `sub` is the label of its kind. */
+export function nameplate(name: string, sub: string, theme: ThemeName, accent: string): THREE.CanvasTexture {
   const loft = theme === 'loft';
-  g.textAlign = 'center';
-  g.textBaseline = 'middle';
-  let size = 74;
-  g.font = `720 ${size}px ${FONT}`;
-  try { (g as any).fontStretch = 'expanded'; } catch { /* Safari has no canvas fontStretch */ }
-  while (g.measureText(name).width > 900 && size > 30) g.font = `720 ${(size -= 4)}px ${FONT}`;
-  if (!loft) { g.shadowColor = accent; g.shadowBlur = 16; }
-  g.fillStyle = loft ? accent : '#f2f8ff';
-  g.fillText(name, 512, 46);
-  g.shadowBlur = 0;
-  g.font = `540 28px ${FONT}`;
-  g.fillStyle = loft ? 'rgba(70,52,34,.8)' : 'rgba(190,212,240,.8)';
-  g.fillText(sub, 512, 104);
-  return toTexture(c);
+  const kind = (Object.keys(kindLabel) as WingKind[]).find((k) => kindLabel[k] === sub);
+  return engrave((g) => {
+    const shown = hidden ? (kind ? neutralDepartment(kind) : 'Department') : name;
+    let size = 74;
+    g.font = `720 ${size}px ${FONT}`;
+    try { (g as any).fontStretch = 'expanded'; } catch { /* Safari has no canvas fontStretch */ }
+    while (g.measureText(shown).width > 900 && size > 30) g.font = `720 ${(size -= 4)}px ${FONT}`;
+    if (!loft) { g.shadowColor = accent; g.shadowBlur = 16; }
+    g.fillStyle = loft ? accent : '#f2f8ff';
+    g.fillText(shown, 512, 46);
+    g.shadowBlur = 0;
+    g.font = `540 28px ${FONT}`;
+    g.fillStyle = loft ? 'rgba(70,52,34,.8)' : 'rgba(190,212,240,.8)';
+    g.fillText(sub, 512, 104);
+  });
 }
 
 /** Company name for the rim of a deck. Lit letters in one theme, inlaid ones in the other. */
 export function companyPlate(name: string, theme: ThemeName, accent: string): THREE.CanvasTexture {
-  const [c, g] = canvas(1024, 128);
   const loft = theme === 'loft';
-  g.textAlign = 'center';
-  g.textBaseline = 'middle';
-  let size = 104;
-  g.font = `800 ${size}px ${FONT}`;
-  try { (g as any).fontStretch = 'expanded'; } catch { /* Safari has no canvas fontStretch */ }
-  while (g.measureText(name).width > 860 && size > 34) g.font = `800 ${(size -= 4)}px ${FONT}`;
-  const w = g.measureText(name).width;
-  if (!loft) { g.shadowColor = accent; g.shadowBlur = 22; }
-  g.fillStyle = loft ? accent : '#f4faff';
-  g.fillText(name, 512, 68);
-  // A rule on both sides, like the edge of an engraved sign.
-  g.fillStyle = accent;
-  for (const s of [-1, 1]) g.fillRect(s < 0 ? 512 - w / 2 - 96 : 512 + w / 2 + 36, 62, 60, 9);
-  return toTexture(c);
+  return engrave((g) => {
+    const shown = hidden ? neutralCompany(name, hidden) : name;
+    let size = 104;
+    g.font = `800 ${size}px ${FONT}`;
+    try { (g as any).fontStretch = 'expanded'; } catch { /* Safari has no canvas fontStretch */ }
+    while (g.measureText(shown).width > 860 && size > 34) g.font = `800 ${(size -= 4)}px ${FONT}`;
+    const w = g.measureText(shown).width;
+    if (!loft) { g.shadowColor = accent; g.shadowBlur = 22; }
+    g.fillStyle = loft ? accent : '#f4faff';
+    g.fillText(shown, 512, 68);
+    // A rule on both sides, like the edge of an engraved sign.
+    g.fillStyle = accent;
+    for (const s of [-1, 1]) g.fillRect(s < 0 ? 512 - w / 2 - 96 : 512 + w / 2 + 36, 62, 60, 9);
+  });
 }

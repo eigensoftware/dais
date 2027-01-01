@@ -18,6 +18,16 @@ export interface Floor {
   discs: { x: number; z: number; r: number; top: number }[] | null;
 }
 
+/** A slow movement round a shot that stands: it swings to both sides and can move closer. It never leaves the framing. */
+export interface Drift {
+  /** Radians to each side. */
+  swing: number;
+  /** Part of the distance that the camera moves in, then out again. */
+  push: number;
+  /** Seconds for the full swing. */
+  period: number;
+}
+
 const HOME_AZIMUTH = -0.36;
 
 /** Orbit camera with damping, limits and tweened shots. */
@@ -31,6 +41,9 @@ export class CameraRig {
   private overviewNow = true;
   private floor: Floor = { radius: 16, wings: 4, discs: null };
   reduced = false;
+  /** Somebody took the camera with the pointer or the wheel. */
+  onTake: () => void = () => {};
+  private drift: (Drift & { from: Shot | null; t: number }) | null = null;
 
   constructor(dom: HTMLElement) {
     const c = new OrbitControls(this.camera, dom);
@@ -46,7 +59,9 @@ export class CameraRig {
     c.screenSpacePanning = false;
     c.addEventListener('start', () => {
       this.tween = null;
+      this.drift = null;
       this.overviewNow = false;
+      this.onTake();
     });
     this.controls = c;
   }
@@ -57,6 +72,7 @@ export class CameraRig {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.applyInset();
+    this.settleDrift();
     if (!this.overviewNow) return;
     if (this.tween) this.tween.to = { ...this.overview(), azimuth: this.tween.to.azimuth };
     else this.apply(this.overview());
@@ -73,6 +89,7 @@ export class CameraRig {
       // The panels can start a flight before the first data arrives. That flight goes to an empty floor.
       this.tween = null;
       this.overviewNow = true;
+      this.settleDrift();
       this.apply(shot);
     } else if (changed && this.overviewNow) this.flyOverview(1.2);
   }
@@ -105,6 +122,10 @@ export class CameraRig {
   /** The point that the camera looks at, or will look at when the flight ends. */
   get aim(): THREE.Vector3 {
     return this.tween?.to.target ?? this.controls.target;
+  }
+
+  get flying(): boolean {
+    return !!this.tween;
   }
 
   get atOverview(): boolean {
@@ -177,6 +198,7 @@ export class CameraRig {
 
   fly(to: Shot, time = 1.15): void {
     this.overviewNow = false;
+    this.drift = null;
     const from = this.current();
     let d = (to.azimuth - from.azimuth) % (Math.PI * 2);
     if (d > Math.PI) d -= Math.PI * 2;
@@ -184,6 +206,44 @@ export class CameraRig {
     const goal = { ...to, azimuth: from.azimuth + d, distance: Math.max(to.distance, (to.span ?? 0) / this.view().h) };
     if (this.reduced) this.apply(goal);
     else this.tween = { from, to: goal, t: 0, time };
+  }
+
+  /** Move slowly round the shot, from the moment that the flight ends. Any new flight or any touch ends it. */
+  setDrift(d: Drift | null): void {
+    this.drift = d && { ...d, from: null, t: 0 };
+  }
+
+  /** Something else moved the camera: start the drift again from there. */
+  private settleDrift(): void {
+    if (this.drift) Object.assign(this.drift, { from: null, t: 0 });
+  }
+
+  /** Stand still, here and now. */
+  halt(): void {
+    if (this.tween) this.overviewNow = false;
+    this.tween = null;
+    this.drift = null;
+  }
+
+  private sway(d: NonNullable<CameraRig['drift']>, dt: number): void {
+    const from = (d.from ??= this.current());
+    d.t += dt;
+    const turn = (d.t / d.period) * Math.PI * 2;
+    const ease = THREE.MathUtils.smoothstep(d.t, 0, 5);
+    this.apply({ ...from, azimuth: from.azimuth + d.swing * Math.sin(turn) * ease, distance: from.distance * (1 - (d.push * (1 - Math.cos(turn))) / 2) });
+  }
+
+  /** A second camera for a picture of this aspect. It frames the free part of the window, without the panels and bars. */
+  portrait(aspect: number): THREE.PerspectiveCamera {
+    const cam = this.camera.clone();
+    const { h, up, down } = this.view();
+    cam.clearViewOffset();
+    cam.aspect = aspect;
+    // A little air, because a print has an edge where the window has bars.
+    cam.fov = THREE.MathUtils.radToDeg(Math.atan(Math.max(h / aspect, up, down) * 1.08)) * 2;
+    cam.updateProjectionMatrix();
+    cam.updateMatrixWorld();
+    return cam;
   }
 
   private apply(s: Shot): void {
@@ -217,7 +277,8 @@ export class CameraRig {
         target: w.from.target.clone().lerp(w.to.target, k), azimuth: mix(w.from.azimuth, w.to.azimuth), polar: mix(w.from.polar, w.to.polar), distance: mix(w.from.distance, w.to.distance),
       });
       if (w.t >= 1) this.tween = null;
-    } else {
+    } else if (this.drift && !this.reduced) this.sway(this.drift, dt);
+    else {
       // Keep the target over the floor, so the studio never leaves the picture.
       const t = this.controls.target;
       const r = Math.hypot(t.x, t.z);
