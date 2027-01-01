@@ -13,7 +13,19 @@ DAIS = os.path.join(REPO, "dais")
 class TestCli(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="dais-cli-")
-        self.env = dict(os.environ, DAIS_HOME=self.root, NO_COLOR="1")
+        iso = os.path.join(self.root, "_iso")
+        self.env = dict(
+            os.environ,
+            DAIS_HOME=self.root,
+            DAIS_DISPATCH_DIR=os.path.join(iso, "dispatch"),
+            DAIS_T3_CONFIG=os.path.join(iso, "t3.json"),
+            DAIS_WEB_TOKEN_FILE=os.path.join(iso, "web-token"),
+            DAIS_CLAUDE_QUOTA_FILE=os.path.join(iso, "claude-quota.json"),
+            DAIS_T3_USERDATA=os.path.join(iso, "t3-userdata"),
+            DAIS_AGY_DISABLE="1",
+            DAIS_CLAUDE_PROBE_DISABLE="1",
+            NO_COLOR="1",
+        )
 
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)

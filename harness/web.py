@@ -632,11 +632,13 @@ def start_loop_thread(root, interval=30):
         return stop_ev
 
 
-def stop_loop_thread(root):
+def stop_loop_thread(root, wait=False):
     with _LOOP_LOCK:
         cur = _LOOP_CTRL.pop(root, None)
     if cur:
         cur["stop"].set()
+        if wait and cur["thread"].is_alive() and cur["thread"] is not threading.current_thread():
+            cur["thread"].join(timeout=5.0)
     try:
         os.remove(_pid_file(root))
     except OSError:

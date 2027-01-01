@@ -18,16 +18,29 @@ REPO = os.path.dirname(HARNESS)
 sys.path.insert(0, HARNESS)
 
 
+def _iso_env(root):
+    iso = os.path.join(root, "_iso")
+    return {
+        "DAIS_DISPATCH_DIR": os.path.join(iso, "dispatch"),
+        "DAIS_T3_CONFIG": os.path.join(iso, "t3.json"),
+        "DAIS_WEB_TOKEN_FILE": os.path.join(iso, "web-token"),
+        "DAIS_CLAUDE_QUOTA_FILE": os.path.join(iso, "claude-quota.json"),
+        "DAIS_T3_USERDATA": os.path.join(root, "no-t3-userdata"),
+        "DAIS_AGY_DISABLE": "1",
+        "DAIS_CLAUDE_PROBE_DISABLE": "1",
+    }
+
+
 def _init_sandbox():
     root = tempfile.mkdtemp(prefix="dais-web-")
-    env = dict(os.environ, DAIS_HOME=root, NO_COLOR="1")
+    env = {**os.environ, **_iso_env(root), "DAIS_HOME": root, "NO_COLOR": "1"}
     subprocess.run([os.path.join(REPO, "dais"), "init", root], env=env, check=True, capture_output=True)
     subprocess.run([os.path.join(REPO, "dais"), "scaffold", "demo"], env=env, check=True, capture_output=True)
     return root
 
 
 def _dais(root, *args):
-    env = dict(os.environ, DAIS_HOME=root, NO_COLOR="1")
+    env = {**os.environ, **_iso_env(root), "DAIS_HOME": root, "NO_COLOR": "1"}
     return subprocess.run([os.path.join(REPO, "dais"), *args], env=env, capture_output=True, text=True)
 
 
@@ -43,11 +56,19 @@ class WebTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.root = _init_sandbox()
-        # Never read the T3 state of the machine that runs the tests: its tokens would join the numbers here.
-        t3_env = mock.patch.dict(os.environ, {"DAIS_T3_USERDATA": os.path.join(cls.root, "no-t3-userdata")})
+        # Never read or write the host machine's ~/.dais/ or ~/.t3/ state
+        # (even when run standalone via unittest without conftest.py).
+        iso_env = _iso_env(cls.root)
+        t3_env = mock.patch.dict(os.environ, iso_env)
         t3_env.start()
         cls.addClassCleanup(t3_env.stop)
+        import scheduler as SC
         import t3_usage
+        for attr, val in (("DISPATCH_DIR", iso_env["DAIS_DISPATCH_DIR"]),
+                          ("T3_CONFIG_PATH", iso_env["DAIS_T3_CONFIG"])):
+            p = mock.patch.object(SC, attr, val)
+            p.start()
+            cls.addClassCleanup(p.stop)
         t3_usage.clear_cache()
         cls.addClassCleanup(t3_usage.clear_cache)
         _dais(cls.root, "task", "add", "demo", "Approve me", "--id", "d-1", "--status", "proposal_review",
@@ -62,7 +83,9 @@ class WebTest(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        cls.web.stop_loop_thread(cls.root, wait=True)
         cls.server.shutdown()
+        cls.server.server_close()
         shutil.rmtree(cls.root, ignore_errors=True)
 
     def _url(self, path, token=None):
@@ -339,12 +362,23 @@ class WebTest(unittest.TestCase):
             self.assertIn("projects", json.loads(line[6:]))
 
     def test_loop_pause_resume_and_tick(self):
+        self.addCleanup(self.web.stop_loop_thread, self.root, wait=True)
+        import scheduler as SC
+        real_dotdir = os.path.realpath(os.path.join(os.path.expanduser("~"), ".dais"))
+        self.assertFalse(os.path.realpath(SC._dispatch_dir()).startswith(real_dotdir))
+        self.assertFalse(os.path.realpath(SC._t3_config_path()).startswith(real_dotdir))
+
         code, r = self._post("/api/loop", {"action": "pause"})
         self.assertEqual(code, 200, r)
         self.assertTrue(os.path.exists(os.path.join(self.root, "projects", ".paused")))
         code, r = self._post("/api/loop", {"action": "resume"})
         self.assertEqual(code, 200, r)
         self.assertFalse(os.path.exists(os.path.join(self.root, "projects", ".paused")))
+        # Tick must stay isolated (no host ~/.dais/t3.json webhook read, no host dispatch packet).
+        code, r = self._post("/api/loop", {"action": "tick"})
+        self.assertEqual(code, 200, r)
+        self.assertEqual(r["result"].get("dispatched"), [])
+        self.web.stop_loop_thread(self.root, wait=True)
 
     def _bounces(self):
         """{task id: bounces} as the HQ gets it."""
