@@ -189,12 +189,12 @@ export interface ProjectSnapshot {
   stats_today?: ProjectStatsToday | null;
   /** All work that this project ever finished. */
   shipped_total?: number;
-  /** Hours on the clock of the server when scheduled roles sleep: `23-7`. */
+  /** Hours on the clock of the server when scheduled roles sleep, e.g. `23-7`. */
   quiet_hours?: string | null;
   in_quiet_hours?: boolean;
 }
 
-/** One finished task. */
+/** One finished piece of work that stands on the floor. */
 export interface ShippedItem {
   id: string;
   project: string;
@@ -210,40 +210,88 @@ export interface ShippedResponse {
   totals: Record<string, number>;
 }
 
+/** One step on the way to the objective of a company. */
 export interface GoalStage {
   id: string;
   label: string;
-  /** `met`, `in_progress`, `stale` or `unmeasured`. */
-  status: string;
-  current?: number | null;
-  target?: number | null;
+  kind?: string;
+  source?: string | null;
+  current: number | null;
+  target: number | null;
+  direction?: string;
   /** From 0 to 1. */
-  progress?: number;
+  progress?: number | null;
+  status: 'met' | 'in_progress' | 'stale' | 'unmeasured' | (string & {});
+  stale?: boolean;
+  observed_at?: string | null;
+  requires?: string[];
   wings?: string[];
 }
 
+/** One task that the general manager of a company started to move a stage. */
 export interface GoalBet {
   id: string;
   project?: string;
   title: string;
   status: string;
   target_stage?: string | null;
+  target_metric?: string | null;
+  window_days?: number | null;
   verdict?: string | null;
   updated_at?: string | null;
 }
 
-/** What the Goal Engine says about one company. A goal file that does not parse has only `error`. */
+/** What the Goal Engine says about one company. With `error`, all other fields can be absent. */
 export interface GoalDiagnosis {
   company: string;
   slug: string;
   status?: string;
   ts?: string;
-  objective?: { name: string; stage?: string | null; horizon?: string | null; current: number | null; target: number | null; progress_pct: number };
-  kind?: string;
+  error?: string;
+  objective?: { name: string; stage?: string | null; horizon?: string | null; current: number | null; target: number | null; progress_pct: number | null };
+  kind?: 'goal_met' | 'bottleneck' | 'waiting_on_founder' | 'unmeasured' | 'constraint_breach' | (string & {});
   reason?: string;
+  bottleneck_label?: string | null;
+  constraints_ok?: boolean;
   stages?: GoalStage[];
   bets?: { active: GoalBet[]; waiting: GoalBet[]; recent_closed: GoalBet[] };
-  error?: string;
+}
+
+export type Comparator = '>=' | '<=' | '>' | '<' | '==';
+
+/** A target that the gong rings for. */
+export interface MilestoneItem {
+  key: string;
+  /** Only a custom milestone has one. */
+  id: number | null;
+  source: 'custom' | 'goal' | 'shipped';
+  company: string;
+  project?: string | null;
+  metric_key?: string | null;
+  label: string;
+  op: Comparator;
+  current: number | null;
+  target: number;
+  unit?: string | null;
+  /** From 0 to 1. */
+  progress: number;
+  reached: boolean;
+  celebrated_at: string | null;
+}
+
+export interface MilestoneSnapshot {
+  items: MilestoneItem[];
+  recent_celebrations: { key: string; company: string; label: string; celebrated_at: string }[];
+}
+
+export interface AddMilestoneBody {
+  company: string;
+  project?: string | null;
+  metric_key: string;
+  label?: string;
+  op: Comparator;
+  target: number;
+  unit?: string | null;
 }
 
 export interface T3UsageBudget {
@@ -352,8 +400,9 @@ export interface Snapshot {
   last_tick: Tick | null;
   watch: { state: string; interval: number | string | null; parallel: number | string | null };
   over_budget: { project: string; task: string; runs?: number; tokens?: number }[];
-  /** By the slug of the company. */
+  /** By company slug. An older server sends neither of these two. */
   goals?: Record<string, GoalDiagnosis>;
+  milestones?: MilestoneSnapshot;
   /** Not from the server: the data source adds the list of `shipped()` here. Undefined until it is known. */
   shipped?: ShippedItem[];
 }
@@ -475,6 +524,11 @@ export interface DataSource {
   addTask(body: AddTaskBody): Promise<ActionResult>;
   chatTask(task: string): Promise<ActionResult>;
   loop(action: 'pause' | 'resume' | 'tick'): Promise<ActionResult>;
+  addMilestone?(body: AddMilestoneBody): Promise<ActionResult>;
+  /** `id` is the one of a custom milestone. */
+  deleteMilestone?(id: number): Promise<ActionResult>;
+  /** The gong rang for this one, so it must not ring for it again. */
+  ackMilestone?(key: string, company: string, label: string): Promise<ActionResult>;
 }
 
 export type ThemeName = 'obsidian' | 'loft';

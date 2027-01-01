@@ -1,4 +1,4 @@
-import type { GateStat, GoalDiagnosis, Machine, MachineEdge, MetricItem, RoleConfig, RunDetail, RunItem, RunStep, ShippedItem, TaskItem } from '../types';
+import type { GateStat, GoalDiagnosis, GoalStage, Machine, MachineEdge, MetricItem, MilestoneItem, RoleConfig, RunDetail, RunItem, RunStep, ShippedItem, TaskItem } from '../types';
 
 /** The demo portfolio: three fictional companies, six departments, thirteen roles. */
 
@@ -357,45 +357,6 @@ export function buildShipped(projects: DemoProject[], now: number): ShippedItem[
   });
 }
 
-/** What the Goal Engine says about each company: on its way, at the start, and done. */
-export function buildGoals(now: number): Record<string, GoalDiagnosis> {
-  const ts = stamp(now);
-  return {
-    'sundial-studio': {
-      company: 'Sundial Studio', slug: 'sundial-studio', status: 'active', ts, kind: 'bottleneck', reason: "earliest unmet stage 'Trials that become paid' (7.4 / 10.0)",
-      objective: { name: 'Reach $9,500 in monthly revenue', stage: 'mrr', horizon: 'this quarter', current: 6420, target: 9500, progress_pct: 67.6 },
-      stages: [
-        { id: 'active', label: 'Active users', status: 'met', current: 1284, target: 1200, progress: 1, wings: ['sundial-app'] },
-        { id: 'trial', label: 'Trials that become paid', status: 'in_progress', current: 7.4, target: 10, progress: 0.74, wings: ['sundial-growth'] },
-        { id: 'mrr', label: 'Monthly revenue', status: 'in_progress', current: 6420, target: 9500, progress: 0.676, wings: ['sundial-growth', 'sundial-care'] },
-      ],
-      bets: {
-        active: [{ id: 'sundial-growth-b4', title: 'Show the offline demo before sign-up', status: 'measuring', target_stage: 'trial' }],
-        waiting: [],
-        recent_closed: [
-          { id: 'sundial-growth-b3', title: 'Shorter onboarding email', status: 'done', target_stage: 'trial', verdict: 'worked' },
-          { id: 'sundial-growth-b2', title: 'Discount in the first week', status: 'done', target_stage: 'trial', verdict: 'flat' },
-        ],
-      },
-    },
-    'meridian-capital': {
-      company: 'Meridian Capital', slug: 'meridian-capital', status: 'active', ts, kind: 'bottleneck', reason: "earliest unmet stage 'Invoices without manual work' (35.0 / 100.0)",
-      objective: { name: 'Close each month without a manual invoice', stage: 'auto', horizon: 'two quarters', current: 35, target: 100, progress_pct: 35 },
-      stages: [
-        { id: 'auto', label: 'Invoices without manual work', status: 'in_progress', current: 35, target: 100, progress: 0.35, wings: ['meridian-core'] },
-        { id: 'uptime', label: 'Uptime on the settlement path', status: 'in_progress', current: 99.98, target: 99.99, progress: 0.9999, wings: ['meridian-ops'] },
-      ],
-      bets: { active: [], waiting: [{ id: 'meridian-core-b1', title: 'Prorate seats by the minute', status: 'proposal_review', target_stage: 'auto' }], recent_closed: [] },
-    },
-    'harbor-counsel': {
-      company: 'Harbor Counsel', slug: 'harbor-counsel', status: 'active', ts, kind: 'goal_met', reason: "objective 'Decision briefs' reached target (50.0 / 50.0)",
-      objective: { name: 'Fifty decision briefs for the portfolio', stage: 'briefs', horizon: 'this year', current: 50, target: 50, progress_pct: 100 },
-      stages: [{ id: 'briefs', label: 'Decision briefs', status: 'met', current: 50, target: 50, progress: 1, wings: ['harbor-advisory'] }],
-      bets: { active: [], waiting: [], recent_closed: [{ id: 'harbor-advisory-b1', title: 'One page for each brief', status: 'done', target_stage: 'briefs', verdict: 'worked' }] },
-    },
-  };
-}
-
 /** Links between the opening tasks, as the server sends them: parent, child, relation. A `blocks_parent` child holds its parent back. */
 export const openingLinks: [string, string, string][] = [
   ['sundial-app-r14', 'sundial-app-104', 'encompasses'],
@@ -524,5 +485,81 @@ export function historicDetail(run: RunItem, project: DemoProject): RunDetail {
   return {
     run, transitions, events: events.map((e, i) => ({ ...e, id: id * 100 + i })),
     tasks: run.task_id ? [{ task_id: run.task_id, verb: ok ? done?.verb ?? null : claim?.verb ?? null }] : [],
+  };
+}
+
+// ------------------------------------------------------------------ goals and milestones
+/** The number in a metric that people read: `$42.8k` is 42,800 and `7.4%` is 7.4. */
+export function metricNumber(value: string | null | undefined): number | null {
+  const m = /(-?[\d,]*\.?\d+)\s*([kKMB]\b)?/.exec(value ?? '');
+  const n = m ? Number(m[1].replace(/,/g, '')) : NaN;
+  return Number.isFinite(n) ? n * ({ k: 1e3, K: 1e3, M: 1e6, B: 1e9 }[m![2]] ?? 1) : null;
+}
+
+/** Active users climb from the number in `buildProjects` to the first milestone in this time. A visitor sees the gong ring. */
+export const CLIMB = { project: 'sundial-app', key: 'active_users', from: 1284, to: 1300, ms: 50_000, then: 24_000 };
+
+/** Work that each project shipped before the demo starts. */
+export const shippedBefore: Record<string, number> = {
+  'sundial-app': 21, 'sundial-growth': 9, 'sundial-care': 7, 'meridian-core': 12, 'meridian-ops': 5, 'harbor-advisory': 6,
+};
+/** A shipped count worth a strike. */
+export const SHIPPED_STEPS = [5, 10, 25, 50, 100, 250, 500, 1000];
+
+/** The custom milestones. `celebrated` is in days before now, or null for one that is still open. */
+export const openingMilestones: (Pick<MilestoneItem, 'company' | 'label' | 'op' | 'target' | 'unit'> & { project: string; metric_key: string; celebrated: number | null })[] = [
+  { company: 'Sundial Studio', project: 'sundial-app', metric_key: 'active_users', label: '1,300 active users', op: '>=', target: 1300, unit: 'users', celebrated: null },
+  { company: 'Sundial Studio', project: 'sundial-growth', metric_key: 'mrr', label: '$7,500 in monthly revenue', op: '>=', target: 7500, unit: '$', celebrated: null },
+  { company: 'Meridian Capital', project: 'meridian-core', metric_key: 'volume_24h', label: '$50k volume in one day', op: '>=', target: 50_000, unit: '$', celebrated: null },
+  { company: 'Harbor Counsel', project: 'harbor-advisory', metric_key: 'portfolio_mrr', label: 'Portfolio revenue above $11k', op: '>=', target: 11_000, unit: '$', celebrated: 2.2 },
+];
+
+/** The goals of the three companies, as the Goal Engine reports them. `read` gives the metric of a project as a number. */
+export function buildGoals(now: number, read: (project: string, key: string) => number | null): Record<string, GoalDiagnosis> {
+  const stage = (id: string, label: string, project: string, target: number, over: Partial<GoalStage> = {}): GoalStage => {
+    const current = over.current !== undefined ? over.current : read(project, id);
+    const progress = current === null ? 0 : Math.min(1, current / target);
+    return { id, label, kind: 'metric', source: `${project}/${id}`, current, target, direction: 'up', progress, status: progress >= 1 ? 'met' : 'in_progress', stale: false, observed_at: stamp(now - 12 * min), requires: [], wings: [project], ...over };
+  };
+  const goal = (company: string, slug: string, name: string, horizon: string, stages: GoalStage[], rest: Partial<GoalDiagnosis>): GoalDiagnosis => {
+    const end = stages[stages.length - 1];
+    return {
+      company, slug, status: 'active', ts: stamp(now), constraints_ok: true, stages,
+      objective: { name, stage: end.id, horizon, current: end.current, target: end.target, progress_pct: Math.round((end.progress ?? 0) * 1000) / 10 }, ...rest,
+    };
+  };
+  const bet = (id: string, project: string, title: string, status: string, target_stage: string, ageDays: number, verdict: string | null = null) => ({ id, project, title, status, target_stage, target_metric: target_stage, window_days: 14, verdict, updated_at: stamp(now - ageDays * 1440 * min) });
+  return {
+    'sundial-studio': goal('Sundial Studio', 'sundial-studio', 'Reach $10,000 in monthly revenue', 'This quarter', [
+      stage('active_users', 'Active users', 'sundial-app', 1200),
+      stage('trial_to_pro', 'Trials that become paid', 'sundial-growth', 9, { requires: ['active_users'] }),
+      stage('mrr', 'Monthly revenue', 'sundial-growth', 10_000, { requires: ['trial_to_pro'] }),
+    ], {
+      kind: 'bottleneck', reason: 'Enough people arrive, but too few trials become paid.', bottleneck_label: 'Trials that become paid',
+      bets: {
+        active: [bet('sundial-growth-b2', 'sundial-growth', 'Show the sync benchmark on day three of the trial', 'measuring', 'trial_to_pro', 4), bet('sundial-app-b1', 'sundial-app', 'Import from two other apps', 'active', 'trial_to_pro', 2)],
+        waiting: [],
+        recent_closed: [bet('sundial-growth-b1', 'sundial-growth', 'Shorter onboarding email', 'done', 'trial_to_pro', 12, 'worked')],
+      },
+    }),
+    'meridian-capital': goal('Meridian Capital', 'meridian-capital', 'Reach $100k in daily settlement volume', 'Two quarters', [
+      stage('volume_24h', 'Daily settlement volume', 'meridian-core', 100_000),
+      stage('uptime_30d', 'Uptime in 30 days', 'meridian-ops', 99.99),
+    ], {
+      kind: 'bottleneck', reason: 'Settlement volume is climbing toward the daily goal.', bottleneck_label: 'Daily settlement volume',
+      objective: { name: 'Reach $100k in daily settlement volume', stage: 'volume_24h', horizon: 'Two quarters', current: read('meridian-core', 'volume_24h'), target: 100_000, progress_pct: Math.round(((read('meridian-core', 'volume_24h') ?? 0) / 100_000) * 1000) / 10 },
+      bets: { active: [], waiting: [bet('meridian-core-b1', 'meridian-core', 'Prorate seats by the minute', 'proposal_review', 'volume_24h', 2)], recent_closed: [] },
+    }),
+    'harbor-counsel': goal('Harbor Counsel', 'harbor-counsel', 'Hold 24 months of runway across the portfolio', 'This year', [
+      stage('runway', 'Months of runway', 'harbor-advisory', 24),
+      stage('portfolio_mrr', 'Portfolio revenue above $11k', 'harbor-advisory', 11_000, { requires: ['runway'] }),
+    ], {
+      kind: 'goal_met', reason: 'The objective is met and all constraints hold.', bottleneck_label: null,
+      bets: {
+        active: [bet('harbor-advisory-b3', 'harbor-advisory', 'Move both products to annual plans', 'active', 'portfolio_mrr', 6)],
+        waiting: [bet('harbor-advisory-b4', 'harbor-advisory', 'Raise the team price by 10%', 'proposal_review', 'portfolio_mrr', 1)],
+        recent_closed: [bet('harbor-advisory-b1', 'harbor-advisory', 'One page for each brief', 'done', 'portfolio_mrr', 16, 'worked')],
+      },
+    }),
   };
 }

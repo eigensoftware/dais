@@ -1,4 +1,4 @@
-import type { ActionResult, AddTaskBody, DataSource, EdgesResponse, FeedEvent, FireBody, MachineResponse, RunDetail, Series, Settings, ShippedItem, ShippedResponse, Snapshot } from '../types';
+import type { ActionResult, AddMilestoneBody, AddTaskBody, DataSource, EdgesResponse, FeedEvent, FireBody, MachineResponse, RunDetail, Series, Settings, ShippedItem, ShippedResponse, Snapshot } from '../types';
 
 const url = (path: string) => `./api/${path}`;
 
@@ -141,4 +141,7 @@ export class LiveSource implements DataSource {
   addTask(body: AddTaskBody) { return post('task/add', body); }
   chatTask(task: string) { return post('task/chat', { task }); }
   loop(action: 'pause' | 'resume' | 'tick') { return post('loop', { action }); }
+  addMilestone(body: AddMilestoneBody) { return post('milestones', body); }
+  deleteMilestone(id: number) { return post('milestones/delete', { id }); }
+  ackMilestone(key: string, company: string, label: string) { return post('milestones/ack', { key, company, label }); }
 }

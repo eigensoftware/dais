@@ -1,6 +1,6 @@
 import { parseTs } from './format';
 import { computeProsperity, type ProsperityInfo } from './prosperity';
-import type { FeedEvent, GoalDiagnosis, Machine, MachineEdge, PendingApproval, ProjectSnapshot, RoleConfig, RunItem, RunningItem, Snapshot, TaskItem } from '../types';
+import type { FeedEvent, GoalDiagnosis, Machine, MachineEdge, MilestoneItem, MilestoneSnapshot, PendingApproval, ProjectSnapshot, RoleConfig, RunItem, RunningItem, Snapshot, TaskItem } from '../types';
 
 /** Everything the 3D world and the HUD derive from a snapshot. Pure functions, no DOM. */
 
@@ -54,10 +54,12 @@ export interface CompanyGroup {
   approvals: PendingApproval[];
   running: number;
   kindSummary: string;
+  /** What the Goal Engine says. Null without a goal, and with an older server. */
   goal: GoalDiagnosis | null;
   /** All work that the company ever finished. */
   shippedTotal: number;
   prosperity: ProsperityInfo;
+  milestones: MilestoneItem[];
 }
 
 /** The whole portfolio that one workspace runs. */
@@ -73,6 +75,8 @@ export interface Company {
   gates: { task: TaskItem; project: string }[];
   approvals: PendingApproval[];
   running: number;
+  /** Of all companies. Empty with an older server. */
+  milestones: MilestoneSnapshot;
 }
 
 export const kindLabel: Record<WingKind, string> = {
@@ -269,7 +273,7 @@ function buildWing(p: ProjectSnapshot, snap: Snapshot, company: string): Wing {
 const companyOf = (p: ProjectSnapshot, snap: Snapshot) => p.company?.trim() || snap.workspace?.trim() || 'HQ';
 
 /** The same slug as `company_slug` in harness/machine.py. */
-const slugOf = (name: string) => name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+const slugOf = (name: string | null | undefined) => (name ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 
 /** An older server sends no total. Then only the finished work on the board counts. */
 const shippedOf = (p: ProjectSnapshot) => p.shipped_total ?? p.tasks_by_status?.done?.length ?? 0;
@@ -287,7 +291,7 @@ function groupWings(snapshot: Snapshot): CompanyGroup[] {
   const allApprovals = snapshot.pending_approvals ?? [];
   return [...byKey.values()].map(({ name, wings }, index) => {
     const projSet = new Set(wings.map((w) => w.name));
-    const goal = snapshot.goals?.[slugOf(name)] ?? null;
+    const goal = snapshot.goals?.[slugOf(name)] ?? Object.values(snapshot.goals ?? {}).find((x) => slugOf(x.company) === slugOf(name)) ?? null;
     const shippedTotal = wings.reduce((n, w) => n + shippedOf(w.project), 0);
     return {
       name, index, wings, goal, shippedTotal, prosperity: computeProsperity(shippedTotal, goal, wings),
@@ -296,6 +300,7 @@ function groupWings(snapshot: Snapshot): CompanyGroup[] {
       approvals: allApprovals.filter((a) => (a.project && projSet.has(a.project)) || a.company?.toLowerCase() === name.toLowerCase()),
       running: wings.reduce((n, w) => n + (w.project.running?.length ?? 0), 0),
       kindSummary: [...new Set(wings.map((w) => kindLabel[w.kind]))].join(', '),
+      milestones: (snapshot.milestones?.items ?? []).filter((m) => slugOf(m.company) === slugOf(name)),
     };
   });
 }
@@ -312,6 +317,7 @@ export function buildCompany(snapshot: Snapshot): Company {
     gates: companies.flatMap((c) => c.gates),
     approvals: snapshot.pending_approvals ?? [],
     running: companies.reduce((n, c) => n + c.running, 0),
+    milestones: { items: snapshot.milestones?.items ?? [], recent_celebrations: snapshot.milestones?.recent_celebrations ?? [] },
   };
 }
 

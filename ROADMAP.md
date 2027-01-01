@@ -20,10 +20,10 @@ Public engineering roadmap for Dais v2 and the 3D Dais HQ (`web/`). Historical p
 - [x] **Honest walls:** replace synthetic ops charts, rack lights, and fixed whiteboard notes with real `recent_runs` and `tasks_by_status`.
 - [x] **Pending learnings book stack:** instanced books/slates beside the department bookcase tracking `pending_learnings`.
 
-## Next — Phase 3: Growth, Prosperity & Milestone Gong *(paired with Goal Engine)*
-- [ ] **The campus that grows:** replace random trees (Loft) and circuit traces (Obsidian) with permanent shipped history from `/api/shipped`, hoverable for task ID and ship date.
-- [ ] **Company prosperity tiers:** four visual tiers (seed → growing → thriving → flagship) reflecting shipped count, goal progress, and headline KPI trends.
-- [ ] **3D Metric Milestone Gong:** ceremonial gong beside the plaza (brass on walnut in Loft; resonant disc in Obsidian) struck by an agent when a metric or goal milestone crosses a threshold, sending a campus shockwave, monument flare, and synthesized gong resonance (`audio.playGong`).
+## Shipped — Phase 3: Growth, Prosperity & Milestone Gong *(paired with Goal Engine)*
+- [x] **The campus that grows:** replace random trees (Loft) and circuit traces (Obsidian) with permanent shipped history from `/api/shipped`, hoverable and clickable for task ID and ship date.
+- [x] **Company prosperity tiers:** four visual tiers (seed → growing → thriving → flagship) reflecting shipped count, Goal Engine progress, and headline KPI trends.
+- [x] **3D Metric Milestone Gong:** ceremonial gong beside the plaza (brass on walnut in Loft; resonant disc in Obsidian) struck by an agent when a custom metric milestone, Goal Engine stage, or shipped-count milestone crosses a threshold, sending a campus shockwave, monument flare, and synthesized gong resonance (`audio.playGong`), with persistent celebration tracking via `/api/milestones`.
 
 ## Shipped — Phase 4: Tactile Dais Flow & Spatial Audio
 - [x] **Keyboard triage at the dais (`J`/`K`/`Enter`):** cycle waiting envoys with spotlight and camera focus without blocking fast input.
@@ -31,11 +31,11 @@ Public engineering roadmap for Dais v2 and the 3D Dais HQ (`web/`). Historical p
 - [x] **Yolo veto timer:** draining ring (Obsidian) or sand timer (Loft) beside auto-approving gates.
 - [x] **Optional spatial Web Audio soundscape (`M`):** off by default; zero audio files; glass/sine tones (Obsidian) or marimba/wood/brass bell (Loft) panned to each deck, including synthesized gong resonance for Phase 3 milestones.
 
-## In Progress — Phase 5: Workflow Storytelling & Atmosphere
+## Shipped — Phase 5: Workflow Storytelling & Atmosphere
 - [x] **QA walks failed work back:** carries a red-tagged folder (one tag per bounce) to the engineer's desk, or walks to the dais on the bounce limit.
 - [x] **Overflow seats for parallel runs:** fold-out desk when one role runs multiple concurrent tasks.
 - [x] **Blocked-task threads:** glowing filaments (Obsidian) or red yarn (Loft) linking blocked work to blockers.
-- [x] **Local-clock daylight:** time-of-day sun/skylight lighting curve (quiet-hours lamp dimming follows once `quiet_hours` is surfaced per project).
+- [x] **Local-clock daylight & quiet-hours desk lamps:** time-of-day sun/skylight lighting curve plus warm desk-lamp dimming on scheduled (`every:`) desks during `quiet_hours`.
 - [x] **Loop heartbeat ring & pause/wake wave:** subtle campus pulse per scheduler tick and sequential dim/wake on pause/resume.
 
 ## Shipped — Phase 6: Showstoppers & Sharing

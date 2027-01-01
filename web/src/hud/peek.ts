@@ -1,10 +1,12 @@
 import { bandTasks, companyOfProject, kindLabel, statusLabel, type Agent, type Company, type CompanyGroup, type Wing } from '../model/company';
 import { age, compact, modelName, money, roleName, sentence } from '../model/format';
 import { metricsOf, queued, statsOf } from '../model/metrics';
+import { neutralCompany } from '../scene/board';
 import type { Selection } from '../scene/world';
-import type { MetricItem, ProjectStatsToday } from '../types';
+import type { MetricItem, ProjectStatsToday, ShippedItem } from '../types';
 import { h, icon } from './dom';
 import { bandStrip, kpiGrid } from './kpi';
+import { closest } from './milestones';
 
 /** Long enough that a pointer on its way across the map shows nothing. */
 const DELAY = 140;
@@ -25,6 +27,8 @@ export interface PeekHost {
   companyColor(name?: string): string;
   /** True while a dialog or a drawer covers the map. */
   blocked(): boolean;
+  /** True while the floor hides names. */
+  neutral(): boolean;
 }
 
 /** A card next to the pointer that tells what a section does now. It never takes the pointer. */
@@ -55,7 +59,7 @@ export class Peek {
   }
 
   hover(s: Selection | null): void {
-    this.target = s && (s.type === 'company' || s.type === 'wing' || s.type === 'agent') ? s : null;
+    this.target = s && (s.type === 'company' || s.type === 'wing' || s.type === 'agent' || s.type === 'gong' || s.type === 'shipped') ? s : null;
     if (this.target) this.arm(this.shown ? SWAP : DELAY);
     else {
       clearTimeout(this.timer);
@@ -113,13 +117,41 @@ export class Peek {
     if (s.type === 'company') { const g = c.companies.find((x) => x.name === s.company); return g ? this.firm(g) : null; }
     if (s.type === 'wing') { const w = c.wings.find((x) => x.name === s.project); return w ? this.wing(w, c) : null; }
     if (s.type === 'agent') { const a = c.agents.get(s.key); return a ? this.agent(a, c) : null; }
+    if (s.type === 'gong') return this.gong(c);
+    if (s.type === 'shipped') return this.shippedWork(s.item, c);
     return null;
+  }
+
+  private gong(c: Company): (Node | null | false)[] {
+    const open = c.milestones.items.filter((m) => !m.reached);
+    const next = closest(open);
+    const hide = this.host.neutral();
+    const where = next && this.companyName(next.company, c);
+    return [
+      this.head('Milestone Gong', `${open.length} active`, h('i', { class: 'gong-mark' }), this.host.companyColor(next?.company)),
+      next ? line('Closest target', hide ? 'A company target' : next.label) : line('No open milestone', 'Click to add one.'),
+      !!next && h('div', { class: 'goal-bar' }, h('span', { class: 'track' }, h('i', { style: { width: `${Math.round(next.progress * 100)}%` } })), h('b', {}, `${Math.min(99, Math.round(next.progress * 100))}%`)),
+      !!next && c.campus && h('p', { class: 'peek-foot' }, where),
+    ];
+  }
+
+  private shippedWork(x: ShippedItem, c: Company): (Node | null | false)[] {
+    const hide = this.host.neutral();
+    return [
+      this.head(hide ? 'Shipped work' : x.title, '', h('i', { class: 'kind' }, icon('end', 14)), this.host.companyColor(x.company)),
+      h('p', { class: 'peek-foot' }, hide ? 'Task' : x.id, h('span', {}, `Shipped ${age(x.shipped_at)} ago`)),
+      h('p', { class: 'peek-foot' }, this.companyName(x.company, c)),
+    ];
+  }
+
+  private companyName(name: string, c: Company): string {
+    return this.host.neutral() ? neutralCompany(name, c.companies.map((g) => g.name)) : name;
   }
 
   private firm(g: CompanyGroup): (Node | null | false)[] {
     const waiting = g.wings.reduce((n, w) => n + queued(w).length, 0);
     return [
-      this.head(g.name, `${g.wings.length} ${g.wings.length === 1 ? 'department' : 'departments'}`, h('i', { class: 'swatch' }), this.host.companyColor(g.name)),
+      this.head(g.name, `${g.prosperity.label} · ${g.wings.length} ${g.wings.length === 1 ? 'department' : 'departments'}`, h('i', { class: 'swatch' }), this.host.companyColor(g.name)),
       (g.running + g.gates.length + waiting > 0) && bandStrip({ running: g.running, gates: g.gates.length, queued: waiting }, true),
       people(g.agents, g.wings.length > 1),
       today(statsOf(g.wings)),
