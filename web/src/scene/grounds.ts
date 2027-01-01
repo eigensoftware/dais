@@ -3,7 +3,8 @@ import { Reflector } from 'three/addons/objects/Reflector.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { tierLevel, type ProsperityTier } from '../model/prosperity';
 import { Batch, boxUv, sector } from './batch';
-import { atriumScenery, BRASS, espressoBar, fig, hedge, PLASTER, PROP_LAYER, ringArcs, roundTable, sofa, stool, WOOD } from './furniture';
+import { atriumInlays, atriumScenery } from './atrium';
+import { BRASS, espressoBar, fig, hedge, PLASTER, PROP_LAYER, roundTable, sofa, stool, WOOD } from './furniture';
 import { CampusGrowth } from './growth';
 import { QuotaJars } from './jars';
 import type { Kit } from './kit';
@@ -215,17 +216,7 @@ export class Grounds implements Scenery {
     ];
     if (loft) {
       for (const r of [RING_RADIUS - 0.42, RING_RADIUS + 0.42, R - 0.5]) patches.push({ geo: sector(r - 0.05, r + 0.05, 0, Math.PI * 2, 128).translate(0, WAVE_Y + 0.003, 0), order: -1, inlay: true });
-      const d0 = layout.decks[0];
-      if (d0?.atrium) {
-        const cuts = [{ at: 0, half: 0.16 }, ...(d0.gm ? [{ at: d0.gm.theta, half: d0.gm.span / 2 + 0.12 }] : [])];
-        for (const { mid, span } of ringArcs(cuts)) {
-          const seg = Math.max(12, Math.round(span * 24));
-          for (const dr of [-0.36, 0.36]) {
-            const r = d0.atrium.ringR + dr;
-            patches.push({ geo: sector(r - 0.04, r + 0.04, mid, span, seg).translate(0, WAVE_Y + 0.003, 0), order: -1, inlay: true });
-          }
-        }
-      }
+      for (const geo of layout.decks[0] ? atriumInlays(layout.decks[0], 0) : []) patches.push({ geo: geo.translate(0, WAVE_Y + 0.003, 0), order: -1, inlay: true });
     } else patches.push({ geo: sector(R, R + 9, 0, Math.PI * 2, 96).translate(0, WAVE_Y, 0), order: -1 });
     return new FloorWave(kit, patches, RING_RADIUS - 1.5, loft ? R + 1 : R + 8);
   }

@@ -3,6 +3,7 @@ import { kindLabel, priorityRank, type Agent, type Wing } from '../model/company
 import { hash, sentence } from '../model/format';
 import { Batch, boxUv, sector, sectorSlab, type MatKey } from './batch';
 import { nameplate, NoteBoard, runColors, runHistory, WallBoard } from './board';
+import { islandProp, islandRug } from './atrium';
 import {
   bookcase, bookStand, commandTable, DESK_HEIGHT, easel, fig, hedge, learningBook, Prop, PROP_LAYER, roundTable, serverRack, STAND_HEIGHT, stool, TRAY, trayItem, tripodCamera, workstation,
   BRASS, PLASTER, WALNUT, WOOD,
@@ -136,13 +137,13 @@ export class WingView {
       const rimColor = loft ? BRASS : '#d8a94e';
       fixed.add(sector(inner + 0.02, inner + 0.055, 0, span - 0.02), 'metal', rimColor, { y: platform + 0.005 });
       fixed.add(sector(outer - 0.055, outer - 0.02, 0, span - 0.02), 'metal', rimColor, { y: platform + 0.005 });
-      if (loft) {
-        const rugSpan = Math.max(0.24, span - 0.14);
-        fixed.add(sector(inner + 0.22, outer - 0.22, 0, rugSpan), 'fabric', new THREE.Color(this.accent).lerp(new THREE.Color('#f4e6cf'), 0.62), { y: platform + 0.007 });
-      }
+      const theme = layout.atriumTheme ?? 'beacon';
+      islandRug(fixed, theme, loft, this.accent, inner, outer, span, platform + 0.007);
+      // With more than one table, the free corner is the way out of the other seat.
+      if (layout.stations.length === 1) fixed.at({ x: -1.5, y: platform, z: outer - 0.52, ry: 0.5 }, () => islandProp(fixed, theme, loft, this.accent));
       layout.stations.forEach((st) => {
         const scheduled = isScheduled(wing.agents.find((a) => a.key === st.key));
-        fixed.at({ x: st.local.x, y: platform, z: st.local.z, ry: st.local.yaw }, () => commandTable(fixed, kit, this.accent, st.role, hash(st.key), scheduled));
+        fixed.at({ x: st.local.x, y: platform, z: st.local.z, ry: st.local.yaw }, () => commandTable(fixed, kit, this.accent, st.role, hash(st.key), scheduled, theme));
         this.addStation(st.key, st.spot.pos.clone().sub(layout.origin), st.spot.yaw, wing);
       });
     } else {

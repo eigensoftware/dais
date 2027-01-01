@@ -1,4 +1,4 @@
-import type { GateStat, GoalDiagnosis, GoalStage, Machine, MachineEdge, MetricItem, MilestoneItem, RoleConfig, RunDetail, RunItem, RunStep, ShippedItem, TaskItem } from '../types';
+import type { CompanyBranding, GateStat, GoalDiagnosis, GoalStage, Machine, MachineEdge, MetricItem, MilestoneItem, RoleConfig, RunDetail, RunItem, RunStep, ShippedItem, TaskItem } from '../types';
 
 /** The demo portfolio: three fictional companies, six departments, thirteen roles. */
 
@@ -481,6 +481,27 @@ export function buildLargeProjects(now: number): DemoProject[] {
     },
   ];
   return [...sundial, ...meridian, ...extraMeridian, ...atlas];
+}
+
+/** Four companies with the same six departments and a command island, one for each courtyard (`?demo=atriums`). */
+export const atriumCompanies: { name: string; look?: CompanyBranding }[] = [
+  // Nothing in this name says golf, so it shows the override.
+  { name: 'Juniper Works', look: { emblem: 'golf' } },
+  { name: 'Harbor Counsel' },
+  { name: 'Nexus Agents' },
+  { name: 'Atlas Labs' },
+];
+
+export function buildAtriumProjects(now: number): DemoProject[] {
+  const all = buildLargeProjects(now);
+  const model = [all.find((p) => p.kind === 'gm')!, ...all.filter((p) => p.company === 'Atlas Labs').slice(0, 5)];
+  return atriumCompanies.flatMap(({ name }) => {
+    const prefix = name.split(' ')[0].toLowerCase();
+    return model.map((p): DemoProject => {
+      const project = p.name.replace(/^[^-]+/, prefix);
+      return { ...p, name: project, company: name, tasks: p.tasks.map((t) => ({ ...t, id: t.id.replace(p.name, project) })) };
+    });
+  });
 }
 
 /** Work from before the demo, oldest first, by project. The finished tasks on the board come on top of it. */

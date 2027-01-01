@@ -20,6 +20,7 @@ DAIS_URL=http://127.0.0.1:8791/<token> npm run dev     # dev server with the liv
 | `src/scene/growth.ts` | Permanent shipped-work forest (Loft) and circuit traces (Obsidian) from `/api/shipped`, hoverable and clickable |
 | `src/scene/gong.ts` | Ceremonial Milestone Gong beside the central dais plaza, struck by an agent when a metric, goal, or shipped milestone crosses |
 | `src/scene/jars.ts` | The quota jars on the espresso bar, one per provider. A click opens the close-up and the provider quotas in the inspector. The quota pill in the top bar goes there too |
+| `src/scene/atrium.ts` | The inner courtyard of a large company deck: one floor, one set of furniture and one GM island for each theme |
 | `src/scene/campus.ts` | The founder hub, the company decks and the bridges |
 | `src/scene/grounds.ts` | The floor of a workspace with one company |
 | `src/scene/labels.ts`, `plates.ts` | The labels over the map: free places, pins and stat plates |
@@ -30,13 +31,22 @@ The founder stands at the lectern on the central dais. The snapshot field `found
 
 A project can name its `company`. Without one, it belongs to the workspace. One company gets one deck around the dais. Two or more companies make a campus: each company has its own deck, and a bridge connects it to the founder.
 
+A large company deck has an atrium between the monument and the departments. The company name selects the monument, and the monument selects the theme of the atrium. To select them yourself, set `emblem` or `atrium` in the `goal.json` of the company, or in the `project.yaml` of one of its projects. The `goal.json` goes first.
+
+| Key | Values |
+|---|---|
+| `emblem` | `golf`, `scales`, `orrery`, `film`, `music`, `chart`, `beacon` |
+| `atrium` | `golf` (fairway), `scales` (marble courtyard), `orrery` (star chart), `beacon` (the default) |
+
+With `emblem` only, the atrium follows the emblem. `film`, `music` and `chart` use the `beacon` atrium. The lint of `goal.json` gives a warning for an unknown value, and the map ignores that value. The snapshot field `branding` has the result.
+
 A project can report business numbers in `metrics.items`. The entries with `headline: true` come first on the map. The delta is green for good news and amber for bad news: `src/model/metrics.ts` also reads the label, because fewer open tickets is good. The field `stats_today` has the runs, tokens and cost of the day. An older server sends neither, and the views leave them out.
 
 The overlay on the map has three modes. `Auto` shows company cards from far, and department plates with agent labels from near. `All` shows every section. `Clean` shows only the floor. In any mode, point at a section to see the quick peek. The section that the inspector shows has no peek.
 
 The step-by-step views read `running[].events`, `recent_feed`, `GET api/run/<id>` and `GET api/feed?limit=<n>`. An older server without them still works, with less detail.
 
-Query flags: `?quality=low` turns off reflections and anti-aliasing. `?debug` exposes `window.dais`. There, `dais.world.testLaunch()` shows a release, `dais.world.testBounce(1)` to `testBounce(3)` shows work that comes back, `dais.world.testGong()` strikes the Milestone Gong, and `dais.world.setHour(h)` previews daylight and quiet-hours desk lamps.
+Query flags: `?demo=atriums` shows one demo company for each atrium theme. `?quality=low` turns off reflections and anti-aliasing. `?debug` exposes `window.dais`. There, `dais.world.testLaunch()` shows a release, `dais.world.testBounce(1)` to `testBounce(3)` shows work that comes back, `dais.world.testGong()` strikes the Milestone Gong, and `dais.world.setHour(h)` previews daylight and quiet-hours desk lamps.
 
 | Key | Action |
 |---|---|

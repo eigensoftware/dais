@@ -41,6 +41,10 @@ VALID_STAGE_KINDS = {"metric", "milestone"}
 VALID_DIRECTIONS = {"up", "down"}
 VALID_SEMANTICS = {"window", "cumulative", "gauge"}
 VALID_OPS = {">=", "<=", ">", "<", "=="}
+# Looks of a company deck in the 3D HQ. The same lists are in web/src/model/emblem.ts.
+VALID_EMBLEMS = ("golf", "scales", "orrery", "film", "music", "chart", "beacon")
+VALID_ATRIUMS = ("golf", "scales", "orrery", "beacon")
+BRANDING = {"emblem": VALID_EMBLEMS, "atrium": VALID_ATRIUMS}
 DEFAULT_STALE_HOURS = 48
 DEFAULT_WINDOW_DAYS = 14
 DEFAULT_GRACE_DAYS = 3
@@ -138,6 +142,41 @@ def load_goal(root, company_or_slug):
         return None
     with open(gp, encoding="utf-8") as fh:
         return json.load(fh)
+
+
+def _look(key, raw):
+    """A valid `emblem` / `atrium` value in lower case, or '' for anything else."""
+    v = raw.strip().strip("'\"").strip().lower() if isinstance(raw, str) else ""
+    return v if v in BRANDING[key] else ""
+
+
+def company_branding(root):
+    """{slug: {emblem?, atrium?}} for companies that choose the look of their 3D HQ deck.
+
+    goal.json (`"emblem"`, `"atrium"`) goes before project.yaml (`emblem:`, `atrium:`), where the first
+    project of the company with a valid value wins. A company without a choice is not in the result: the
+    front end then derives the look from the company name."""
+    out = {}
+    for c in discover_companies(root):
+        try:
+            goal = load_goal(root, c["slug"])
+        except (OSError, ValueError):
+            goal = None
+        goal = goal if isinstance(goal, dict) else {}
+        look = {}
+        for key in BRANDING:
+            v = _look(key, goal.get(key))
+            if v:
+                look[key] = v
+        if len(look) < len(BRANDING):
+            for pj in company_projects(root, c["slug"]):
+                for key in BRANDING:
+                    v = "" if key in look else _look(key, B.project_field(root, pj, key))
+                    if v:
+                        look[key] = v
+        if look:
+            out[c["slug"]] = look
+    return out
 
 
 def _split_source(src):
@@ -284,6 +323,11 @@ def lint_goal_data(root, data, slug_hint=None):
             errors.append(f"{tag} ({c['id']}): source project {sp!r} not in company")
         if "max" not in c and "min" not in c:
             errors.append(f"{tag} ({c['id']}): must declare 'max' or 'min'")
+
+    # Only the look of the 3D HQ depends on these, so a typo must not block the Goal Engine.
+    for key, valid in BRANDING.items():
+        if data.get(key) not in (None, "") and not _look(key, data[key]):
+            warns.append(f"unknown {key} {data[key]!r} — the 3D HQ ignores it (want: {', '.join(valid)})")
 
     if status == "draft":
         warns.append("goal is in 'draft' status — review targets and run `dais goal activate`")
