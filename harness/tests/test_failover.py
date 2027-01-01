@@ -314,3 +314,57 @@ def test_lint_warns_on_suspicious_fallback(ws, config, message):
     errors, warnings = router.lint_project(ws.root, "app")
     assert errors == []
     assert any(message in w for w in warnings)
+
+
+@pytest.mark.parametrize("fallback_provider,expected_norm", [
+    ("antigravity", "antigravity"),
+    ("google", "antigravity"),
+    ("codex", "codex"),
+    ("openai", "codex"),
+])
+def test_lint_warns_on_non_claude_fallback_without_model(ws, fallback_provider, expected_norm):
+    ws.role(f"provider: claudeAgent\nmodel: claude-opus-5-6\nfallback_provider: {fallback_provider}\n")
+    errors, warnings = router.lint_project(ws.root, "app")
+    assert errors == []
+    assert any(
+        f"role 'engineer': fallback_provider '{expected_norm}' has no fallback_model" in w
+        for w in warnings
+    )
+
+
+def test_lint_non_claude_fallback_with_explicit_or_inherited_model_has_no_warning(ws):
+    ws.role("provider: claudeAgent\nmodel: claude-opus-5-6\n"
+            "fallback_provider: antigravity\nfallback_model: gemini-4-neon\n")
+    errors, warnings = router.lint_project(ws.root, "app")
+    assert errors == []
+    assert not any("has no fallback_model" in w for w in warnings)
+
+    # Claude fallback defaults to claude-opus-5-6, so omitting fallback_model is clean.
+    ws.role(PRIMARY + "fallback_provider: claudeAgent\n")
+    errors, warnings = router.lint_project(ws.root, "app")
+    assert errors == []
+    assert not any("has no fallback_model" in w for w in warnings)
+
+    # Inheriting fallback_model from a matching-provider project.yaml is clean;
+    # switching to a different non-Claude provider drops that model and warns.
+    ws.append("fallback_provider: antigravity\nfallback_model: gemini-4-neon\n", "projects", "app", "project.yaml")
+    ws.role("provider: claudeAgent\nmodel: claude-opus-5-6\nfallback_provider: antigravity\n")
+    errors, warnings = router.lint_project(ws.root, "app")
+    assert errors == []
+    assert not any("has no fallback_model" in w for w in warnings)
+
+    ws.role("provider: claudeAgent\nmodel: claude-opus-5-6\nfallback_provider: codex\n")
+    errors, warnings = router.lint_project(ws.root, "app")
+    assert errors == []
+    assert any("role 'engineer': fallback_provider 'codex' has no fallback_model" in w for w in warnings)
+
+
+def test_lint_warns_on_project_and_workspace_non_claude_fallback_without_model(ws, capsys):
+    ws.append("fallback_provider: codex\n", "projects", "app", "project.yaml")
+    errors, warnings = router.lint_project(ws.root, "app")
+    assert errors == []
+    assert any("project.yaml: fallback_provider 'codex' has no fallback_model" in w for w in warnings)
+
+    ws.append("fallback_provider: antigravity\n", "dais.yaml")
+    assert router.lint(ws.root) == 0
+    assert "dais.yaml: fallback_provider 'antigravity' has no fallback_model" in capsys.readouterr().out
