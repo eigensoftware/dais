@@ -350,6 +350,7 @@ export class App {
     document.body.classList.toggle('ops-open', left);
     document.body.style.setProperty('--pad-l', `${l}px`);
     document.body.style.setProperty('--pad-r', `${r}px`);
+    this.alignSwitcher(l, r);
     // A sheet covers the lower part of a phone. Move the jars up between the bars and the sheet.
     const sheetOverJars = sheet && this.selection?.type === 'coffee';
     const bars = this.switcher.hidden ? document.querySelector('.bar') : this.switcher;
@@ -739,6 +740,19 @@ export class App {
       ...c.companies.map((g, i) => h('button', { type: 'button', title: `${g.name}: ${g.kindSummary} (${i + 1})`, 'aria-pressed': active === g.name ? 'true' : 'false', style: { '--co': companyColor(this.theme, g.index) }, onclick: () => this.view({ type: 'company', company: g.name }) },
         h('i', { class: 'swatch' }), g.name, counts(g))));
     this.switcher.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    this.alignSwitcher();
+  }
+
+  /** Keep the company switcher centered under the top counters pill unless a side panel would overlap it. */
+  private alignSwitcher(l?: number, r?: number): void {
+    if (this.switcher.hidden) return;
+    const padL = l ?? (parseFloat(document.body.style.getPropertyValue('--pad-l')) || 0);
+    const padR = r ?? (parseFloat(document.body.style.getPropertyValue('--pad-r')) || 0);
+    const w = this.switcher.offsetWidth;
+    const half = w / 2;
+    const cx = innerWidth / 2;
+    const collides = (padL > 0 && cx - half < padL + EDGE) || (padR > 0 && cx + half > innerWidth - padR - EDGE);
+    this.switcher.classList.toggle('nudged', collides);
   }
 
   private showNotice(kind: 'offline' | 'empty' | 'preview-empty' | 'preview-offline' | null): void {
