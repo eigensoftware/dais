@@ -91,6 +91,26 @@ isolation: worktree        # worktree | root | scratch
 ...
 ```
 
+### Provider failover
+
+Give a role a fallback and it keeps working when its primary provider runs out of quota:
+
+```markdown
+---
+provider: antigravity
+model: gemini-4-neon
+fallback_provider: claudeAgent
+fallback_model: claude-opus-5-6
+fallback_effort: high      # optional; defaults to the role's own effort
+failover_at: near          # capped (default) | near
+---
+```
+
+- The same four keys work in `project.yaml` and `dais.yaml` as defaults. The role's frontmatter wins, then the project, then the workspace. `fallback_provider: none` opts a role out.
+- `capped` means the provider had a capped run in the last 90 minutes with no later success, is below `min_remaining_pct`, or is over a configured provider budget. `near` switches earlier, while a little quota remains.
+- Dais checks this on every dispatch and never edits your config files. The role returns to its primary provider when that provider recovers. If both providers are capped, the role waits.
+- An active failover shows in `dais plan`, `dais tick --dry-run`, the run log, the watch journal, and `/api/snapshot`.
+
 Non-code departments (`marketing`, `support`, `ops`, `advisory`) require no `repo:` in `project.yaml` and run cleanly in T3 scratch workspaces.
 
 ---

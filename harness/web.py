@@ -67,7 +67,8 @@ def _conn(root):
     return MC.open_db(os.path.join(root, "dais.db"))
 
 
-def _project_roles(root, name):
+def _project_roles(root, name, health=None):
+    """Role config per cast member, plus `failover` when the role would spill over right now."""
     out = {}
     for r in router.cast(root, name):
         s = router.agent_setup(root, name, r["name"])
@@ -81,6 +82,9 @@ def _project_roles(root, name):
             "isolation": s["isolation"],
             "concurrency": s["concurrency"],
         }
+        failover = router.resolve_failover(s, health or {})[1]
+        if failover:
+            out[r["name"]]["failover"] = failover
     return out
 
 
@@ -119,6 +123,7 @@ def snapshot_json(root):
     pending_map = T3U.pending_approvals()
     pending_approvals = []
     shipped = B.shipped_counts(conn, root)
+    health = router.provider_health(root, conn)
     projects = []
     for p in snap.projects:
         m = p.machine or {}
@@ -160,7 +165,7 @@ def snapshot_json(root):
             "kind": p.kind or "",
             "stage_goal": p.stage_goal,
             "machine_name": m.get("name") or "coding",
-            "roles": _project_roles(root, p.name),
+            "roles": _project_roles(root, p.name, health),
             "running": live_runs,
             "tasks_by_status": {st: [dataclasses.asdict(t) for t in ts] for st, ts in p.tasks_by_status.items()},
             "bands": MC.bands(m) if m else {},
@@ -371,6 +376,7 @@ def settings_json(root):
         "provider", "model", "effort", "access", "trigger", "playbook",
         "concurrency", "isolation", "runtime_mode", "max_minutes",
         "model_by_priority", "effort_by_priority", "t3_project_id",
+        "fallback_provider", "fallback_model", "fallback_effort", "failover_at",
     )
     projects = []
     pdir = os.path.join(root, "projects")
