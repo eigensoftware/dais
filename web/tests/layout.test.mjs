@@ -50,13 +50,15 @@ function makeCompany({ campus, outerCount, gmAgents }) {
       ],
     });
   }
-  const primary = { name: 'Acme', index: 0, wings, gates: [], running: 0 };
+  const primary = { name: 'Acme', index: 0, emblem: 'beacon', atrium: 'beacon', wings, gates: [], running: 0 };
   const companies = campus
     ? [
         primary,
         {
           name: 'Peer',
           index: 1,
+          emblem: 'beacon',
+          atrium: 'beacon',
           wings: [
             {
               name: 'peer-app',

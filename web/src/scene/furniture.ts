@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { Batch, sector, type MatKey } from './batch';
 import { rng } from './textures';
 import type { Kit } from './kit';
-import type { DeckLayout } from './layout';
+import type { AtriumTheme } from '../model/emblem';
 
 /** Furniture, plants and small props. Each theme gets its own geometry, not a recolor. */
 
@@ -179,7 +179,7 @@ function chairObsidian(b: Batch, accent: string, gain: number): void {
   }
 }
 
-function mug(b: Batch, x: number, y: number, z: number, color: string): void {
+export function mug(b: Batch, x: number, y: number, z: number, color: string): void {
   b.cyl('satin', color, 0.043, 0.038, 0.095, { x, y: y + 0.048, z }, 16);
   b.cyl('matte', '#4a2c18', 0.036, 0.036, 0.004, { x, y: y + 0.095, z }, 16);
   b.torus('satin', color, 0.028, 0.008, { x: x + 0.05, y: y + 0.05, z }, Math.PI * 2, 14);
@@ -245,7 +245,7 @@ export function leafShape(w: number, h: number): THREE.BufferGeometry {
   return leafCache.g.clone().scale(w, h, h);
 }
 
-function shade(color: string, k: number): string {
+export function shade(color: string, k: number): string {
   return `#${new THREE.Color(color).multiplyScalar(k).getHexString()}`;
 }
 
@@ -418,27 +418,50 @@ export function stool(b: Batch, kit: Kit, accent: string): void {
   b.cyl(loft ? 'wood' : 'metal', loft ? WALNUT : TITAN, 0.13, 0.17, 0.4, { y: 0.2 }, 20);
 }
 
+/** What changes on the command table with the courtyard around it. The size, the screens and the tray stay the same. */
+const TABLES: Record<AtriumTheme, {
+  loft: { top: [MatKey, string]; legs: string; blotter: string };
+  obsidian: { glass: string; core: string; light: string | null };
+}> = {
+  // A clubhouse table: light oak and green baize
+  golf: { loft: { top: ['wood', WOOD], legs: WALNUT, blotter: '#2f7a4a' }, obsidian: { glass: '#a5f2c4', core: '#12241c', light: '#4fe08c' } },
+  // A judge's desk: marble on walnut
+  scales: { loft: { top: ['satin', '#f6efe2'], legs: WALNUT, blotter: '#7c2f2a' }, obsidian: { glass: '#e9dcc0', core: '#2b2220', light: '#e0b565' } },
+  // The console of an observatory: blue enamel and brass
+  orrery: { loft: { top: ['gloss', '#2c4a6b'], legs: BRASS, blotter: '#1d3550' }, obsidian: { glass: '#9fdcff', core: '#101d33', light: '#43c9f2' } },
+  beacon: { loft: { top: ['wood', WALNUT], legs: WALNUT, blotter: '#3a4a3f' }, obsidian: { glass: '#9fdcff', core: '#111a28', light: null } },
+};
+
 /**
  * Executive GM Strategy / Command Table for the inner-courtyard island.
  * Origin at sitter, who faces +z (matching `workstation` so screens, in-tray, errands, and threads align).
  */
-export function commandTable(b: Batch, kit: Kit, accent: string, role: string, seed: number, hasAnimatedLamp = false): void {
+export function commandTable(b: Batch, kit: Kit, accent: string, role: string, seed: number, hasAnimatedLamp = false, theme: AtriumTheme = 'beacon'): void {
   const r = rng(seed + 19);
+  const look = TABLES[theme];
   const loft = kit.spec.name === 'loft';
   const z = 0.82;
   if (loft) {
     // Walnut war-room command table with inlaid brass trim and splayed tapered walnut legs.
-    b.box('wood', WALNUT, 2.14, 0.065, 0.9, { y: DESK_HEIGHT - 0.032, z }, 0.03);
+    const { top, legs, blotter } = look.loft;
+    const legMat = legs === BRASS ? 'metal' : 'wood';
+    b.box(top[0], top[1], 2.14, 0.065, 0.9, { y: DESK_HEIGHT - 0.032, z }, 0.03);
     b.box('metal', BRASS, 2.17, 0.016, 0.92, { y: DESK_HEIGHT - 0.068, z }, 0.008);
     // Subtle recessed leather writing blotter in the center of the war-room table.
-    b.box('fabric', '#3a4a3f', 0.96, 0.008, 0.5, { y: DESK_HEIGHT + 0.004, z: z - 0.05 }, 0.004);
+    b.box('fabric', blotter, 0.96, 0.008, 0.5, { y: DESK_HEIGHT + 0.004, z: z - 0.05 }, 0.004);
     b.add(sector(0.24, 0.26, 0, Math.PI * 2, 32), 'metal', BRASS, { y: DESK_HEIGHT + 0.009, z: z + 0.02 });
     // Tapered walnut legs with brass feet and a low cross-stretcher.
     for (const x of [-0.9, 0.9]) for (const dz of [-0.34, 0.34]) {
-      b.cyl('wood', WALNUT, 0.036, 0.022, DESK_HEIGHT - 0.08, { x, y: (DESK_HEIGHT - 0.08) / 2, z: z + dz, rz: x > 0 ? 0.08 : -0.08, rx: dz > 0 ? -0.06 : 0.06 }, 12);
+      b.cyl(legMat, legs, 0.036, 0.022, DESK_HEIGHT - 0.08, { x, y: (DESK_HEIGHT - 0.08) / 2, z: z + dz, rz: x > 0 ? 0.08 : -0.08, rx: dz > 0 ? -0.06 : 0.06 }, 12);
       b.cyl('metal', BRASS, 0.026, 0.024, 0.09, { x: x * 1.03, y: 0.045, z: z + dz * 1.05 }, 10);
     }
-    b.box('wood', WALNUT, 1.72, 0.035, 0.05, { y: 0.22, z }, 0.012);
+    b.box(legMat, legs, 1.72, 0.035, 0.05, { y: 0.22, z }, 0.012);
+    // A judge's desk has a closed front with three panels.
+    if (theme === 'scales') {
+      b.box('wood', WALNUT, 1.84, 0.56, 0.05, { y: 0.4, z: z + 0.33 }, 0.012);
+      for (const x of [-0.6, 0, 0.6]) b.box('metal', BRASS, 0.48, 0.38, 0.012, { x, y: 0.4, z: z + 0.358 }, 0.004);
+      for (const x of [-0.6, 0, 0.6]) b.box('wood', shade(WALNUT, 0.86), 0.45, 0.35, 0.016, { x, y: 0.4, z: z + 0.36 }, 0.004);
+    }
     // Twin walnut-and-brass executive displays (faces align with WingView loft screen planes).
     for (const s of [-1, 1]) {
       b.at({ x: s * 0.36, y: DESK_HEIGHT, z: z + 0.16, ry: s * 0.2 }, () => {
@@ -471,19 +494,21 @@ export function commandTable(b: Batch, kit: Kit, accent: string, role: string, s
   } else {
     const g = kit.spec.glowGain;
     // Obsidian holographic glass command table with brushed brass + accent rim.
-    b.box('glass', '#9fdcff', 2.22, 0.036, 0.92, { y: DESK_HEIGHT - 0.018, z }, 0.016);
-    b.box('gloss', '#111a28', 1.88, 0.028, 0.72, { y: DESK_HEIGHT - 0.048, z }, 0.014);
+    const { glass, core, light } = look.obsidian;
+    const rim = light ?? accent;
+    b.box('glass', glass, 2.22, 0.036, 0.92, { y: DESK_HEIGHT - 0.018, z }, 0.016);
+    b.box('gloss', core, 1.88, 0.028, 0.72, { y: DESK_HEIGHT - 0.048, z }, 0.014);
     b.box('metal', BRASS, 2.25, 0.02, 0.95, { y: DESK_HEIGHT - 0.042, z }, 0.008);
-    b.box('glow', accent, 2.04, 0.012, 0.014, { y: DESK_HEIGHT - 0.068, z: z + 0.46, gain: g * 0.95 });
-    b.box('glow', accent, 2.04, 0.012, 0.014, { y: DESK_HEIGHT - 0.068, z: z - 0.46, gain: g * 0.65 });
+    b.box('glow', rim, 2.04, 0.012, 0.014, { y: DESK_HEIGHT - 0.068, z: z + 0.46, gain: g * 0.95 });
+    b.box('glow', rim, 2.04, 0.012, 0.014, { y: DESK_HEIGHT - 0.068, z: z - 0.46, gain: g * 0.65 });
     // Central inlaid tabletop tactical ring.
-    b.add(sector(0.22, 0.245, 0, Math.PI * 2, 36), 'glow', accent, { y: DESK_HEIGHT + 0.006, z: z - 0.04, gain: g * 0.85 });
+    b.add(sector(0.22, 0.245, 0, Math.PI * 2, 36), 'glow', rim, { y: DESK_HEIGHT + 0.006, z: z - 0.04, gain: g * 0.85 });
     b.add(sector(0.11, 0.125, 0, Math.PI * 2, 24), 'metal', BRASS, { y: DESK_HEIGHT + 0.007, z: z - 0.04 });
     // Sculpted angled architectural pedestals with brass collars and accent light fins.
     for (const s of [-1, 1]) {
       b.box('metal', '#2f3c4f', 0.18, DESK_HEIGHT - 0.08, 0.56, { x: s * 0.78, y: (DESK_HEIGHT - 0.08) / 2, z, rz: -s * 0.1 }, 0.03);
       b.box('metal', BRASS, 0.2, 0.03, 0.58, { x: s * 0.81, y: 0.03, z }, 0.01);
-      b.box('glow', accent, 0.014, DESK_HEIGHT - 0.22, 0.018, { x: s * 0.88, y: (DESK_HEIGHT - 0.08) / 2, z: z + 0.22, gain: g * 0.85 });
+      b.box('glow', rim, 0.014, DESK_HEIGHT - 0.22, 0.018, { x: s * 0.88, y: (DESK_HEIGHT - 0.08) / 2, z: z + 0.22, gain: g * 0.85 });
     }
     // Holographic emitter bar under the curved strategy screens.
     b.box('metal', BRASS, 1.32, 0.032, 0.08, { y: DESK_HEIGHT + 0.016, z: z + 0.24 }, 0.012);
@@ -495,160 +520,10 @@ export function commandTable(b: Batch, kit: Kit, accent: string, role: string, s
     chairObsidian(b, accent, g);
     b.box('metal', BRASS, 0.28, 0.014, 0.014, { y: 1.15, z: -0.355, rx: -0.13 });
   }
+  // Two orbits around the foot of the console
+  if (theme === 'orrery') for (const [rad, tilt] of [[0.82, 0.14], [0.94, -0.1]]) b.torus('metal', BRASS, rad, 0.012, { y: 0.34, z, rx: Math.PI / 2 + tilt, sy: 0.42 }, Math.PI * 2, 56);
   inTray(b, kit);
   roleProp(b, kit, role, accent);
-}
-
-/**
- * Low collaborative huddle seating pod for the scalable mid-ring atrium.
- * Origin at pod center; seats at x = +/-0.86 face inward toward the center table.
- */
-export function huddlePod(b: Batch, kit: Kit, accent: string, seed: number): void {
-  const loft = kit.spec.name === 'loft';
-  const r = rng(seed + 41);
-  // Subtle circular floor pad / rug.
-  if (loft) {
-    b.cyl('fabric', '#eadbc0', 1.22, 1.22, 0.016, { y: 0.008 }, 40);
-    b.add(sector(1.06, 1.12, 0, Math.PI * 2, 40), 'fabric', new THREE.Color(accent).lerp(new THREE.Color('#f4e8d2'), 0.35), { y: 0.018 });
-  } else {
-    b.cyl('fabric', '#151e2c', 1.22, 1.22, 0.014, { y: 0.007 }, 40);
-    b.add(sector(1.19, 1.22, 0, Math.PI * 2, 48), 'glow', accent, { y: 0.016, gain: 0.72 });
-  }
-  // Low round huddle table (h = 0.62, well below sightlines).
-  roundTable(b, kit, 0.48, 0.62);
-  if (loft) {
-    b.box('matte', '#f6ecd8', 0.24, 0.02, 0.18, { x: -0.1, y: 0.635, z: 0.06, ry: 0.35 }, 0.004);
-    mug(b, 0.16, 0.62, -0.1, r() > 0.5 ? '#c96a48' : '#6f8fb0');
-  } else {
-    b.add(sector(0.24, 0.26, 0, Math.PI * 2, 32), 'glow', accent, { y: 0.626, gain: 0.75 });
-    b.box('gloss', '#0e1724', 0.26, 0.014, 0.18, { x: -0.06, y: 0.63, z: 0.05, ry: 0.3 }, 0.004);
-    b.box('glow', accent, 0.22, 0.004, 0.14, { x: -0.06, y: 0.638, z: 0.05, ry: 0.3, gain: 0.45 });
-  }
-  // Two low curved-feel banquette seating pods facing inward across the table.
-  const seatColor = loft
-    ? new THREE.Color(accent).lerp(new THREE.Color('#efe1ca'), 0.45).getStyle()
-    : '#2a374b';
-  for (const side of [-1, 1]) {
-    b.at({ x: side * 0.86, ry: -side * (Math.PI / 2) }, () => {
-      b.box('fabric', seatColor, 0.84, 0.14, 0.44, { y: SEAT_HEIGHT - 0.07 }, 0.06);
-      // Low contoured backrest (top at y = 0.67 so it never blocks monument or bay sightlines).
-      b.box('fabric', shade(seatColor, 1.06), 0.78, 0.24, 0.11, { y: 0.55, z: -0.2, rx: -0.14 }, 0.045);
-      // Plinth base / legs.
-      if (loft) {
-        for (const lx of [-0.32, 0.32]) for (const lz of [-0.14, 0.14]) {
-          b.cyl('wood', WALNUT, 0.024, 0.018, 0.3, { x: lx, y: 0.15, z: lz }, 8);
-        }
-        b.box('metal', BRASS, 0.66, 0.016, 0.02, { y: 0.16, z: 0.14 });
-      } else {
-        b.box('metal', '#3a475b', 0.66, 0.28, 0.3, { y: 0.15 }, 0.04);
-        b.box('glow', accent, 0.58, 0.01, 0.012, { y: 0.05, z: 0.16, gain: 0.8 });
-      }
-    });
-  }
-}
-
-/**
- * Low-profile architectural courtyard planter (max height ~0.85m so sightlines stay wide open).
- */
-export function courtyardPlanter(b: Batch, kit: Kit, accent: string, seed: number): void {
-  const loft = kit.spec.name === 'loft';
-  const r = rng(seed * 23 + 7);
-  if (loft) {
-    const pot = ['#e6d6be', '#d69774', '#efe5d4'][seed % 3];
-    b.cyl('matte', pot, 0.56, 0.44, 0.36, { y: 0.18 }, 28);
-    b.torus('metal', BRASS, 0.55, 0.018, { y: 0.36, rx: Math.PI / 2 }, Math.PI * 2, 32);
-    b.cyl('matte', '#4b3424', 0.51, 0.51, 0.02, { y: 0.345 }, 24);
-  } else {
-    b.cyl('satin', '#172130', 0.55, 0.44, 0.34, { y: 0.17 }, 24);
-    b.torus('metal', TITAN, 0.54, 0.016, { y: 0.34, rx: Math.PI / 2 }, Math.PI * 2, 28);
-    b.torus('glow', accent, 0.46, 0.01, { y: 0.035, rx: Math.PI / 2, gain: 1.0 }, Math.PI * 2, 28);
-    b.cyl('matte', '#1d2836', 0.49, 0.49, 0.02, { y: 0.325 }, 24);
-  }
-  const greens = loft ? ['#5d8f4b', '#74a457', '#4a7d47', '#8cb569'] : ['#1f6b57', '#2a8068', '#1a5a50', '#38937a'];
-  // Lush low-profile rosette of curved architectural fronds (max y ~0.82).
-  for (let i = 0; i < 18; i++) {
-    const a = i * 2.399 + r() * 0.3;
-    const rad = 0.08 + r() * 0.3;
-    const h = 0.34 + r() * 0.24;
-    b.add(leafShape(h * 0.38, h), 'leaf', greens[i % greens.length], {
-      x: Math.sin(a) * rad,
-      y: 0.33,
-      z: Math.cos(a) * rad,
-      ry: a,
-      rx: 0.35 + (rad / 0.38) * 0.52,
-    });
-  }
-}
-
-/** Break a full ring at blocked angular intervals (bridge runner, GM island) into clean drawable arcs. */
-export function ringArcs(cuts: { at: number; half: number }[]): { mid: number; span: number }[] {
-  const norm = (a: number) => ((a % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
-  const sorted = cuts.map((c) => ({ at: norm(c.at), half: c.half })).sort((p, q) => p.at - q.at);
-  if (!sorted.length) return [{ mid: 0, span: Math.PI * 2 }];
-  const out: { mid: number; span: number }[] = [];
-  for (let i = 0; i < sorted.length; i++) {
-    const cur = sorted[i];
-    const next = sorted[(i + 1) % sorted.length];
-    const from = cur.at + cur.half;
-    const to = next.at - next.half + (i === sorted.length - 1 ? Math.PI * 2 : 0);
-    const span = to - from;
-    if (span > 0.06) out.push({ mid: from + span / 2, span });
-  }
-  return out;
-}
-
-/**
- * Mid-ring courtyard atrium floor inlays, radial walkways, collaborative huddle pods, and architectural planters.
- * Merges directly into the deck's static Batch so draw-call overhead stays flat.
- */
-export function atriumScenery(b: Batch, kit: Kit, d: DeckLayout, accent: string, seed: number, inward: number): void {
-  const { atrium } = d;
-  if (!atrium) return;
-  const loft = kit.spec.name === 'loft';
-  const cuts = [{ at: inward, half: 0.16 }];
-  if (d.gm) cuts.push({ at: d.gm.theta, half: d.gm.span / 2 + 0.12 });
-  const arcs = ringArcs(cuts);
-
-  // Concentric courtyard promenade ring inlays.
-  for (const { mid, span } of arcs) {
-    const seg = Math.max(12, Math.round(span * 24));
-    if (loft) {
-      for (const dr of [-0.36, 0.36]) {
-        const r = atrium.ringR + dr;
-        b.add(sector(r - 0.015, r + 0.015, mid, span, seg), 'metal', BRASS, { y: 0.004 });
-      }
-    } else {
-      for (const dr of [-0.4, 0.4]) {
-        const r = atrium.ringR + dr;
-        b.add(sector(r - 0.01, r + 0.01, mid, span, seg), 'glow', accent, { y: 0.006, gain: 0.5 });
-      }
-    }
-  }
-
-  // Radial walkways connecting the plaza / GM island cleanly to each outer execution bay.
-  const runnerTint = new THREE.Color(accent).lerp(new THREE.Color('#f4e8d2'), 0.72);
-  for (const w of atrium.walkways) {
-    const len = w.toR - w.fromR;
-    if (len < 0.35) continue;
-    const midR = (w.fromR + w.toR) / 2;
-    b.at({ ry: w.theta }, () => {
-      if (loft) {
-        b.box('fabric', runnerTint, 0.88, 0.01, len, { y: 0.005, z: midR }, 0.003);
-        for (const s of [-1, 1]) b.box('metal', BRASS, 0.022, 0.012, len, { x: s * 0.45, y: 0.006, z: midR });
-      } else {
-        for (const s of [-1, 1]) b.box('glow', accent, 0.02, 0.004, len, { x: s * 0.42, y: 0.007, z: midR, gain: 0.65 });
-        b.box('glow', accent, 0.012, 0.003, len, { y: 0.006, z: midR, gain: 0.32 });
-      }
-    });
-  }
-
-  // Huddle seating pods and architectural planters in clear courtyard wedges.
-  atrium.pods.forEach((pod, i) => {
-    b.at({ x: Math.sin(pod.theta) * pod.r, z: Math.cos(pod.theta) * pod.r, ry: pod.theta }, () => {
-      if (pod.kind === 'huddle') huddlePod(b, kit, accent, seed + i * 7);
-      else courtyardPlanter(b, kit, accent, seed + i * 5);
-    });
-  });
 }
 
 export { BRASS, INK, PLASTER, TITAN, WALNUT, WOOD };

@@ -1,33 +1,18 @@
 import * as THREE from 'three';
+import type { EmblemKind } from '../model/emblem';
 import type { ProsperityLevel } from '../model/prosperity';
 import { Batch, sector, sectorSlab } from './batch';
 import { BRASS, PROP_LAYER, WALNUT } from './furniture';
 import type { Kit } from './kit';
 import { rng } from './textures';
 
-export type EmblemKind = 'golf' | 'scales' | 'orrery' | 'film' | 'music' | 'chart' | 'beacon';
+export { emblemOf, type EmblemKind } from '../model/emblem';
 
 export interface Monument {
   group: THREE.Group;
   tick(time: number, level: number, pulse: number, hover: number): void;
   /** How well the company does. Only a monument with an aura has it. */
   setTier?(level: ProsperityLevel): void;
-}
-
-/** Pick a product-evoking centerpiece from an explicit emblem or generic company keywords. */
-export function emblemOf(companyName: string, explicit?: string): EmblemKind {
-  const raw = (explicit || '').trim().toLowerCase();
-  if (raw === 'golf' || raw === 'scales' || raw === 'orrery' || raw === 'film' || raw === 'music' || raw === 'chart' || raw === 'beacon') {
-    return raw;
-  }
-  const s = companyName.toLowerCase();
-  if (/putt|golf|green|fairway|tee/.test(s)) return 'golf';
-  if (/legal|counsel|law|lex|court|jur/.test(s)) return 'scales';
-  if (/dais|orchestr|agent|swarm|nexus|studio|\bhq\b|\bos\b/.test(s)) return 'orrery';
-  if (/film|video|cinema|cut|edit|reel|show/.test(s)) return 'film';
-  if (/music|guitar|fret|audio|sound|chord|synth/.test(s)) return 'music';
-  if (/stock|stonk|trade|quant|finan|market|fund|capital/.test(s)) return 'chart';
-  return 'beacon';
 }
 
 /** Build the central plaza plinth + animated 3D monument for a company deck. */

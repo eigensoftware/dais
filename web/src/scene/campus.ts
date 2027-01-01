@@ -7,7 +7,8 @@ import { tierLevel, type ProsperityTier } from '../model/prosperity';
 import { Batch, boxUv, sector, sectorSlab } from './batch';
 import { companyPlate } from './board';
 import { ringGlow } from './dais';
-import { atriumScenery, BRASS, fig, hedge, PLASTER, ringArcs, roundTable, sofa, WALNUT, WOOD } from './furniture';
+import { atriumInlays, atriumScenery } from './atrium';
+import { BRASS, fig, hedge, PLASTER, roundTable, sofa, WALNUT, WOOD } from './furniture';
 import { CampusGrowth } from './growth';
 import { dust, FloorWave, loungeFurniture, polishedFloor, WAVE_Y, type Scenery, type WavePatch } from './grounds';
 import { deckSpots, type IdleSpot } from './idle';
@@ -15,7 +16,7 @@ import { QuotaJars } from './jars';
 import type { Kit } from './kit';
 import { buildPad } from './launch';
 import { BRIDGE_WIDTH, gardenPlots, HUB_HEIGHT, HUB_RADIUS, PAD_RADIUS, PAD_RAIL, PLAZA_RING, pocketZ, polar, TERRACE, type DeckLayout, type LaunchPad, type Layout } from './layout';
-import { attachProsperityAura, buildDeckTrim, buildMonument, emblemOf, type DeckTrim, type Monument } from './monuments';
+import { attachProsperityAura, buildDeckTrim, buildMonument, type DeckTrim, type Monument } from './monuments';
 import type { T3UsageSnapshot } from '../types';
 
 /** Floor level around the decks: a slate plain in one theme, a model board in the other. */
@@ -109,16 +110,7 @@ export class Campus implements Scenery {
       for (const w of d.wings) patches.push(on({ geo: sector(w.inner, w.outer, w.theta, w.span).translate(0, w.platform + WAVE_Y, 0), order: i }));
       if (loft) {
         for (const r of [PLAZA_RING - 0.42, PLAZA_RING + 0.42, d.radius - 0.45]) patches.push(on(ring(r - 0.05, r + 0.05, WAVE_Y + 0.003, -1, true)));
-        if (d.atrium) {
-          const cuts = [{ at: d.theta + Math.PI, half: 0.16 }, ...(d.gm ? [{ at: d.gm.theta, half: d.gm.span / 2 + 0.12 }] : [])];
-          for (const { mid, span } of ringArcs(cuts)) {
-            const seg = Math.max(12, Math.round(span * 24));
-            for (const dr of [-0.36, 0.36]) {
-              const r = d.atrium.ringR + dr;
-              patches.push(on({ geo: sector(r - 0.04, r + 0.04, mid, span, seg).translate(0, WAVE_Y + 0.003, 0), order: -1, inlay: true }));
-            }
-          }
-        }
+        for (const geo of atriumInlays(d, d.theta + Math.PI)) patches.push(on({ geo: geo.translate(0, WAVE_Y + 0.003, 0), order: -1, inlay: true }));
       }
     });
     return new FloorWave(this.kit, patches, 2.4, loft ? R + 2 : R + 8);
@@ -313,7 +305,7 @@ export class Campus implements Scenery {
       g.add(light);
     }
 
-    const monument = attachProsperityAura(buildMonument(emblemOf(d.company), kit, accent, status, loft), kit, accent, loft);
+    const monument = attachProsperityAura(buildMonument(d.emblem, kit, accent, status, loft), kit, accent, loft);
     const trim = buildDeckTrim(kit, accent, loft, {
       radius: R, ring: PLAZA_RING, collar: [1.7, 2.2],
       free: (a) => Math.abs(wrap(a - inward)) * R > BRIDGE_WIDTH / 2 + 0.35 && Math.abs(wrap(a - pad.theta)) * R > PAD_RAIL + 0.3,

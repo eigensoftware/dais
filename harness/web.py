@@ -183,6 +183,12 @@ def snapshot_json(root):
     running_ids = {(r["project"], r["task"]) for r in d.running_threads(snap, root=root) if r.get("task")}
     state, interval, par = d.watch_state(root)
     goals = {}
+    branding = {}
+    try:
+        import goal as GL
+        branding = GL.company_branding(root)
+    except Exception:
+        branding = {}
     try:
         import goal as GL
         for c in GL.discover_companies(root):
@@ -207,6 +213,7 @@ def snapshot_json(root):
         "t3_connected": bool(t3.get("webhook_url")),
         "projects": projects,
         "goals": goals,
+        "branding": branding,
         "milestones": milestones,
         "recent_runs": [
             {**dataclasses.asdict(r), "thread_link": _normalize_t3_url(r.thread_link, r.thread_id, env_id)}
