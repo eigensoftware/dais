@@ -37,8 +37,8 @@ A large company deck has an atrium between the monument and the departments. The
 
 | Key | Values |
 |---|---|
-| `emblem` | `golf`, `scales`, `orrery`, `film`, `music`, `chart`, `beacon` |
-| `atrium` | `golf` (fairway), `scales` (marble courtyard), `orrery` (star chart), `beacon` (the default) |
+| `emblem` | `golf`, `scales`, `orrery`, `film`, `music`, `chart`, `voice`, `beacon` |
+| `atrium` | `golf` (fairway), `scales` (marble courtyard), `orrery` (star chart), `voice` (acoustic courtyard), `beacon` (the default) |
 
 With `emblem` only, the atrium follows the emblem. `film`, `music` and `chart` use the `beacon` atrium. The lint of `goal.json` gives a warning for an unknown value, and the map ignores that value. The snapshot field `branding` has the result.
 

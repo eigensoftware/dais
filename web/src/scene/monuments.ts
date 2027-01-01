@@ -42,6 +42,8 @@ export function buildMonument(
       return buildMusicMonument(kit, accent, status, loft);
     case 'chart':
       return buildChartMonument(kit, accent, status, loft);
+    case 'voice':
+      return buildVoiceMonument(kit, accent, status, loft);
     default:
       return buildBeaconMonument(kit, accent, status, loft);
   }
@@ -675,6 +677,161 @@ function buildChartMonument(kit: Kit, accent: string, status: THREE.MeshBasicMat
       ripple.obj.position.x = crest.position.x;
       ripple.obj.scale.setScalar(mix(0.3, 1.5, ramp(p, 0.48, 0.84)));
       ripple.set(swell(p, 0.48, 0.54, 0.66, 0.84) * 0.9);
+    },
+  };
+}
+
+// ------------------------------------------------------------------ voice (Acoustic Prism & Harmonic Soundwave Spire)
+function buildVoiceMonument(kit: Kit, accent: string, status: THREE.MeshBasicMaterial, loft: boolean): Monument {
+  const group = new THREE.Group();
+  const brass = loft ? BRASS : '#d4b36a';
+  const slate = loft ? '#2f3b4a' : '#182232';
+  const slateRim = loft ? '#445366' : '#26354a';
+  const cyan = loft ? '#1c9fc4' : '#57dcff';
+
+  const b = new Batch();
+  addBaseSteps(b, loft, true);
+
+  // Dark slate & brushed brass acoustic dais pedestal with concentric resonance grooves
+  b.cyl('satin', slate, 0.78, 0.84, 0.12, { y: 0.3 }, 56);
+  b.torus('metal', brass, 0.8, 0.02, { y: 0.36, rx: Math.PI / 2 }, TAU, 56);
+  for (const r of [0.66, 0.52, 0.38]) {
+    b.add(sector(r - 0.012, r + 0.012, 0, TAU, 48), 'metal', brass, { y: 0.363 });
+  }
+  if (!loft) {
+    b.add(sector(0.58, 0.605, 0, TAU, 48), 'glow', cyan, { y: 0.364, gain: 1.15 });
+  }
+
+  // Central brass acoustic emitter socket + 4 sculpted curved tuning cradle prongs
+  b.cyl('satin', slateRim, 0.24, 0.3, 0.14, { y: 0.43 }, 28);
+  b.cyl('metal', brass, 0.15, 0.22, 0.12, { y: 0.54 }, 24);
+  b.torus('metal', brass, 0.23, 0.016, { y: 0.5, rx: Math.PI / 2 }, TAU, 32);
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * TAU + Math.PI / 4;
+    b.at({ ry: a }, () => {
+      b.box('metal', brass, 0.042, 0.56, 0.075, { y: 0.72, z: 0.34, rx: 0.32 }, 0.012);
+      b.ball('metal', brass, 0.036, { y: 1.0, z: 0.43 }, 12);
+    });
+  }
+  group.add(b.build(kit.mats));
+
+  // Glowing acoustic core lens inside the pedestal socket
+  const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.135, 0.024, 24), status);
+  lens.position.y = 0.605;
+  group.add(lens);
+
+  // Floating acoustic spire assembly centered at y = 1.68
+  const spire = new THREE.Group();
+  spire.position.y = 1.68;
+
+  // 3 concentric floating harmonic soundwave rings (twin sculpted brass & luminous status arc ripples + node beads)
+  const ringSpecs = [
+    { r: 0.58, tube: 0.018, rx: 0.42, rz: -0.28, speed: 0.48, turns: [2, 1], align: 0 },
+    { r: 0.80, tube: 0.016, rx: -0.36, rz: 0.44, speed: -0.36, turns: [-2, -1], align: Math.PI / 3 },
+    { r: 1.02, tube: 0.014, rx: 0.28, rz: 0.32, speed: 0.26, turns: [1, 1], align: (2 * Math.PI) / 3 },
+  ] as const;
+
+  const rings: THREE.Group[] = [];
+  for (const spec of ringSpecs) {
+    const ring = new THREE.Group();
+    const rb = new Batch();
+    const span = Math.PI * 0.72;
+    for (const offset of [0, Math.PI]) {
+      rb.torus('metal', brass, spec.r, spec.tube, { rx: Math.PI / 2, ry: offset }, span, 36);
+      const mid = offset + span / 2;
+      rb.ball('metal', brass, spec.tube * 1.9, { x: Math.cos(mid) * spec.r, z: Math.sin(mid) * spec.r }, 10);
+    }
+    ring.add(rb.build(kit.mats));
+    for (const offset of [0, Math.PI]) {
+      const arc = new THREE.Mesh(new THREE.TorusGeometry(spec.r - 0.042, spec.tube * 0.65, 8, 32, span * 0.84), status);
+      arc.rotation.set(Math.PI / 2, 0, offset + span * 0.08);
+      ring.add(arc);
+    }
+    spire.add(ring);
+    rings.push(ring);
+  }
+
+  // Multi-faceted translucent iridescent prism crystal + luminous status core + brass facet waist
+  const prism = new THREE.Group();
+  const innerCore = new THREE.Mesh(new THREE.OctahedronGeometry(0.21, 0), status);
+  innerCore.scale.set(0.72, 1.48, 0.72);
+  const prismMat = new THREE.MeshStandardMaterial({
+    color: loft ? '#5ac4d8' : '#7ae8ff',
+    emissive: new THREE.Color(loft ? '#1c6d88' : '#28a4d4'),
+    emissiveIntensity: loft ? 0.35 : 0.65,
+    roughness: 0.14,
+    metalness: 0.28,
+    flatShading: true,
+    transparent: true,
+    opacity: loft ? 0.6 : 0.54,
+    depthWrite: false,
+  });
+  const outerCrystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.39, 0), prismMat);
+  outerCrystal.scale.set(0.76, 1.54, 0.76);
+  const pb = new Batch();
+  pb.torus('metal', brass, 0.315, 0.013, { rx: Math.PI / 2 }, TAU, 6);
+  pb.cyl('metal', brass, 0.008, 0.052, 0.1, { y: 0.63 }, 6);
+  pb.cyl('metal', brass, 0.052, 0.008, 0.1, { y: -0.63 }, 6);
+  prism.add(innerCore, outerCrystal, pb.build(kit.mats));
+  spire.add(prism);
+  group.add(spire);
+
+  // Signature celebration: harmonic resonance wave!
+  // Prism flares luminously, expanding golden/cyan ripple rings radiate across the pedestal and prism waist,
+  // while the 3 floating harmonic rings spin into aligned horizontal resonance before settling gracefully.
+  const shine = new Shine(group, kit, loft);
+  const flare = shine.flare([[0, 0, 0]], 3.2, shine.gold, prism);
+  const spark = shine.flare([[0, 0, 0]], 1.9, cyan, prism);
+  const rippleGold = shine.ripple(shine.gold, 0.11);
+  const rippleCyan = shine.ripple(cyan, 0.09);
+  rippleGold.obj.position.y = 0.368;
+  rippleCyan.obj.position.y = 0.372;
+  const waveGold = shine.hoop(shine.gold, 0.018);
+  const waveCyan = shine.hoop(cyan, 0.014);
+  const locks = ringSpecs.map(() => new Lock());
+  void accent;
+
+  return {
+    group,
+    seconds: 3.5,
+    tick(time, level, pulse, hover, show) {
+      const p = show ?? 0;
+      const held = swell(p, 0.08, 0.4, 0.62, 0.94);
+      const lift = held * 0.14;
+      const peak = swell(p, 0.32, 0.46, 0.6, 0.86);
+      const speed = 1 + level * 0.5;
+      const resonance = level * (pulse - 0.7) * 0.4 + hover * 0.12;
+
+      prism.position.y = Math.sin(time * 1.45) * 0.045 + lift;
+      prism.rotation.y = time * 0.42 * speed + ramp(p, 0, 0.94) * TAU * 2;
+      prism.scale.setScalar(1 + resonance + peak * 0.26);
+
+      rings.forEach((ring, i) => {
+        const spec = ringSpecs[i];
+        const breath = 1 + Math.sin(time * 2.1 - i * 0.85) * 0.045 + resonance * 0.55;
+        const chord = peak * Math.sin(p * 34 - i * 1.15) * 0.075;
+        const turns = spec.turns[0] * ramp(p, 0, 0.42) + spec.turns[1] * ramp(p, 0.6, 1);
+        ring.rotation.y = locks[i].at(time * spec.speed * speed, HOME_AZIMUTH + spec.align, held) + turns * TAU;
+        ring.rotation.x = (spec.rx + Math.sin(time * 1.1 + i * 1.4) * 0.08) * (1 - held);
+        ring.rotation.z = (spec.rz + Math.cos(time * 0.95 - i * 1.2) * 0.08) * (1 - held);
+        ring.position.y = (Math.sin(time * 1.6 + i * 1.9) * 0.045) * (1 - held) + lift;
+        ring.scale.setScalar(breath + chord);
+      });
+
+      if (show === null) return shine.rest();
+      flare.set(peak);
+      spark.set(swell(p, 0.36, 0.48, 0.58, 0.82) * 0.95);
+      rippleGold.obj.scale.setScalar(mix(0.24, 1.38, ramp(p, 0.32, 0.78)));
+      rippleGold.set(swell(p, 0.32, 0.4, 0.6, 0.78) * 0.9);
+      rippleCyan.obj.scale.setScalar(mix(0.22, 1.42, ramp(p, 0.44, 0.9)));
+      rippleCyan.set(swell(p, 0.44, 0.52, 0.7, 0.9) * 0.85);
+      const waistY = 1.68 + prism.position.y;
+      waveGold.obj.position.y = waistY;
+      waveGold.obj.scale.setScalar(mix(0.42, 1.62, ramp(p, 0.36, 0.8)));
+      waveGold.set(swell(p, 0.36, 0.44, 0.62, 0.8) * 0.95);
+      waveCyan.obj.position.y = waistY;
+      waveCyan.obj.scale.setScalar(mix(0.38, 1.68, ramp(p, 0.48, 0.92)));
+      waveCyan.set(swell(p, 0.48, 0.56, 0.74, 0.92) * 0.85);
     },
   };
 }

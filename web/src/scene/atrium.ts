@@ -8,8 +8,9 @@ import { rng } from './textures';
 
 /**
  * The courtyard between the monument and the departments of a large deck. The layout says where the promenade, the
- * crossings, the pods, the trees and the posts are, and a theme says what they look like: a golf course, a marble court, a celestial floor, or
- * the plain atrium. People walk at y = 0, so everything on a path is flat. Only a pod, a tree or a post stands up.
+ * crossings, the pods, the trees and the posts are, and a theme says what they look like: a golf course, a marble court,
+ * a celestial floor, an acoustic language courtyard, or the plain atrium. People walk at y = 0, so everything on a path
+ * is flat. Only a pod, a tree or a post stands up.
  */
 
 /** Floor layers: above the mirror of the dark theme (0.012) and below the wave of light (`WAVE_Y`). */
@@ -600,6 +601,251 @@ function armillary(c: Court, pod: AtriumPod, seed: number): void {
   });
 }
 
+// ------------------------------------------------------------------ voice (Acoustic Language Courtyard)
+const ACOUSTIC = {
+  loft: {
+    stone: ['#efe6d7', '#e5dac7'],
+    groove: '#cfc0a5',
+    band: '#2c535f',
+    path: '#f5eee2',
+    edge: WALNUT,
+    brass: BRASS,
+    wave: '#248da6',
+    lantern: '#ffdc92',
+    baffle: '#dfd2bc',
+    wood: WALNUT,
+    seat: '#456a75',
+  },
+  obsidian: {
+    stone: ['#162130', '#1c2a3c'],
+    groove: '#0e1622',
+    band: '#112638',
+    path: '#202e41',
+    edge: '#3d5068',
+    brass: '#d4b36a',
+    wave: '#4ad6f5',
+    lantern: '#ffca72',
+    baffle: '#27384d',
+    wood: '#4d3a2c',
+    seat: '#25384d',
+  },
+};
+
+function soundwaveCourt(c: Court): void {
+  const { b, loft, r0, r1, atrium, seed } = c;
+  const ac = ACOUSTIC[loft ? 'loft' : 'obsidian'];
+  const waveMat: MatKey = loft ? 'satin' : 'glow';
+  const stoneMat: MatKey = loft ? 'matte' : 'satin';
+  const edge = (at: number) => () => at;
+
+  // Inner and outer acoustic resonance border channels
+  const trim = 0.14;
+  b.add(strip(c, edge(r0), edge(r0 + trim)), 'satin', ac.band, { y: Y.base });
+  b.add(strip(c, edge(r1 - trim), edge(r1)), 'satin', ac.band, { y: Y.base });
+
+  // Concentric carved stone / zen soundwave ripple bands across the terrace floor
+  const inner = r0 + trim;
+  const outer = r1 - trim;
+  const bands = Math.max(6, Math.round((outer - inner) / 0.34));
+  for (let i = 0; i < bands; i++) {
+    const a = inner + ((outer - inner) * i) / bands;
+    const z = inner + ((outer - inner) * (i + 1)) / bands;
+    b.add(strip(c, edge(a), edge(z)), stoneMat, ac.stone[i % 2], { y: Y.base });
+    if (i > 0) b.add(ringStrip(c, a, 0.032), 'matte', ac.groove, { y: Y.base + 0.0012 });
+  }
+
+  // Gentle undulating ambient soundwave accent ribbons sweeping concentrically around the courtyard
+  const room = outer - inner;
+  const amp = Math.min(0.11, room * 0.045);
+  for (const [frac, freq, phase] of [[0.28, 4, 0], [0.72, 6, 1.1]] as const) {
+    const mid = inner + room * frac;
+    const waveR: Radius = (u) => mid + Math.sin(u * TAU * freq + phase) * amp;
+    b.add(strip(c, (u) => waveR(u) - 0.014, (u) => waveR(u) + 0.014), waveMat, ac.wave, { y: Y.path + 0.001, gain: loft ? 1 : 0.58 });
+  }
+
+  // Crisp concentric brass resonance inlay rings
+  for (const r of inlayRadii(c.d)) b.add(ringStrip(c, r, 0.026), 'metal', ac.brass, { y: Y.line });
+
+  // Outer promenade with carved stone surface, brass edge trim & etched waveform centerline bars
+  const { half } = PROMENADE;
+  const rim = half - 0.048;
+  b.add(lane(c, -half, half), loft ? 'wood' : 'satin', ac.edge, { y: Y.path - 0.0006 });
+  b.add(lane(c, 0.05 - half, half - 0.05), stoneMat, ac.path, { y: Y.path + 0.0014 });
+  for (const s of [-1, 1]) b.add(lane(c, s * rim - 0.011, s * rim + 0.011), 'metal', ac.brass, { y: Y.line });
+  onLane(c, 0.55, (i) => {
+    const bars = [0.1, 0.22, 0.14, 0.28, 0.12][i % 5];
+    const barMat: MatKey = i % 2 === 0 ? 'metal' : waveMat;
+    const barCol = i % 2 === 0 ? ac.brass : ac.wave;
+    b.add(new THREE.PlaneGeometry(0.024, bars).rotateX(-Math.PI / 2), barMat, barCol, { y: Y.line + 0.0008, gain: loft ? 1 : 0.72 });
+  });
+
+  // Two side crossings matching the promenade with etched acoustic waveform ticks
+  onWalkways(c, (len) => {
+    b.box(loft ? 'wood' : 'satin', ac.edge, 1.06, 0.003, len, { y: Y.path - 0.0006, z: len / 2 });
+    b.box(stoneMat, ac.path, 0.92, 0.003, len, { y: Y.path + 0.0014, z: len / 2 });
+    for (const s of [-1, 1]) b.box('metal', ac.brass, 0.022, 0.003, len, { x: s * 0.48, y: Y.line, z: len / 2 });
+    const n = Math.max(2, Math.round(len / 0.55));
+    for (let i = 0; i < n; i++) {
+      const bars = [0.12, 0.24, 0.16, 0.28][i % 4];
+      const barMat: MatKey = i % 2 === 0 ? 'metal' : waveMat;
+      const barCol = i % 2 === 0 ? ac.brass : ac.wave;
+      b.add(new THREE.PlaneGeometry(bars, 0.024).rotateX(-Math.PI / 2), barMat, barCol, { y: Y.line + 0.0008, z: ((i + 0.5) * len) / n, gain: loft ? 1 : 0.72 });
+    }
+  });
+
+  // Courtyard pods: acoustic lounge huddles, twin sculpted acoustic baffle arches & zen resonator pods
+  atrium.pods.forEach((pod, i) => onPod(c, pod, () => {
+    if (pod.kind === 'huddle') acousticHuddle(c, seed + i * 7);
+    else if (pod.kind === 'feature') acousticBaffleFeature(c, pod);
+    else acousticResonatorPod(c, pod);
+  }));
+
+  // Warm glowing brass acoustic lantern bollards flanking every crossing
+  onPosts(c, () => acousticLanternBollard(b, ac, loft, 1));
+
+  // Acoustic lantern & brass tuning-reed columns at tree positions (low profile < 1.06m)
+  for (const t of atrium.trees) onPod(c, t, () => acousticReedColumn(b, ac, loft));
+}
+
+/** A warm glowing brass acoustic lantern bollard with concentric louver rings (max r <= 0.13, h <= 0.61). */
+function acousticLanternBollard(b: Batch, ac: (typeof ACOUSTIC)['loft'], loft: boolean, scale: number): void {
+  b.at({ s: scale }, () => {
+    b.cyl('satin', ac.band, 0.105, 0.125, 0.08, { y: 0.04 }, 20);
+    b.cyl('metal', ac.brass, 0.056, 0.068, 0.28, { y: 0.22 }, 18);
+    b.cyl('glow', ac.lantern, 0.054, 0.054, 0.15, { y: 0.435, gain: loft ? 1.15 : 1.55 }, 18);
+    for (const y of [0.38, 0.435, 0.49]) b.torus('metal', ac.brass, 0.072, 0.008, { y, rx: Math.PI / 2 }, TAU, 22);
+    b.cyl('metal', ac.brass, 0.024, 0.092, 0.06, { y: 0.54 }, 20);
+    b.ball('metal', ac.brass, 0.022, { y: 0.585 }, 10);
+  });
+}
+
+/** Sculpted brass acoustic lantern & resonant tuning-reed column on a carved zen stone disc (max r <= 0.36, h <= 0.92). */
+function acousticReedColumn(b: Batch, ac: (typeof ACOUSTIC)['loft'], loft: boolean): void {
+  const waveMat: MatKey = loft ? 'satin' : 'glow';
+  b.cyl('satin', ac.stone[1], 0.36, 0.38, 0.06, { y: 0.03 }, 32);
+  b.torus('metal', ac.brass, 0.36, 0.012, { y: 0.06, rx: Math.PI / 2 }, TAU, 32);
+  b.add(sector(0.24, 0.265, 0, TAU, 28), waveMat, ac.wave, { y: 0.063, gain: loft ? 1 : 0.8 });
+  acousticLanternBollard(b, ac, loft, 1.32);
+  for (const [i, h] of ([0.54, 0.72, 0.64] as const).entries()) {
+    const a = (i / 3) * TAU + 0.4;
+    const rad = 0.21;
+    b.cyl('metal', ac.brass, 0.012, 0.016, h, { x: Math.sin(a) * rad, y: 0.06 + h / 2, z: Math.cos(a) * rad }, 10);
+    b.ball(waveMat, ac.wave, 0.024, { x: Math.sin(a) * rad, y: 0.06 + h + 0.02, z: Math.cos(a) * rad, gain: loft ? 1 : 1.1 }, 10);
+  }
+}
+
+/** A sculpted semicircular acoustic baffle arch with layered brass trim & timber/stone acoustic ribs. */
+function baffleArch(b: Batch, ac: (typeof ACOUSTIC)['loft'], loft: boolean, r: number, yBase: number): void {
+  const waveMat: MatKey = loft ? 'satin' : 'glow';
+  b.torus('satin', ac.baffle, r, 0.052, { y: yBase }, Math.PI, 32);
+  b.torus('metal', ac.brass, r + 0.048, 0.013, { y: yBase }, Math.PI, 32);
+  b.torus(waveMat, ac.wave, r - 0.048, 0.009, { y: yBase, gain: loft ? 1 : 0.9 }, Math.PI, 28);
+  // Subtle radial acoustic diffuser fins along the arch spine
+  for (let i = 1; i <= 5; i++) {
+    const a = (i / 6) * Math.PI;
+    b.box('metal', ac.brass, 0.016, 0.095, 0.09, { x: Math.cos(a) * r, y: yBase + Math.sin(a) * r, rz: a - Math.PI / 2 }, 0.004);
+  }
+  for (const s of [-1, 1]) {
+    b.cyl('satin', ac.band, 0.078, 0.09, 0.08, { x: s * r, y: yBase + 0.04 }, 16);
+    b.torus('metal', ac.brass, 0.082, 0.01, { x: s * r, y: yBase + 0.08, rx: Math.PI / 2 }, TAU, 16);
+  }
+}
+
+/** Long feature pod: curved zen ripple stone courtyard basin with twin sculpted acoustic baffle arches & central harmonic ring. */
+function acousticBaffleFeature(c: Court, pod: AtriumPod): void {
+  const { b, loft } = c;
+  const ac = ACOUSTIC[loft ? 'loft' : 'obsidian'];
+  const waveMat: MatKey = loft ? 'satin' : 'glow';
+
+  const shore: Shore = (a) => [Math.sin(a) * pod.long * 0.94, Math.cos(a) * pod.room * 0.86];
+  b.add(basin(shore, [[1, Y.base], [0.96, 0.055], [0.89, 0.068], [0.85, 0.06]], pod.r), 'satin', ac.band);
+  b.add(basin(shore, [[0.85, 0.06], [0.62, 0.054], [0.38, 0.058], [0.001, 0.052]], pod.r), loft ? 'matte' : 'satin', ac.stone[0]);
+
+  // Carved zen ripple accent loops inside the basin
+  for (const [k, mat, col] of [[0.72, 'metal', ac.brass], [0.5, waveMat, ac.wave], [0.28, 'metal', ac.brass]] as [number, MatKey, string][]) {
+    const pts = Array.from({ length: 49 }, (_, i) => {
+      const [sx, sz] = shore((i / 48) * TAU);
+      const t = (sx * k) / pod.r;
+      return new THREE.Vector3(Math.sin(t) * (pod.r + sz * k), 0, Math.cos(t) * (pod.r + sz * k) - pod.r);
+    });
+    b.add(ribbon(pts, 0.018), mat, col, { y: 0.062, gain: loft ? 1 : 0.85 });
+  }
+
+  // Twin sculpted acoustic baffle arches along the curved arc
+  const span = Math.min(pod.long - pod.room, pod.long * 0.42);
+  const archR = Math.min(pod.room * 0.58, 0.58);
+  for (const s of [-1, 1]) {
+    const arc = s * span;
+    const ang = arc / pod.r;
+    const ax = Math.sin(ang) * pod.r;
+    const az = Math.cos(ang) * pod.r - pod.r;
+    b.at({ x: ax, z: az, ry: ang + Math.PI / 2 }, () => baffleArch(b, ac, loft, archR, 0.06));
+  }
+
+  // Central low harmonic resonance ring sculpture between the twin arches (height <= 0.68)
+  b.cyl('satin', ac.band, 0.24, 0.28, 0.08, { y: 0.09 }, 28);
+  b.torus('metal', ac.brass, 0.26, 0.012, { y: 0.13, rx: Math.PI / 2 }, TAU, 28);
+  b.cyl('metal', ac.brass, 0.02, 0.036, 0.18, { y: 0.22 }, 12);
+  b.torus('metal', ac.brass, 0.2, 0.015, { y: 0.44 }, TAU, 36);
+  b.torus(waveMat, ac.wave, 0.135, 0.011, { y: 0.44, ry: Math.PI / 3, gain: loft ? 1 : 1.1 }, TAU, 32);
+  b.ball('glow', ac.lantern, 0.052, { y: 0.44, gain: loft ? 1.1 : 1.4 }, 14);
+}
+
+/** Compact resonator pod: zen stone plinth with twin miniature sculpted acoustic baffle arches & glowing harmonic core. */
+function acousticResonatorPod(c: Court, pod: AtriumPod): void {
+  const { b, loft } = c;
+  const ac = ACOUSTIC[loft ? 'loft' : 'obsidian'];
+  const waveMat: MatKey = loft ? 'satin' : 'glow';
+  const R = Math.min(pod.room * 0.88, 0.84);
+
+  b.cyl('satin', ac.band, R, R + 0.03, 0.06, { y: 0.03 }, 40);
+  b.cyl(loft ? 'matte' : 'satin', ac.stone[0], R * 0.9, R * 0.9, 0.02, { y: 0.068 }, 40);
+  b.torus('metal', ac.brass, R * 0.92, 0.013, { y: 0.075, rx: Math.PI / 2 }, TAU, 40);
+  b.add(sector(R * 0.56, R * 0.6, 0, TAU, 36), waveMat, ac.wave, { y: 0.08, gain: loft ? 1 : 0.85 });
+
+  // Twin miniature baffle arches framing the central harmonic core
+  const archR = Math.min(R * 0.46, 0.36);
+  for (const s of [-1, 1]) {
+    b.at({ x: s * R * 0.34, ry: Math.PI / 2 }, () => baffleArch(b, ac, loft, archR, 0.075));
+  }
+  b.cyl('metal', ac.brass, 0.02, 0.04, 0.2, { y: 0.18 }, 12);
+  b.torus(waveMat, ac.wave, 0.15, 0.011, { y: 0.38, rx: 0.35, gain: loft ? 1 : 1.05 }, TAU, 28);
+  b.ball('glow', ac.lantern, 0.048, { y: 0.38, gain: loft ? 1.1 : 1.4 }, 12);
+}
+
+/** Acoustic lounge huddle pod: carved stone ripple dais, round table with studio mic puck, slatted acoustic benches. */
+function acousticHuddle(c: Court, seed: number): void {
+  const { b, kit, loft } = c;
+  const ac = ACOUSTIC[loft ? 'loft' : 'obsidian'];
+  const waveMat: MatKey = loft ? 'satin' : 'glow';
+
+  b.cyl(loft ? 'matte' : 'satin', ac.stone[1], HUDDLE_RADIUS, HUDDLE_RADIUS, 0.02, { y: 0.01 }, 48);
+  b.add(sector(HUDDLE_RADIUS - 0.07, HUDDLE_RADIUS - 0.03, 0, TAU, 48), 'metal', ac.brass, { y: 0.021 });
+  b.add(sector(0.76, 0.785, 0, TAU, 40), waveMat, ac.wave, { y: 0.021, gain: loft ? 1 : 0.7 });
+
+  roundTable(b, kit, 0.44, 0.58);
+  // Tabletop acoustic conference puck / studio mic ring + notebook
+  b.cyl('satin', ac.band, 0.1, 0.115, 0.036, { y: 0.598 }, 24);
+  b.torus(waveMat, ac.wave, 0.088, 0.008, { y: 0.618, rx: Math.PI / 2, gain: loft ? 1 : 1.1 }, TAU, 24);
+  b.ball('metal', ac.brass, 0.036, { y: 0.635 }, 12);
+  b.box('matte', '#f6efe0', 0.15, 0.012, 0.2, { x: -0.22, y: 0.586, z: 0.12, ry: 0.35 });
+  if (seed % 2) mug(b, 0.2, 0.58, -0.18, loft ? '#c96a48' : '#5b6a80');
+
+  benches(b, () => {
+    b.box('fabric', ac.seat, 0.96, 0.1, 0.4, { y: SEAT_HEIGHT - 0.05 }, 0.04);
+    b.box('wood', ac.wood, 1.0, 0.045, 0.42, { y: SEAT_HEIGHT - 0.115 }, 0.012);
+    // Vertical acoustic timber/brass baffle slats on the low backrest (top <= 0.67)
+    for (let i = -4; i <= 4; i++) {
+      b.box(i % 2 === 0 ? 'wood' : 'metal', i % 2 === 0 ? ac.wood : ac.brass, 0.045, 0.22, 0.032, { x: i * 0.105, y: 0.56, z: -0.205, rx: -0.12 }, 0.008);
+    }
+    b.box('metal', ac.brass, 0.94, 0.018, 0.04, { y: 0.67, z: -0.218, rx: -0.12 }, 0.006);
+    for (const x of [-0.42, 0.42]) {
+      b.box('wood', ac.wood, 0.048, SEAT_HEIGHT - 0.12, 0.34, { x, y: (SEAT_HEIGHT - 0.12) / 2 }, 0.012);
+    }
+    if (!loft) b.box('glow', ac.wave, 0.84, 0.01, 0.012, { y: SEAT_HEIGHT - 0.13, z: 0.2, gain: 0.85 });
+  });
+}
+
 // ------------------------------------------------------------------ beacon
 /** The plain atrium: inlays in the floor, a runner on the promenade and the crossings, pods and planters. */
 function plainAtrium(c: Court): void {
@@ -639,7 +885,7 @@ function plainAtrium(c: Court): void {
 }
 
 // ------------------------------------------------------------------ all themes
-const FLOORS: Record<AtriumTheme, (c: Court) => void> = { golf: golfCourse, scales: marbleCourt, orrery: celestialFloor, beacon: plainAtrium };
+const FLOORS: Record<AtriumTheme, (c: Court) => void> = { golf: golfCourse, scales: marbleCourt, orrery: celestialFloor, voice: soundwaveCourt, beacon: plainAtrium };
 
 /** The floor ends a little below the edge of the promenade. */
 const courtRadii = (d: DeckLayout): [number, number] => [d.ring.r + 0.78, d.atrium!.promenade.r - PROMENADE.half + 0.02];
@@ -652,6 +898,7 @@ function inlayRadii(d: DeckLayout): number[] {
     case 'golf': return [];
     case 'scales': return [ringR - MEDALLION, ringR + MEDALLION, r0 + 0.16, r1 - 0.16];
     case 'orrery': return [ringR - ORBIT, ringR + ORBIT, (r0 + ringR - ORBIT) / 2, (r1 + ringR + ORBIT) / 2, r0, r1];
+    case 'voice': return [r0 + 0.14, r0 + (r1 - r0) * 0.36, ringR, r0 + (r1 - r0) * 0.64, r1 - 0.14];
     default: return [ringR - 0.36, ringR + 0.36];
   }
 }
@@ -692,6 +939,12 @@ export function islandRug(b: Batch, theme: AtriumTheme, loft: boolean, accent: s
     const sky = SKY[loft ? 'loft' : 'obsidian'];
     band(a, z, 'satin', sky.band);
     for (const k of [0.3, 0.55, 0.8]) band(a + (z - a) * k, a + (z - a) * k + 0.016, k === 0.55 && !loft ? 'glow' : 'metal', k === 0.55 && !loft ? sky.cool : sky.warm, 0.002, 0.6);
+  } else if (theme === 'voice') {
+    const ac = ACOUSTIC[loft ? 'loft' : 'obsidian'];
+    band(a, z, 'satin', ac.band);
+    for (const k of [0.22, 0.5, 0.78]) {
+      band(a + (z - a) * k, a + (z - a) * k + 0.018, k === 0.5 && !loft ? 'glow' : 'metal', k === 0.5 && !loft ? ac.wave : ac.brass, 0.002, 0.65);
+    }
   } else if (loft) band(a, z, 'fabric', new THREE.Color(accent).lerp(new THREE.Color('#f4e6cf'), 0.62));
 }
 
@@ -731,6 +984,19 @@ export function islandProp(b: Batch, theme: AtriumTheme, loft: boolean, accent: 
       b.ball('satin', sky.band, 0.2, {}, 28);
       b.torus('metal', sky.warm, 0.235, 0.011, {}, TAU, 40);
       b.torus(loft ? 'satin' : 'glow', sky.cool, 0.203, 0.005, { rx: Math.PI / 2, gain: 0.9 }, TAU, 40);
+    });
+  } else if (theme === 'voice') {
+    // A sculpted studio condenser microphone on a brass & acoustic stand
+    const ac = ACOUSTIC[loft ? 'loft' : 'obsidian'];
+    const waveMat: MatKey = loft ? 'satin' : 'glow';
+    b.cyl('satin', ac.band, 0.17, 0.2, 0.04, { y: 0.02 }, 28);
+    b.torus('metal', ac.brass, 0.18, 0.01, { y: 0.042, rx: Math.PI / 2 }, TAU, 28);
+    b.cyl('metal', ac.brass, 0.018, 0.026, 0.46, { y: 0.27 }, 14);
+    b.at({ y: 0.58, rx: 0.18 }, () => {
+      b.torus('metal', ac.brass, 0.11, 0.011, { rx: Math.PI / 2 }, TAU, 28);
+      b.capsule('satin', ac.band, 0.055, 0.12, { y: 0.04 });
+      b.cyl('metal', ac.brass, 0.058, 0.058, 0.08, { y: 0.08 }, 20);
+      b.torus(waveMat, ac.wave, 0.068, 0.008, { y: 0.04, rx: Math.PI / 2, gain: loft ? 1 : 1.05 }, TAU, 24);
     });
   }
 }
