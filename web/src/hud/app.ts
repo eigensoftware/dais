@@ -1,18 +1,20 @@
+import { Soundscape } from '../audio/engine';
 import { fetchSnapshot, isEmptySnapshot, LiveSource } from '../api/live';
 import { DemoSource } from '../demo/demoSource';
 import { allTasks, buildCompany, companyOfProject, diffTransitions, findTask, type Company, type Transition } from '../model/company';
-import { compact, money, parseTs, roleName, words } from '../model/format';
+import { compact, money, parseTs, roleName, safeLink, words } from '../model/format';
 import { MomentBus } from '../model/moments';
 import { companyColor } from '../scene/themes';
 import { sameTarget, World, type Selection } from '../scene/world';
 import type { DataSource, OverlayMode, Snapshot, ThemeName } from '../types';
 import { openAddTask } from './actions';
-import { fadeEnds, h, icon, setText, toast } from './dom';
+import { fadeEnds, h, icon, s, setText, toast } from './dom';
 import { FeedLog } from './feed';
 import { Inspector } from './inspector';
 import { counts, OpsDrawer } from './ops';
 import { Peek } from './peek';
 import { StatsDrawer } from './stats';
+import { Triage, type Decision } from './triage';
 
 type ModeChoice = 'auto' | 'live' | 'demo';
 /** Below this width only one side panel is open at a time. Below the second one, panels are bottom sheets. */
@@ -57,6 +59,9 @@ export class App {
   private inspector: Inspector;
   private stats: StatsDrawer;
   private peek: Peek;
+  private triage: Triage;
+  /** Off by default. `playGong()` is here for the debug console too. */
+  readonly audio = new Soundscape(store.get('sound') === 'on', this.theme);
   private overlay: OverlayMode = OVERLAYS.find(([m]) => m === store.get('overlay'))?.[0] ?? 'auto';
   /** What `L` brings back. */
   private lastOverlay: OverlayMode = this.overlay === 'clean' ? 'auto' : this.overlay;
@@ -79,6 +84,7 @@ export class App {
   private dockKey = '';
   private switcher = h('nav', { class: 'switcher', 'aria-label': 'Companies', hidden: true });
   private switcherKey = '';
+  private soundBtn = h('button', { class: 'icon-btn sound-btn', type: 'button', onclick: () => this.toggleSound() });
   private opsBtn = h('button', { class: 'ops-btn', type: 'button', title: 'Live ops (F)', onclick: () => this.toggleOps() }, icon('ops'), h('span', {}, 'Live ops'));
 
   constructor() {
@@ -86,11 +92,22 @@ export class App {
       source: () => this.source!, company: () => this.company, select: (s: Selection | null) => this.pick(s),
       addTask: (project: string | null) => this.addTask(project), closed: () => document.body.classList.remove('stats-open'),
       log: this.log, companyColor: (name?: string) => companyColor(this.theme, this.company?.companies.find((g) => g.name === name)?.index ?? 0),
+      desk: {
+        hold: (task: string) => this.world?.holdDossier(task),
+        stamp: (task: string, tone: 'approved' | 'rejected') => this.world?.stampDossier(task, tone),
+        release: (task: string) => this.world?.releaseDossier(task),
+      },
+      accepted: (task: string, visit: string) => this.triage.accepted(task, visit),
     };
     this.ops = new OpsDrawer({ company: host.company, selection: () => this.selection, theme: () => this.theme, log: this.log, select: (s) => this.pick(s), close: () => this.toggleOps(false) });
     this.inspector = new Inspector(host);
     this.stats = new StatsDrawer({ ...host, closed: host.closed });
     this.peek = new Peek({ company: host.company, companyColor: host.companyColor, blocked: () => this.stats.open || !!document.querySelector('dialog[open]') });
+    this.triage = new Triage({
+      company: host.company, selection: () => this.selection, decide: (d) => this.decide(d), leave: () => this.world?.focusEnvoy(null),
+      go: (d) => { this.pick(d?.at ?? null, false); if (d) this.world?.focusEnvoy(d.at); },
+    });
+    this.moments.subscribe((m) => this.audio.hear(m, m.project ? this.world?.panOf(m.project) ?? 0 : 0));
   }
 
   start(): void {
@@ -196,18 +213,21 @@ export class App {
     this.inspector.refresh();
     this.ops.refresh();
     this.peek.refresh();
+    this.triage.refresh();
     this.stats.onSnapshot();
     // Last, so that each subscriber finds the floor and the panels up to date.
     this.moments.emit(moments);
   }
 
   // ------------------------------------------------------------------ selection
-  private pick(s: Selection | null): void {
+  /** `fly` is false when somebody else moves the camera. */
+  private pick(s: Selection | null, fly = true): void {
+    if (!this.triage.owns(s)) this.triage.end();
     this.selection = s;
     this.world?.select(s);
     this.inspector.show(s);
     this.arrange();
-    if (s) this.world?.focus(s);
+    if (s && fly) this.world?.focus(s);
     this.paintDock();
     this.paintSwitcher();
     this.ops.refresh();
@@ -270,6 +290,30 @@ export class App {
     }
   }
 
+  /** `Enter` in a keyboard round. A permission prompt has its answer in T3, and a task has it in a guarded form. */
+  private decide(d: Decision): void {
+    if (d.task) return void this.inspector.decide(d.task);
+    const href = safeLink(d.link);
+    if (!href) return toast('This prompt has no link to T3. Open T3 Code to answer it.', 'bad');
+    h('a', { href, ...(/^https?:/i.test(href) ? { target: '_blank', rel: 'noopener noreferrer' } : {}) }).click();
+  }
+
+  private toggleSound(): void {
+    const on = this.audio.toggle();
+    store.set('sound', on ? 'on' : 'off');
+    this.paintSound();
+    toast(on ? 'Sound is on.' : 'Sound is off.');
+  }
+
+  private paintSound(): void {
+    const on = this.audio.enabled;
+    this.soundBtn.title = `${on ? 'Mute' : 'Turn on'} the sound (M)`;
+    this.soundBtn.setAttribute('aria-label', 'Sound');
+    this.soundBtn.setAttribute('aria-pressed', String(on));
+    this.soundBtn.replaceChildren(s('svg', { viewBox: '0 0 24 24', width: 16, height: 16, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.9, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' },
+      s('path', { d: `M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z${on ? 'M15.5 9.2a4 4 0 0 1 0 5.6M18.2 6.5a7.8 7.8 0 0 1 0 11' : 'M16 9.5l5 5M21 9.5l-5 5'}` })));
+  }
+
   private addTask(project: string | null): void {
     if (!this.company?.wings.length) return toast('Add a project first: run `dais new` in a terminal.', 'bad');
     openAddTask(this.source!, this.company, project, () => this.inspector.refresh());
@@ -279,6 +323,7 @@ export class App {
     if (t === this.theme) return;
     this.theme = t;
     store.set('theme', t);
+    this.audio.setTheme(t);
     const veil = document.getElementById('veil')!;
     veil.classList.add('on');
     // The veil hides the one long frame in which the floor is rebuilt.
@@ -327,16 +372,17 @@ export class App {
         h('div', { class: 'glass group counters' },
           h('button', { class: 'counter run', type: 'button', title: 'Show the whole floor', onclick: () => this.view('overview') }, h('i', { class: 'dot running' }), this.running, h('span', {}, 'running')),
           this.gatesBtn, this.spend, h('span', { class: 'rule' }), this.loopState, this.loopBtn, this.tickBtn),
-        h('div', { class: 'glass group tools' }, this.overlaySeg, this.themeSeg, this.modeSeg,
+        h('div', { class: 'glass group tools' }, this.overlaySeg, this.themeSeg, this.modeSeg, this.soundBtn,
           h('button', { class: 'icon-btn', type: 'button', title: 'Add a task (N)', 'aria-label': 'Add a task', onclick: () => this.addTask(this.currentProject) }, icon('plus')),
           h('button', { class: 'icon-btn', type: 'button', title: 'Analytics (S)', 'aria-label': 'Analytics', onclick: () => this.stats.toggle() }, icon('chart')))),
-      this.switcher, this.notice,
+      this.switcher, this.notice, this.triage.el,
       h('div', { class: 'foot' }, this.ticker, this.dock),
       this.ops.el, this.inspector.el, this.stats.el, this.peek.el);
     fadeEnds(this.switcher);
     fadeEnds(this.dock);
     this.loopBtn.addEventListener('click', () => void this.loop(this.company?.snapshot.watch.state === 'running' ? 'pause' : 'resume'));
     this.paintSegs();
+    this.paintSound();
   }
 
   private paintSegs(): void {
@@ -559,8 +605,9 @@ export class App {
   private bindKeys(): void {
     addEventListener('keydown', (e) => {
       const t = e.target as HTMLElement;
-      if (e.metaKey || e.ctrlKey || e.altKey || document.querySelector('dialog[open]') || /INPUT|TEXTAREA|SELECT/.test(t.tagName)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || document.querySelector('dialog[open]') || /INPUT|TEXTAREA|SELECT/.test(t.tagName) || t.isContentEditable) return;
       // Shift changes the character, so read the key itself.
+      const key = e.key.toLowerCase();
       const n = /^Digit[1-9]$/.test(e.code) ? Number(e.code.slice(5)) : 0;
       if (e.key === 'Escape') {
         if (this.stats.open) this.stats.toggle(false);
@@ -572,6 +619,15 @@ export class App {
       else if (e.key === 't') this.setTheme(this.theme === 'loft' ? 'obsidian' : 'loft');
       else if (e.key === 'f') this.toggleOps();
       else if (e.key === 'h') this.cycleOverlay();
+      else if (key === 'j' || key === 'k') {
+        // The round starts on the page itself, so that Enter does not press the button that was clicked last.
+        (document.activeElement as HTMLElement | null)?.blur();
+        if (this.stats.open) this.stats.toggle(false);
+        this.triage.step(key === 'j' ? 1 : -1);
+      }
+      // A focused control keeps its own Enter. A key that is still down from the last form is not an answer.
+      else if (e.key === 'Enter' && !e.repeat && this.triage.active && !this.stats.open && !t.closest('button, a, summary, [role="button"], [tabindex]')) { e.preventDefault(); this.triage.open(); }
+      else if (key === 'm' && !e.repeat) this.toggleSound();
       else if (e.key === 'l') {
         const on = this.overlay === 'clean';
         this.setOverlay(on ? this.lastOverlay : 'clean');

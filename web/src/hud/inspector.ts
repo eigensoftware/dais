@@ -1,9 +1,9 @@
-import type { DataSource, EdgesResponse, PendingApproval, RunDetail, RunItem, TaskItem } from '../types';
-import { allTasks, bandOfState, bandTasks, companyOfProject, findTask, kindLabel, statusLabel, type Agent, type Company, type CompanyGroup, type Wing } from '../model/company';
-import { age, clock, compact, modelName, money, roleName, safeLink, sentence, words } from '../model/format';
+import type { DataSource, Edge, EdgesResponse, PendingApproval, RunDetail, RunItem, TaskItem } from '../types';
+import { allTasks, bandOfState, bandTasks, companyOfProject, findTask, kindLabel, statusLabel, vetoOf, visitKey, type Agent, type Company, type CompanyGroup, type Wing } from '../model/company';
+import { age, clock, compact, modelName, money, parseTs, roleName, safeLink, sentence, words } from '../model/format';
 import { metricsOf, metricsUpdated, queued, statsOf } from '../model/metrics';
 import type { Selection } from '../scene/world';
-import { openEdge } from './actions';
+import { isRefusal, openEdge, type StampDesk } from './actions';
 import { h, icon, liveSlot, toast } from './dom';
 import { feedRow, stepList, type FeedLog } from './feed';
 import { kpiGrid, opsRow } from './kpi';
@@ -15,6 +15,9 @@ export interface InspectorHost {
   addTask(project: string | null): void;
   log: FeedLog;
   companyColor(name?: string): string;
+  desk: StampDesk;
+  /** The server accepted a step on this task. `visit` is the `visitKey` of the state that it left. */
+  accepted(task: string, visit: string): void;
 }
 
 type OpenRun = { state: 'loading' } | { state: 'ready'; detail: RunDetail } | { state: 'failed'; error: string };
@@ -78,7 +81,7 @@ export class Inspector {
   private dataFor(s: Selection, c: Company): unknown {
     if (s.type === 'agent') { const a = c.agents.get(s.key); return a && { ...a, run: a.run && { ...a.run, heartbeat_at: null } }; }
     if (s.type === 'wing') { const w = c.wings.find((x) => x.name === s.project); return w && [w.project.tasks_by_status, w.agents.map((a) => [a.role, a.status, a.activity]), w.project.yolo, w.project.last_tick?.text, w.project.metrics, w.project.stats_today]; }
-    if (s.type === 'task') return findTask(c, s.task)?.task;
+    if (s.type === 'task') { const f = findTask(c, s.task); return f && [f.task, f.wing.project.yolo]; }
     if (s.type === 'company') {
       const g = c.companies.find((x) => x.name === s.company);
       return g && [g.gates, g.approvals, g.wings.map((w) => [w.name, w.gates.length]), g.agents.map((a) => [a.key, a.status, a.activity, a.pendingApproval?.request_id]), g.wings.map((w) => [queued(w).length, w.project.metrics, w.project.stats_today]), this.host.log.events.find((e) => e.company === g.name)?.id];
@@ -215,8 +218,8 @@ export class Inspector {
     const mine = edges.filter((e) => e.human);
     const others = edges.filter((e) => !e.human);
     const button = (e: (typeof edges)[number], i: number) =>
-      h('button', { class: `btn ${i === 0 && e.human ? 'primary' : ''} ${/cancel|reject|abort|drop|give_up/.test(e.verb) ? 'danger' : ''}`, type: 'button', title: `Moves the task to ${words(e.to)}`,
-        onclick: () => openEdge(this.host.source(), t.id, t.title, e, () => { this.detail = null; this.refresh(); }) }, sentence(e.verb));
+      h('button', { class: `btn ${i === 0 && e.human ? 'primary' : ''} ${isRefusal(e.verb) ? 'danger' : ''}`, type: 'button', title: `Moves the task to ${words(e.to)}`,
+        onclick: () => this.act(t, e) }, sentence(e.verb));
     const checks = parseChecks(t.check_results);
     const verdict = parseVerdict(t.verdict);
     return [
@@ -225,6 +228,7 @@ export class Inspector {
         h('h2', { class: 'task-title' }, t.title),
         h('div', { class: 'chips' }, h('span', { class: 'chip' }, sentence(t.status)), h('span', { class: `prio ${t.priority}` }, sentence(t.priority)), h('span', { class: 'chip quiet' }, `${age(t.state_entered_at ?? t.updated_at)} in this state`))),
       mine.length > 0 && h('section', { class: 'decide' }, ...mine.map(button)),
+      this.vetoLine(t, w),
       d?.error && h('p', { class: 'form-error' }, d.error),
       facts([['Task', t.id], ['Department', w.name], ['Assignee', t.assignee && roleName(t.assignee)], ['Blocked by', t.blocked ? t.blocked_on : null], ['Budget', t.over_budget ? 'Over the task limit' : null]]),
       h('div', { class: 't3-actions' },
@@ -274,6 +278,45 @@ export class Inspector {
       ...renderBriefSection(t.notes ?? null, d?.brief, d?.error),
       others.length > 0 && h('details', { class: 'others' }, h('summary', {}, 'Act for a role'), h('p', { class: 'muted small' }, 'These steps belong to an agent. Use them to unstick a task.'), h('div', { class: 'decide' }, ...others.map(button))),
     ].filter(Boolean) as Node[];
+  }
+
+  private act(t: TaskItem, e: Edge): void {
+    const visit = visitKey(t);
+    openEdge(this.host.source(), t.id, t.title, e, () => {
+      this.detail = null;
+      this.refresh();
+      this.host.accepted(t.id, visit);
+    }, this.host.desk);
+  }
+
+  /** Open the form of the first founder action, as a click on its button does. */
+  async decide(id: string): Promise<void> {
+    const c = this.host.company();
+    const task = c && findTask(c, id)?.task;
+    if (!task) return;
+    const known = this.detail?.task === id && this.detail.status === task.status ? this.detail.edges : undefined;
+    let edge: Edge | undefined;
+    try {
+      edge = (known ?? await this.host.source().edges(id)).edges.find((e) => e.human);
+    } catch (err) {
+      return toast((err as Error).message, 'bad');
+    }
+    // The founder can move on while the answer is on its way.
+    if (this.selection?.type !== 'task' || this.selection.task !== id || document.querySelector('dialog[open]')) return;
+    if (findTask(this.host.company()!, id)?.task.status !== task.status) return;
+    if (edge) this.act(task, edge);
+    else toast('This task has no founder action now.', 'bad');
+  }
+
+  /** Yolo mode takes this decision when the founder does not. */
+  private vetoLine(t: TaskItem, w: Wing): Node | null {
+    const v = vetoOf(w.project, t);
+    if (!v) return null;
+    const now = parseTs(this.host.company()!.snapshot.ts) ?? Date.now();
+    const at = new Date(v.at);
+    const day = at.toDateString() === new Date(now).toDateString() ? '' : `${at.toLocaleDateString([], { weekday: 'short' })} `;
+    return h('p', { class: 'veto', title: `Yolo mode fires “${words(v.verb)}” on the first tick after this time. Any activity on the task starts the wait again.` },
+      icon('tick', 14), v.at > now ? `Auto-approves after ${day}${clock(at.toISOString(), false)}` : 'Auto-approves on the next tick');
   }
 
   private loadDetail(id: string, c: Company): void {

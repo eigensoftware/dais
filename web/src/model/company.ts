@@ -152,6 +152,28 @@ export const priorityRank = (t: TaskItem): number => {
 };
 export const byPriority = (a: TaskItem, b: TaskItem) => priorityRank(a) - priorityRank(b);
 
+/** One stay of a task in one state. A task that comes back to the same gate gets a new key. */
+export const visitKey = (t: TaskItem): string => `${t.id}|${t.status}|${t.state_entered_at ?? t.updated_at ?? ''}`;
+
+/** When yolo mode takes a decision on its own. `at` is an epoch time on the clock of the server. */
+export interface Veto { at: number; windowMs: number; verb: string }
+
+/**
+ * The same rules as `yolo_sweep` in harness/machine.py: the edge has the `yolo` tag, a founder owns it, and
+ * nothing but `confirm` guards it. Any activity on the task moves `updated_at`, and that starts the window again.
+ */
+export function vetoOf(p: ProjectSnapshot, t: TaskItem): Veto | null {
+  const window = p.yolo?.veto_min ?? 0;
+  const since = parseTs(t.updated_at);
+  if (window <= 0 || since === null) return null;
+  const edge = p.machine?.edges?.find((e) => e.from === t.status && e.by === 'founder' && e.yolo === true && (e.guards ?? []).every((g) => g === 'confirm'));
+  if (!edge) return null;
+  const at = since + window * 60_000;
+  // The mode ends first, so the gate waits for the founder after all.
+  const ends = parseTs(p.yolo?.expires_at);
+  return ends !== null && ends < at ? null : { at, windowMs: window * 60_000, verb: edge.verb };
+}
+
 function buildWing(p: ProjectSnapshot, snap: Snapshot, company: string): Wing {
   const roles = rolesOf(p);
   const kind = kindOf(p, roles);

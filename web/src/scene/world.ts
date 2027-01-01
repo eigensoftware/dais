@@ -3,13 +3,13 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { silentMinutes, type Agent, type Company, type Transition } from '../model/company';
-import { modelName, roleName, sentence } from '../model/format';
+import { silentMinutes, vetoOf, type Agent, type Company, type Transition } from '../model/company';
+import { modelName, parseTs, roleName, sentence } from '../model/format';
 import { isFounderDecision, type Moment } from '../model/moments';
 import type { OverlayMode, ThemeName } from '../types';
 import { Campus } from './campus';
 import { Character, type Mode, type Reaction } from './character';
-import { DaisView } from './dais';
+import { DaisView, type Seal, type VetoTimer } from './dais';
 import type { Gesture } from './founder';
 import { PROP_LAYER } from './furniture';
 import { Grounds, type Scenery } from './grounds';
@@ -44,6 +44,8 @@ const DETAIL = [0.66, 0.74];
 const NOTICE_AFTER = 0.15;
 /** Minutes without a sign of life: where doubt starts, and where the scheduler gives up on the run. */
 const SILENT = [10, 45];
+/** How far the envoy in the light steps toward the founder. */
+const STEP_FORWARD = 0.36;
 const RESULTS: Record<string, Reaction> = { 'run-ok': 'ok', 'run-failed': 'failed', capped: 'capped' };
 
 export class World {
@@ -131,6 +133,8 @@ export class World {
     const asked = decision && [...(this.company?.agents.values() ?? [])].find((a) => a.gateTasks.some((g) => g.id === decision.taskId));
     const who = asked && this.characters.get(asked.key);
     const face = who && this.nearHub(who) ? who.group.position.clone() : null;
+    // Yolo mode took the decision: the dossier gets its seal, and the founder does not move.
+    for (const m of moments) if (m.kind === 'auto-approved') this.dais?.stampDossier(m.taskId, 'approved');
     this.company = company;
     if (!this.layout || this.layout.key !== layoutKey(company)) this.rebuild();
     else this.sync(false);
@@ -220,6 +224,86 @@ export class World {
     }
   }
 
+  // ------------------------------------------------------------------ the keyboard round
+  /** Fly to the envoy who waits with this decision and put the light there. Null ends the round and leaves the camera. */
+  focusEnvoy(s: Selection | null): void {
+    this.round = s;
+    this.dais?.want(s?.type === 'task' ? s.task : null);
+    const { layout } = this;
+    if (!s || !layout) return;
+    const c = this.envoy();
+    // A role that runs already sends nobody. Its dossier still circles the founder.
+    if (!c) return this.focus({ type: 'dais' });
+    const { theta } = c.spot;
+    // Over the shoulder of the founder, but do not swing all the way round.
+    const swing = THREE.MathUtils.clamp(wrap(theta + Math.PI + 0.85), -1.15, 1.15);
+    this.rig.fly({ target: polar(theta, 2.1, layout.hubY + 1.1), azimuth: swing, polar: 1.12, distance: 11, span: 2.9 }, 0.8);
+  }
+  private round: Selection | null = null;
+
+  /** Who waits at the dais with the decision of the round. */
+  private envoy(): Character | null {
+    const s = this.round;
+    if (s?.type === 'agent') return this.atGate(this.characters.get(s.key));
+    if (s?.type !== 'task') return null;
+    return this.atGate([...this.characters.values()].find((c) => c.agent.gateTasks.some((t) => t.id === s.task)));
+  }
+  private atGate(c: Character | undefined): Character | null {
+    return c?.agent.status === 'gate' ? c : null;
+  }
+
+  /** Light the envoy of the round. That person takes one step forward, and the one before steps back. */
+  private lightEnvoy(): void {
+    const envoy = this.envoy();
+    const lit = envoy && this.nearHub(envoy) ? envoy : null;
+    const others: THREE.Object3D[] = [];
+    for (const c of this.characters.values()) {
+      if (c.agent.status !== 'gate' || !this.nearHub(c)) continue;
+      if (c !== lit) others.push(c.group);
+      const base = this.behind.get(c.spot) ?? c.spot;
+      const want = c === lit ? this.ahead(base) : base;
+      if (c.spot !== want) c.spot = want;
+    }
+    this.dais!.spotlight(lit?.group ?? null, lit ? others : []);
+  }
+
+  private ahead(base: Spot): Spot {
+    let s = this.steps.get(base);
+    if (!s) {
+      this.steps.set(base, (s = { ...base, pos: polar(base.theta, WAIT_RADIUS - STEP_FORWARD, base.pos.y) }));
+      this.behind.set(s, base);
+    }
+    return s;
+  }
+  /** From a waiting place to the one a step forward, and back. */
+  private steps = new WeakMap<Spot, Spot>();
+  private behind = new WeakMap<Spot, Spot>();
+
+  holdDossier(task: string): void { this.dais?.holdDossier(task); }
+  releaseDossier(task: string): void { this.dais?.releaseDossier(task); }
+  stampDossier(task: string, seal: Seal): void { this.dais?.stampDossier(task, seal); }
+
+  /** The soonest decision that yolo mode takes for this envoy. */
+  private vetoTimer(c: Character, spot: Spot): VetoTimer | null {
+    const { snapshot, wings } = this.company!;
+    const project = wings.find((w) => w.name === c.agent.project)!.project;
+    const next = c.agent.gateTasks.map((t) => vetoOf(project, t)).filter((v) => v !== null).sort((a, b) => a.at - b.at)[0];
+    if (!next) return null;
+    // Count on the clock of the server, because the clock of the viewer can be wrong.
+    return { key: c.agent.key, spot, left: next.at - (parseTs(snapshot.ts) ?? Date.now()), total: next.windowMs, here: () => this.nearHub(c) };
+  }
+
+  /** Where a department, or the deck of its company, is in the picture: -1 is the left edge and 1 is the right one. */
+  panOf(project: string): number {
+    const at = this.layout && this.floorOf(project);
+    if (!at) return 0;
+    const { camera } = this.rig;
+    const p = at.clone().applyMatrix4(camera.matrixWorldInverse);
+    // Behind the camera a projection flips the sides.
+    if (p.z > -camera.near) return Math.sign(p.x);
+    return THREE.MathUtils.clamp(p.applyMatrix4(camera.projectionMatrix).x, -1, 1);
+  }
+
   /** Look at a wing from the dais side, turned a little toward the overview. */
   private viewAngle(theta: number): number {
     return theta + Math.PI + 0.35;
@@ -271,6 +355,7 @@ export class World {
     });
     this.dais = new DaisView(this.kit, layout, accents, colors);
     this.stage.add(this.dais.group, this.dais.founder.group);
+    this.dais.want(this.round?.type === 'task' ? this.round.task : null);
     this.packets = new Packets(this.kit);
     this.stage.add(this.packets.group);
 
@@ -440,7 +525,7 @@ export class World {
     const { reach, aim } = rig;
     const home = rig.distance / reach;
     const atHub = Math.hypot(aim.x, aim.z) < HUB_RADIUS;
-    const hubShot = this.selection?.type === 'dais' || this.selection?.type === 'task';
+    const hubShot = !!this.round || this.selection?.type === 'dais' || this.selection?.type === 'task';
     const target = layout.decks.find((d) => Math.hypot(aim.x - d.origin.x, aim.z - d.origin.z) < d.radius * 1.15);
     for (const d of layout.decks) {
       const limit = DETAIL[this.detailed.has(d.company) ? 1 : 0];
@@ -496,6 +581,7 @@ export class World {
       if (wing) v.update(wing, company.agents);
     });
     const waiting = [...company.agents.values()].filter((a) => a.status === 'gate');
+    const timers: VetoTimer[] = [];
     for (const [key, c] of this.characters) {
       const agent = company.agents.get(key);
       if (!agent) continue;
@@ -505,9 +591,13 @@ export class World {
       c.silence = quiet < SILENT[0] ? 0 : THREE.MathUtils.mapLinear(Math.min(quiet, SILENT[1]), SILENT[0], SILENT[1], 0.1, 1);
       this.fillPill(c);
       const [spot, mode] = this.placeFor(agent, waiting, jump);
+      const timer = agent.status === 'gate' ? this.vetoTimer(c, spot) : null;
+      if (timer) timers.push(timer);
       if (jump) c.place(spot, mode);
-      else c.go(spot, mode);
+      // Whoever stands a step ahead of this place is there already.
+      else if (this.behind.get(c.spot) !== spot) c.go(spot, mode);
     }
+    this.dais!.setTimers(timers);
   }
 
   private placeFor(a: Agent, waiting: Agent[], jump: boolean): [Spot, Mode] {
@@ -543,6 +633,8 @@ export class World {
   private founderGaze(): THREE.Vector3 | null {
     const company = this.company!;
     if (!company.gates.length && !company.approvals.length) return null;
+    const lit = this.envoy();
+    if (lit && this.nearHub(lit)) return lit.group.position;
     const waiting = [...this.characters.values()].filter((c) => c.agent.status === 'gate' && this.nearHub(c));
     const open = this.selection?.type === 'task' ? this.selection.task : this.hovered?.type === 'task' ? this.hovered.task : null;
     if (open) {
@@ -701,7 +793,8 @@ export class World {
       this.campus.face(this.rig.camera);
     }
     this.dais!.hovered = h?.type === 'task' ? h.task : s?.type === 'task' ? s.task : null;
-    this.dais!.tick(dt, this.time, calm);
+    this.lightEnvoy();
+    this.dais!.tick(dt, this.time, calm, this.rig.camera.position);
     this.grounds!.tick(dt, calm ? 0 : this.time);
     this.packets!.tick(dt);
     if (this.ambient && this.time > this.nextAmbient) this.ambientPacket();
