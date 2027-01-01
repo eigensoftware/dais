@@ -19,6 +19,8 @@ export interface Agent {
   activity: string;
   taskId: string | null;
   tasks: TaskItem[];
+  /** Work that this role can start now: not blocked and not in a run. The most urgent task comes first. The founder has no queue. */
+  queued?: TaskItem[];
   gateTasks: TaskItem[];
   pendingApproval: PendingApproval | null;
   runs: RunItem[];
@@ -142,6 +144,14 @@ export function silentMinutes(run: RunningItem, now: string): number {
   return at === null || !signs.length ? 0 : Math.max(0, (at - Math.max(...signs)) / 60_000);
 }
 
+const PRIORITY = ['critical', 'high', 'medium', 'low'];
+/** 0 is the most urgent. An unknown priority counts as medium. */
+export const priorityRank = (t: TaskItem): number => {
+  const i = PRIORITY.indexOf(t.priority);
+  return i < 0 ? 2 : i;
+};
+export const byPriority = (a: TaskItem, b: TaskItem) => priorityRank(a) - priorityRank(b);
+
 function buildWing(p: ProjectSnapshot, snap: Snapshot, company: string): Wing {
   const roles = rolesOf(p);
   const kind = kindOf(p, roles);
@@ -157,6 +167,7 @@ function buildWing(p: ProjectSnapshot, snap: Snapshot, company: string): Wing {
     const tasks = Object.entries(p.tasks_by_status ?? {})
       .filter(([st]) => dispatchRole(p.machine, st) === role)
       .flatMap(([, ts]) => ts);
+    const queued = tasks.filter((t) => !t.blocked && !runningIds.has(t.id)).sort(byPriority);
     const provider = run?.provider || config.provider || runs[0]?.provider || null;
     const pendingApproval = run?.pending_approval ?? null;
     let status: AgentStatus = 'idle';
@@ -168,7 +179,7 @@ function buildWing(p: ProjectSnapshot, snap: Snapshot, company: string): Wing {
     return {
       key: `${p.name}/${role}`, project: p.name, role, kind, status, run, config, provider,
       model: run?.model || config.model || runs[0]?.model || null,
-      activity: run?.activity || '', taskId: run?.task_id ?? null, tasks, gateTasks: [], pendingApproval, runs,
+      activity: run?.activity || '', taskId: run?.task_id ?? null, tasks, queued, gateTasks: [], pendingApproval, runs,
     };
   });
 

@@ -1,15 +1,33 @@
 import * as THREE from 'three';
-import { kindLabel, type Agent, type Wing } from '../model/company';
+import { kindLabel, priorityRank, type Agent, type Wing } from '../model/company';
 import { hash, sentence } from '../model/format';
-import { Batch, boxUv, sector, sectorSlab } from './batch';
-import { nameplate, WallBoard } from './board';
-import { bookcase, DESK_HEIGHT, easel, fig, hedge, roundTable, serverRack, stool, tripodCamera, workstation, BRASS, PLASTER, WALNUT, WOOD } from './furniture';
+import { Batch, boxUv, sector, sectorSlab, type MatKey } from './batch';
+import { nameplate, NoteBoard, runColors, runHistory, WallBoard } from './board';
+import {
+  bookcase, bookStand, DESK_HEIGHT, easel, fig, hedge, learningBook, Prop, PROP_LAYER, roundTable, serverRack, STAND_HEIGHT, stool, TRAY, trayItem, tripodCamera, workstation,
+  BRASS, PLASTER, WALNUT, WOOD,
+} from './furniture';
 import { wingSpots, type IdleSpot } from './idle';
 import type { Kit } from './kit';
 import { FRONT_PAD, polar, ROW_GAP, toWorld, type WingLayout } from './layout';
 
+const TRAY_MAX = 8;
+const BOOKS_MAX = 12;
+/** The small props are only a few pixels from farther away. */
+const PROP_RANGE = 60;
+const RACK_ROWS = 10;
+const RACK_LEDS = 4;
+
+/** Critical, high, medium, low. */
+const PRIORITY_COLORS = {
+  obsidian: ['#ff5a4d', '#ffad2b', '#3fc8f4', '#8494ad'],
+  loft: ['#d8432c', '#e8952a', '#2b8aa3', '#a39b8a'],
+};
+
 interface Station {
   key: string;
+  /** From the frame of the sitter to the frame of the wing. */
+  frame: THREE.Matrix4;
   screens: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>[];
   maps: THREE.Texture[];
   pool: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
@@ -39,7 +57,13 @@ export class WingView {
   private plate: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   private plateFlipped = false;
   private leds: THREE.InstancedMesh | null = null;
-  private ledClock = 0;
+  private ledKey = '';
+  private notes: NoteBoard | null = null;
+  /** The work in the trays of all desks: a sheet per task, and its mark in the color of the priority. */
+  private trays: { sheet: Prop; mark: Prop; pitch: number };
+  private trayKey = '';
+  private books: { prop: Prop; at: THREE.Matrix4; cover: MatKey; pitch: number } | null = null;
+  private bookCount = -1;
   private hover = 0;
   highlighted = false;
   /** Where the stat plate stands: on top of the back wall, or over the floor when the wall is down. */
@@ -112,6 +136,11 @@ export class WingView {
     }
     fixed.pop();
     this.group.add(fixed.build(kit.mats));
+
+    const { sheet, mark, pitch } = trayItem(kit);
+    const room = layout.stations.length * TRAY_MAX;
+    this.trays = { sheet: new Prop(kit, sheet, room), mark: new Prop(kit, mark, room), pitch };
+    this.group.add(this.trays.sheet.group, this.trays.mark.group);
 
     this.buildWall(variant, cornerX(outer - 0.8));
     this.group.add(this.wall);
@@ -197,7 +226,8 @@ export class WingView {
     g.add(pick);
     this.pickables.push(pick);
     this.group.add(g);
-    this.stations.push({ key, screens, maps, pool, on: 0, running: false, flare: this.addFlare(g), pulse: null });
+    g.updateMatrix();
+    this.stations.push({ key, frame: g.matrix.clone(), screens, maps, pool, on: 0, running: false, flare: this.addFlare(g), pulse: null });
   }
 
   /** All desks share one shape, and a hidden mesh costs no draw call. */
@@ -314,7 +344,15 @@ export class WingView {
       b.box('metal', '#5c6a80', boardW + 0.1, bh + 0.1, 0.06, { y: by, z: bz + 0.05 }, 0.02);
       b.box('glow', this.accent, boardW * 0.9, 0.016, 0.016, { y: by - bh / 2 - 0.09, z: bz, gain: kit.spec.glowGain });
     }
-    this.kindProps(b, bz, Math.max(boardW / 2 + 0.75, 1.9), edgeX, variant);
+    const side = Math.max(boardW / 2 + 0.75, 1.9);
+    this.kindProps(b, bz, side, edgeX, variant);
+    // The pending learnings: between the display and the bookcase, or the prop that a department has in its place.
+    const stand = { x: -Math.min(boardW / 2 + 0.17, Math.min(side, edgeX - 0.5) - 0.56), z: bz - 0.3 };
+    b.at(stand, () => bookStand(b, kit));
+    const { parts, cover, pitch } = learningBook(kit);
+    const prop = new Prop(kit, parts, BOOKS_MAX);
+    this.books = { prop, cover, pitch, at: new THREE.Matrix4().makeRotationY(theta).multiply(new THREE.Matrix4().makeTranslation(stand.x, STAND_HEIGHT, stand.z)) };
+    this.wall.add(prop.group);
     b.pop();
     this.wall.add(b.build(kit.mats));
     this.wall.position.y = platform;
@@ -344,13 +382,14 @@ export class WingView {
         const px = s * (x + k * 0.86);
         const pz = z - k * 0.12;
         b.at({ x: px, z: pz }, () => serverRack(b, kit, this.accent));
-        for (let r = 0; r < 10; r++) for (let c = 0; c < 4; c++) {
+        for (let r = 0; r < RACK_ROWS; r++) for (let c = 0; c < RACK_LEDS; c++) {
           ledSpots.push(toWorld(this.layout.theta, px - 0.26 + c * 0.055, pz - 0.336, 0.2 + r * 0.172));
         }
       }
-      const leds = new THREE.InstancedMesh(new THREE.SphereGeometry(0.013, 6, 5), new THREE.MeshBasicMaterial(), ledSpots.length);
+      const leds = new THREE.InstancedMesh(new THREE.SphereGeometry(0.016, 6, 5), new THREE.MeshBasicMaterial(), ledSpots.length);
       const m = new THREE.Matrix4();
-      ledSpots.forEach((p, i) => { leds.setMatrixAt(i, m.makeTranslation(p)); leds.setColorAt(i, new THREE.Color('#38ffb0')); });
+      ledSpots.forEach((p, i) => { leds.setMatrixAt(i, m.makeTranslation(p)); leds.setColorAt(i, new THREE.Color()); });
+      leds.layers.set(PROP_LAYER);
       this.leds = leds;
       this.wall.add(leds);
     } else if (wing.kind === 'marketing') {
@@ -375,28 +414,105 @@ export class WingView {
       for (const s of [-1, 1]) b.at({ x: s * (x + 0.3), z }, () => bookcase(b, kit, variant * 3 + s + 2));
     } else {
       b.at({ x: -x - 0.35, z, ry: -0.2 }, () => bookcase(b, kit, variant + 4));
-      // Sprint whiteboard
-      b.at({ x: x + 0.4, z, ry: 0.25 }, () => {
+      // Sprint whiteboard. Its outer edge stays in front of the curved wall, so nothing cuts through the notes.
+      const board = { x: x + 0.4, z, ry: 0.25 };
+      board.z = Math.min(z, Math.sqrt((this.layout.outer - 0.52) ** 2 - (board.x + 0.75) ** 2) + 0.75 * Math.sin(board.ry));
+      b.at(board, () => {
         b.box(loft ? 'wood' : 'metal', loft ? WOOD : '#5c6a80', 1.5, 1.12, 0.05, { y: 1.28 }, 0.02);
         b.box('satin', loft ? '#ffffff' : '#101926', 1.4, 1.02, 0.01, { y: 1.28, z: -0.03 });
-        const notes = loft ? ['#f6cf5c', '#f09a7a', '#9cc3a0', '#9fbde6'] : ['#2fb7e8', '#ffb43c', '#38dca0', '#8d7bff'];
-        for (let c = 0; c < 4; c++) for (let k = 0; k < 3 - (c % 2); k++) {
-          b.box(loft ? 'matte' : 'glow', notes[(c + k) % 4], 0.22, 0.2, 0.006, { x: -0.5 + c * 0.33, y: 1.6 - k * 0.28, z: -0.04, rz: ((c * 7 + k * 3) % 5) * 0.03 - 0.06, gain: loft ? 1 : 0.7 });
-        }
         for (const s of [-1, 1]) b.cyl('metal', loft ? BRASS : '#8c97a8', 0.018, 0.018, 0.75, { x: s * 0.6, y: 0.37 }, 8);
       });
+      this.notes = new NoteBoard(kit.spec.name);
+      const face = new THREE.Mesh(
+        new THREE.PlaneGeometry(1.4, 1.02).rotateY(Math.PI).translate(0, 1.28, -0.037),
+        new THREE.MeshBasicMaterial({ map: this.notes.texture, color: new THREE.Color().setScalar(loft ? 0.94 : 1.05) }),
+      );
+      face.position.copy(toWorld(this.layout.theta, board.x, board.z));
+      face.rotation.y = this.layout.theta + board.ry;
+      this.wall.add(face);
     }
   }
 
-  /** New snapshot: refresh the wall display and the state of each monitor. */
+  /** New snapshot: refresh the walls, the trays, the learnings and the state of each monitor. */
   update(wing: Wing, agents: Map<string, Agent>): void {
     this.wing = wing;
     this.board.draw(wing);
+    this.notes?.draw(wing);
     for (const s of this.stations) s.running = agents.get(s.key)?.status === 'running';
+    this.fillRacks(wing);
+    this.fillTrays(agents);
+    this.stackBooks(wing.project.pending_learnings);
+  }
+
+  /** One row of lights per run. The newest runs are at the top of the two racks beside the display. */
+  private fillRacks(wing: Wing): void {
+    if (!this.leds) return;
+    const { spec } = this.kit;
+    const loft = spec.name === 'loft';
+    const units = this.leds.count / RACK_LEDS;
+    const runs = runHistory(wing).slice(0, units);
+    const key = runs.map((r) => `${r.id}${r.tone}`).join();
+    if (key === this.ledKey) return;
+    this.ledKey = key;
+    const colors = runColors(spec.name);
+    const idle = new THREE.Color(loft ? '#1d2630' : '#16304a');
+    // The racks are stored as left inner, left outer, right inner, right outer, with the lowest row first.
+    for (let i = 0; i < units; i++) {
+      const depth = Math.floor(i / (RACK_ROWS * 2));
+      const row = RACK_ROWS - 1 - (Math.floor(i / 2) % RACK_ROWS);
+      const first = (((i % 2) * 2 + depth) * RACK_ROWS + row) * RACK_LEDS;
+      const color = runs[i] ? this.kit.glow(colors[runs[i].tone], 0.9) : idle;
+      for (let c = 0; c < RACK_LEDS; c++) this.leds.setColorAt(first + c, color);
+    }
+    this.leds.instanceColor!.needsUpdate = true;
+  }
+
+  private fillTrays(agents: Map<string, Agent>): void {
+    // The most urgent task lies on top. A full tray shows the most urgent ones.
+    const stacks = this.stations.map((s) => (agents.get(s.key)?.queued ?? []).slice(0, TRAY_MAX).reverse());
+    const key = stacks.map((q) => q.map((t) => `${t.id}:${priorityRank(t)}`).join()).join('|');
+    if (key === this.trayKey) return;
+    this.trayKey = key;
+    const { sheet, mark, pitch } = this.trays;
+    const loft = this.kit.spec.name === 'loft';
+    const marks = PRIORITY_COLORS[this.kit.spec.name].map((c, i) => (loft ? new THREE.Color(c) : this.kit.glow(c, i === 3 ? 0.4 : 0.8)));
+    const sheets = (loft ? ['#ecd3a0', '#e4c88f', '#f0dbb0'] : ['#24506e', '#1f4763']).map((c) => new THREE.Color(c));
+    const m = new THREE.Matrix4();
+    const local = new THREE.Matrix4();
+    const slide = new THREE.Matrix4();
+    let n = 0;
+    stacks.forEach((stack, i) => stack.forEach((t, k) => {
+      const h = hash(t.id);
+      // The offset comes from the task, so a sheet lies still until its place in the stack changes.
+      local.makeRotationY(((h % 17) / 16 - 0.5) * 0.07).setPosition(TRAY.x + ((h % 7) / 6 - 0.5) * 0.012, TRAY.y + k * pitch, TRAY.z);
+      m.multiplyMatrices(this.stations[i].frame, local);
+      sheet.set(n, m, sheets[h % sheets.length]);
+      // Index tabs take turns from left to right, so each one stays visible.
+      if (loft) m.multiply(slide.makeTranslation(((k % 3) - 1) * 0.076, 0, 0));
+      mark.set(n++, m, marks[priorityRank(t)]);
+    }));
+    sheet.commit(n);
+    mark.commit(n);
+  }
+
+  private stackBooks(pending: number): void {
+    const n = THREE.MathUtils.clamp(Math.floor(pending || 0), 0, BOOKS_MAX);
+    if (!this.books || n === this.bookCount) return;
+    this.bookCount = n;
+    const { spec } = this.kit;
+    const { prop, at, cover, pitch } = this.books;
+    const palette = spec.name === 'loft' ? spec.accents[this.wing.kind].map((c) => new THREE.Color(c)) : [this.kit.glow(this.accent, 0.75)];
+    const local = new THREE.Matrix4();
+    for (let i = 0; i < n; i++) {
+      local.makeRotationY((((i * 7) % 5) / 4 - 0.5) * 0.14).setPosition(0, i * pitch, 0).premultiply(at);
+      prop.set(i, local, palette[i % palette.length], cover);
+    }
+    prop.commit(n);
   }
 
   redraw(): void {
     this.board.draw(this.wing, true);
+    this.notes?.draw(this.wing, true);
   }
 
   tick(dt: number, time: number, camera: THREE.Camera, seated: (key: string) => boolean): void {
@@ -410,6 +526,8 @@ export class WingView {
     this.wallHeight += (target - this.wallHeight) * Math.min(1, dt * 7);
     this.wall.scale.y = this.wallHeight;
     this.wall.visible = this.wallHeight > 0.03;
+    const near = camera.position.distanceTo(this.layout.center) < PROP_RANGE;
+    this.trays.sheet.group.visible = this.trays.mark.group.visible = this.books!.prop.group.visible = near;
     const { inner, outer, theta, origin, platform } = this.layout;
     this.anchor.copy(polar(theta, THREE.MathUtils.lerp((inner + outer) / 2, outer - 0.3, this.wallHeight), platform + THREE.MathUtils.lerp(2.1, 2.7, this.wallHeight))).add(origin);
 
@@ -438,17 +556,6 @@ export class WingView {
         s.maps[k].offset.y -= dt * 0.05 * s.on * (k ? 0.55 : 1);
       });
     });
-
-    if (this.leds && this.wall.visible && (this.ledClock += dt) > 0.14) {
-      this.ledClock = 0;
-      const c = new THREE.Color();
-      for (let k = 0; k < 26; k++) {
-        const i = Math.floor(Math.random() * this.leds.count);
-        const v = Math.random();
-        this.leds.setColorAt(i, c.set(v < 0.62 ? '#38ffb0' : v < 0.72 ? '#ffb43c' : v < 0.9 ? this.accent : '#16304a').multiplyScalar(this.kit.spec.glowGain * 0.9));
-      }
-      this.leds.instanceColor!.needsUpdate = true;
-    }
   }
 }
 

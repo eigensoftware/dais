@@ -1,11 +1,32 @@
 import * as THREE from 'three';
-import { bandTasks, type Wing } from '../model/company';
-import { roleName, sentence, words } from '../model/format';
+import { bandTasks, byPriority, type Wing } from '../model/company';
+import { clock, duration, hash, parseTs, roleName, sentence, words } from '../model/format';
 import { canvas, FONT, rng, toTexture } from './textures';
-import type { ThemeName } from '../types';
+import type { TaskItem, ThemeName } from '../types';
 
 const W = 1280;
 const H = 512;
+
+export type RunTone = 'good' | 'bad' | 'cap' | 'live';
+
+/** A capped or interrupted run stopped before its end. It is not a failure of the work. */
+export const runTone = (status: string): RunTone =>
+  (status === 'succeeded' || status === 'ok' ? 'good' : status === 'running' ? 'live' : status === 'failed' ? 'bad' : 'cap');
+
+/** The colors of a run, on the wall display and on the server racks. */
+export const runColors = (theme: ThemeName): Record<RunTone, string> => (theme === 'loft'
+  ? { good: '#4f9a5b', bad: '#cf4a32', cap: '#d79a2b', live: '#2b8aa3' }
+  : { good: '#36d08e', bad: '#ff6257', cap: '#ffb43c', live: '#3fc8f4' });
+
+/** Newest first, with the live runs in front. The server also puts a live run in `recent_runs`, but Demo mode does not. */
+export function runHistory(wing: Wing): { id: string; tone: RunTone }[] {
+  const { running, recent_runs } = wing.project;
+  const live = new Set(running.map((r) => r.run_id));
+  return [
+    ...running.map((r) => ({ id: `${r.run_id}`, tone: 'live' as const })),
+    ...recent_runs.filter((r) => r.id == null || !live.has(r.id)).map((r) => ({ id: `${r.id ?? r.started_at}`, tone: runTone(r.status) })),
+  ];
+}
 
 /**
  * The big display on the back wall of a wing. It draws the real board: counts, recent runs and
@@ -24,8 +45,13 @@ export class WallBoard {
 
   draw(wing: Wing, force = false): void {
     const p = wing.project;
+    const queued = bandTasks(p, 'QUEUED');
+    const archive = wing.kind === 'marketing' ? bandTasks(p, 'ARCHIVE') : [];
+    const runs = p.recent_runs.slice(0, 40);
+    // Everything that the layouts below draw, and nothing else.
+    const brief = (list: TaskItem[]) => [list.length, list.slice(0, 5 + p.running.length).map((t) => [t.id, t.title, t.status])];
     const sig = JSON.stringify([
-      Object.entries(p.tasks_by_status).map(([s, t]) => [s, t.length]), p.recent_runs.map((r) => [r.id, r.status]), p.running.map((r) => [r.agent, r.task_id]),
+      p.name, brief(wing.gates), brief(queued), brief(archive), p.running.map((r) => [r.agent, r.task_id]), runs.map((r) => [r.id, r.status, r.dur_min, r.started_at]),
     ]);
     if (sig === this.signature && !force) return;
     this.signature = sig;
@@ -58,7 +84,6 @@ export class WallBoard {
     g.fillStyle = this.accent;
     g.fillRect(44, 100, 84, 6);
 
-    const queued = bandTasks(p, 'QUEUED');
     const counts: [string, number, string][] = [
       ['Running', p.running.length, loft ? '#2f8a4c' : '#45e0a0'],
       ['Queued', queued.length, soft],
@@ -70,19 +95,17 @@ export class WallBoard {
       text(label, x, 116, 22, 500, soft);
     });
 
-    const runs = p.recent_runs.slice(0, 40);
-    const good = loft ? '#4f9a5b' : '#36d08e';
-    const bad = loft ? '#cf4a32' : '#ff6257';
-    const cap = loft ? '#d79a2b' : '#ffb43c';
-    const color = (s: string) => (s === 'succeeded' || s === 'ok' ? good : s === 'capped' ? cap : s === 'running' ? this.accent : bad);
+    const hues = runColors(this.theme);
+    const { good, cap } = hues;
+    const color = (s: string) => hues[runTone(s)];
 
     if (wing.kind === 'marketing') {
-      const hues = loft ? ['#cf5f3c', '#f0c987', '#5b7fae', '#8ba884', '#e7a48c'] : ['#ff6f91', '#7a5cff', '#ffb765', '#2fb7c9', '#4d5f86'];
-      const items = [...wing.gates, ...queued, ...bandTasks(p, 'ARCHIVE')].slice(0, 5);
+      const papers = loft ? ['#cf5f3c', '#f0c987', '#5b7fae', '#8ba884', '#e7a48c'] : ['#ff6f91', '#7a5cff', '#ffb765', '#2fb7c9', '#4d5f86'];
+      const items = [...wing.gates, ...queued, ...archive].slice(0, 5);
       items.forEach((t, i) => {
         const x = 44 + i * 242;
         const r = rng(t.id.length * 17 + i * 91);
-        card(x, 150, 222, 208, hues[i % hues.length]);
+        card(x, 150, 222, 208, papers[i % papers.length]);
         g.save();
         g.beginPath(); g.roundRect(x, 150, 222, 208, 14); g.clip();
         g.fillStyle = 'rgba(255,255,255,.28)';
@@ -95,20 +118,70 @@ export class WallBoard {
       });
       if (!items.length) text('The wall is empty. Add a task to begin.', 44, 260, 32, 500, soft);
     } else if (wing.kind === 'ops') {
-      const r = rng(p.name.length * 7);
-      ['Latency p95', 'Error rate', 'Throughput'].forEach((_, i) => {
+      const ended = runs.filter((r) => runTone(r.status) !== 'live');
+      const right = (s: string, x: number, y: number, size: number, weight = 500, c = ink) => {
+        g.textAlign = 'right';
+        text(s, x, y, size, weight, c);
+        g.textAlign = 'left';
+      };
+      const chart = (i: number, title: string, value: string) => {
         const x = 44 + i * 402;
         card(x, 150, 382, 196, panel);
-        g.strokeStyle = [this.accent, good, cap][i];
-        g.lineWidth = 6;
-        g.lineJoin = 'round';
-        g.beginPath();
-        for (let k = 0; k <= 22; k++) {
-          const y = 270 + Math.sin(k * 0.55 + i * 2) * 26 - r() * 34;
-          if (k) g.lineTo(x + 22 + k * 15.4, y); else g.moveTo(x + 22, y);
-        }
-        g.stroke();
+        text(title, x + 20, 186, 24, 600, soft);
+        right(value, x + 362, 187, 28, 680);
+        return x + 20;
+      };
+      const inner = 342;
+      const foot = 332;
+
+      // How long each run took, oldest first.
+      const timed = ended.filter((r) => r.dur_min != null).slice(0, 18).reverse();
+      const mins = timed.map((r) => r.dur_min!).sort((a, b) => a - b);
+      const span = (m: number) => (m < 1 ? '<1m' : duration(m * 60));
+      let x = chart(0, 'Run duration', mins.length ? `${span(median(mins))} median` : 'n/a');
+      const longest = Math.max(1, ...mins);
+      const step = inner / Math.max(8, timed.length);
+      timed.forEach((r, k) => {
+        const h = Math.max(4, (r.dur_min! / longest) * 98);
+        card(x + k * step, 304 - h, step - 6, h, color(r.status), 4);
       });
+      if (mins.length) {
+        text('Oldest to newest', x, foot, 20, 500, soft);
+        right(`${span(mins[mins.length - 1])} longest`, x + inner, foot, 20, 500, soft);
+      } else text('No finished runs yet', x, 262, 24, 500, soft);
+
+      // How the same runs ended.
+      const tally = (tone: RunTone) => ended.filter((r) => runTone(r.status) === tone).length;
+      x = chart(1, 'Outcomes', ended.length ? `${Math.round((tally('good') / ended.length) * 100)}% succeeded` : 'n/a');
+      ([['Succeeded', 'good'], ['Failed', 'bad'], ['Stopped', 'cap']] as const).forEach(([label, tone], k) => {
+        const y = 212 + k * 42;
+        const n = tally(tone);
+        text(label, x, y + 23, 22, 500, n ? ink : soft);
+        card(x + 122, y + 4, 176, 24, panel, 6);
+        if (n) card(x + 122, y + 4, Math.max(10, (176 * n) / ended.length), 24, hues[tone], 6);
+        right(String(n), x + inner, y + 24, 24, 680, n ? ink : soft);
+      });
+
+      // When the runs started. The axis ends at the newest run, so the picture changes only with the data.
+      const starts = runs.map((r) => parseTs(r.started_at)).filter((t): t is number => t !== null).sort((a, b) => a - b);
+      const [from, to] = [starts[0] ?? 0, starts[starts.length - 1] ?? 0];
+      x = chart(2, 'Throughput', !starts.length ? 'n/a' : `${starts.length} ${starts.length === 1 ? 'run' : 'runs'}${to > from ? ` in ${duration((to - from) / 1000)}` : ''}`);
+      const slots = new Array<number>(10).fill(0);
+      for (const t of starts) slots[to > from ? Math.min(9, Math.floor(((t - from) / (to - from)) * 10)) : 9]++;
+      const peak = Math.max(...slots);
+      slots.forEach((n, k) => {
+        const h = n ? (n / peak) * 80 : 3;
+        card(x + k * 34.2, 304 - h, 28, h, n ? this.accent : soft, Math.min(4, h / 2));
+        if (n) {
+          g.textAlign = 'center';
+          text(String(n), x + k * 34.2 + 14, 298 - h, 18, 600, soft);
+          g.textAlign = 'left';
+        }
+      });
+      if (starts.length) {
+        text(moment(from, to - from), x, foot, 20, 500, soft);
+        right(moment(to, to - from), x + inner, foot, 20, 500, soft);
+      }
       runStrip(runs, 384);
     } else if (wing.kind === 'support') {
       const items = [...wing.gates, ...queued].slice(0, 4);
@@ -147,6 +220,127 @@ export class WallBoard {
       if (!list.length) text('none yet', 190, y + 26, 22, 500, soft);
     }
   }
+}
+
+/** The middle value of a sorted list. */
+const median = (sorted: number[]) => (sorted[(sorted.length - 1) >> 1] + sorted[sorted.length >> 1]) / 2;
+
+/** The local time, or the date when the axis is longer than a day. */
+const moment = (t: number, span: number) =>
+  (span < 86_400_000 ? clock(new Date(t).toISOString(), false) : new Date(t).toLocaleDateString([], { month: 'short', day: 'numeric' }));
+
+const NOTES_W = 1024;
+const NOTES_H = 746;
+
+interface NoteColumn {
+  title: string;
+  tone: 'gate' | 'live' | 'queue' | 'wait';
+  tasks: TaskItem[];
+}
+
+/** The open tasks of a department, by what they wait for. */
+function openTasks(wing: Wing): NoteColumn[] {
+  const p = wing.project;
+  const busy = new Set(p.running.map((r) => r.task_id).filter(Boolean));
+  const bands = Object.keys(p.bands ?? {}).filter((b) => b !== 'ARCHIVE');
+  const out: Record<NoteColumn['tone'], TaskItem[]> = { gate: [], live: [], queue: [], wait: [] };
+  for (const band of bands) for (const t of bandTasks(p, band)) {
+    // A blocked task stays in the QUEUED band, but no agent can start it.
+    out[busy.has(t.id) ? 'live' : band === 'NEEDS YOU' ? 'gate' : band === 'QUEUED' && !t.blocked ? 'queue' : 'wait'].push(t);
+  }
+  return ([['Needs you', 'gate'], ['Running', 'live'], ['Queued', 'queue'], ['Waiting', 'wait']] as const)
+    .map(([title, tone]) => ({ title, tone, tasks: out[tone].sort(byPriority) }));
+}
+
+/** The sprint whiteboard of an engineering department: one note per open task. */
+export class NoteBoard {
+  readonly texture: THREE.CanvasTexture;
+  private g: CanvasRenderingContext2D;
+  private signature = '';
+
+  constructor(private theme: ThemeName) {
+    const [c, g] = canvas(NOTES_W, NOTES_H);
+    this.g = g;
+    this.texture = toTexture(c);
+  }
+
+  draw(wing: Wing, force = false): void {
+    const rows = 4;
+    const columns = openTasks(wing);
+    const sig = JSON.stringify(columns.map((c) => [c.tasks.length, c.tasks.slice(0, rows).map((t) => [t.id, t.title])]));
+    if (sig === this.signature && !force) return;
+    this.signature = sig;
+    const { g } = this;
+    const loft = this.theme === 'loft';
+    const paper = loft
+      ? { gate: '#f7c24a', live: '#9fd0a2', queue: '#9dbcec', wait: '#dfd8ca' }
+      : { gate: '#ffb43c', live: '#38dca0', queue: '#35c2f5', wait: '#75849c' };
+    const ink = loft ? '#33291f' : '#e9f2ff';
+    const soft = loft ? 'rgba(51,41,31,.6)' : 'rgba(200,220,245,.62)';
+    g.fillStyle = loft ? '#fffdf8' : '#0a131f';
+    g.fillRect(0, 0, NOTES_W, NOTES_H);
+    g.textBaseline = 'alphabetic';
+    const pitch = 246;
+    const w = 230;
+    const h = 134;
+    columns.forEach(({ title, tone, tasks }, i) => {
+      const x = 24 + i * pitch;
+      g.font = `660 28px ${FONT}`;
+      g.fillStyle = tasks.length ? ink : soft;
+      g.fillText(title, x, 52);
+      g.textAlign = 'right';
+      g.fillText(String(tasks.length), x + w, 52);
+      g.textAlign = 'left';
+      g.fillStyle = paper[tone];
+      g.fillRect(x, 66, w, 5);
+      tasks.slice(0, rows).forEach((t, k) => {
+        g.save();
+        g.translate(x + w / 2, 90 + k * 150 + h / 2);
+        // Paper notes hang a little askew. The angle comes from the task, so a note does not move.
+        if (loft) g.rotate((rng(hash(t.id))() - 0.5) * 0.05);
+        g.beginPath();
+        g.roundRect(-w / 2, -h / 2, w, h, loft ? 3 : 10);
+        g.globalAlpha = loft ? 1 : 0.2;
+        g.fillStyle = paper[tone];
+        g.fill();
+        g.globalAlpha = 1;
+        if (!loft) g.fillRect(-w / 2, -h / 2 + 10, 5, h - 20);
+        g.font = `560 25px ${FONT}`;
+        g.fillStyle = ink;
+        wrapText(g, t.title, w - 32, 4).forEach((line, n) => g.fillText(line, -w / 2 + 18, -h / 2 + 33 + n * 28));
+        g.restore();
+      });
+      if (tasks.length > rows) {
+        g.font = `560 24px ${FONT}`;
+        g.fillStyle = soft;
+        g.fillText(`${tasks.length - rows} more`, x, 720);
+      }
+    });
+    this.texture.needsUpdate = true;
+  }
+}
+
+/** Break a text into at most `max` lines. The last line gets an ellipsis when the text is longer. */
+function wrapText(g: CanvasRenderingContext2D, s: string, width: number, max: number): string[] {
+  const fits = (t: string) => g.measureText(t).width <= width;
+  const cut = (t: string) => {
+    let out = t;
+    while (out.length > 1 && !fits(`${out}…`)) out = out.slice(0, -1).trimEnd();
+    return `${out}…`;
+  };
+  const lines: string[] = [];
+  let line = '';
+  for (const word of s.split(/\s+/).filter(Boolean)) {
+    const next = line ? `${line} ${word}` : word;
+    if (line && !fits(next)) {
+      lines.push(line);
+      line = word;
+    } else line = next;
+  }
+  if (line) lines.push(line);
+  const shown = lines.slice(0, max).map((l) => (fits(l) ? l : cut(l)));
+  if (lines.length > max) shown[max - 1] = cut(lines[max - 1]);
+  return shown;
 }
 
 /** Department name, engraved along the front arc of the platform. */
