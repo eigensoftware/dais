@@ -1,6 +1,7 @@
 import type { DataSource, Edge, EdgesResponse, PendingApproval, RunDetail, RunItem, ShippedItem, TaskItem } from '../types';
 import { allTasks, bandOfState, bandTasks, companyOfProject, findTask, kindLabel, statusLabel, vetoOf, visitKey, type Agent, type Company, type CompanyGroup, type Wing } from '../model/company';
 import { age, clock, compact, modelName, money, parseTs, roleName, safeLink, sentence, words } from '../model/format';
+import { betsOf, gmWing, goalKey } from '../model/goal';
 import { metricsOf, metricsUpdated, queued, statsOf } from '../model/metrics';
 import type { Selection } from '../scene/world';
 import { quotaKey, quotaPanel } from './quotas';
@@ -8,7 +9,8 @@ import { isRefusal, openEdge, type StampDesk } from './actions';
 import { h, icon, liveSlot, toast } from './dom';
 import { feedRow, stepList, type FeedLog } from './feed';
 import { kpiGrid, opsRow } from './kpi';
-import { goalCard, MilestonePanel, milestoneRow } from './milestones';
+import { betSections, betSummary, goalCard, type GoalCardOptions } from './goals';
+import { MilestonePanel, milestoneRow } from './milestones';
 
 export interface InspectorHost {
   source(): DataSource;
@@ -40,6 +42,8 @@ export class Inspector {
   private runs = new Map<number, OpenRun>();
   private allSteps = false;
   private milestones: MilestonePanel | null = null;
+  /** The scorecard of a company shows all of its parts until the founder folds it. */
+  private goalOpen = true;
 
   constructor(private host: InspectorHost) {
     this.el.append(h('button', { class: 'icon-btn insp-close', type: 'button', 'aria-label': 'Close', onclick: () => host.select(null) }, icon('close')), this.body);
@@ -81,7 +85,7 @@ export class Inspector {
     // This panel holds a form, so it stays in the page and draws its own parts.
     if (s.type === 'gong' && this.milestones?.el.parentElement === this.body) return this.milestones.update();
     if (s.type === 'task') this.loadDetail(s.task, c);
-    const sig = JSON.stringify([s, this.dataFor(s, c), this.detail, [...this.runs], this.allSteps, Math.floor(Date.now() / 60_000)]);
+    const sig = JSON.stringify([s, this.dataFor(s, c), this.detail, [...this.runs], this.allSteps, this.goalOpen, Math.floor(Date.now() / 60_000)]);
     if (sig === this.signature) return;
     this.signature = sig;
     this.paint(() => {
@@ -103,21 +107,21 @@ export class Inspector {
 
   private dataFor(s: Selection, c: Company): unknown {
     if (s.type === 'agent') { const a = c.agents.get(s.key); return a && { ...a, run: a.run && { ...a.run, heartbeat_at: null } }; }
-    if (s.type === 'wing') { const w = c.wings.find((x) => x.name === s.project); return w && [w.project.tasks_by_status, w.agents.map((a) => [a.role, a.status, a.activity]), w.project.yolo, w.project.last_tick?.text, w.project.metrics, w.project.stats_today, w.project.in_quiet_hours]; }
+    if (s.type === 'wing') { const w = c.wings.find((x) => x.name === s.project); const g = w?.kind === 'gm' && companyOfProject(c, w.name); return w && [g && [goalKey(g), w.project.recent_runs], w.project.tasks_by_status, w.agents.map((a) => [a.role, a.status, a.activity]), w.project.yolo, w.project.last_tick?.text, w.project.metrics, w.project.stats_today, w.project.in_quiet_hours]; }
     if (s.type === 'gong') return null;
     if (s.type === 'coffee') return quotaKey(c.snapshot.t3_usage);
     if (s.type === 'shipped') return s.item;
     if (s.type === 'task') { const f = findTask(c, s.task); return f && [f.task, f.wing.project.yolo]; }
     if (s.type === 'company') {
       const g = c.companies.find((x) => x.name === s.company);
-      return g && [g.gates, g.approvals, g.wings.map((w) => [w.name, w.gates.length]), g.agents.map((a) => [a.key, a.status, a.activity, a.pendingApproval?.request_id]), g.wings.map((w) => [queued(w).length, w.project.metrics, w.project.stats_today]), g.goal && [g.goal.error, g.goal.objective, g.goal.kind, g.goal.bottleneck_label, g.goal.bets?.active.length], g.milestones.map((m) => [m.key, m.reached, m.progress]), this.host.log.events.find((e) => e.company === g.name)?.id];
+      return g && [g.gates, g.approvals, g.wings.map((w) => [w.name, w.gates.length]), g.agents.map((a) => [a.key, a.status, a.activity, a.pendingApproval?.request_id]), g.wings.map((w) => [queued(w).length, w.project.metrics, w.project.stats_today]), goalKey(g), g.milestones.map((m) => [m.key, m.reached, m.progress]), this.host.log.events.find((e) => e.company === g.name)?.id];
     }
     return [c.gates, c.approvals, c.founder];
   }
 
   private view(s: Selection, c: Company): Node[] {
     if (s.type === 'agent') { const a = c.agents.get(s.key); return a ? this.agent(a) : gone('This role is no longer on the floor.'); }
-    if (s.type === 'wing') { const w = c.wings.find((x) => x.name === s.project); return w ? this.wing(w) : gone('This department is no longer on the floor.'); }
+    if (s.type === 'wing') { const w = c.wings.find((x) => x.name === s.project); return w ? (w.kind === 'gm' ? this.command(w, c) : this.wing(w)) : gone('This department is no longer on the floor.'); }
     if (s.type === 'task') { const f = findTask(c, s.task); return f ? this.task(f.task, f.wing) : gone('This task is no longer on the board.'); }
     if (s.type === 'company') { const g = c.companies.find((x) => x.name === s.company); return g ? this.firm(g, c) : gone('This company is no longer on the campus.'); }
     if (s.type === 'gong') return [this.milestones!.el];
@@ -168,16 +172,63 @@ export class Inspector {
     const p = w.project;
     const bands: [string, TaskItem[]][] = [['Waiting for you', w.gates], ['Queue', bandTasks(p, 'QUEUED')], ['Parked', bandTasks(p, 'WAITING')]];
     return [
-      h('header', { class: 'insp-head' }, this.host.company()?.campus && this.crumb(w.company, { type: 'company', company: w.company }), h('h2', {}, w.name), h('p', { class: 'muted' }, kindLabel[w.kind]), p.stage_goal && h('p', { class: 'goal' }, p.stage_goal),
-        h('div', { class: 'chips' }, p.in_quiet_hours && h('span', { class: 'chip quiet', title: 'The scheduler starts no work in this time' }, p.quiet_hours ? `Quiet hours (${p.quiet_hours})` : 'Quiet hours'), p.yolo && h('span', { class: 'chip warn' }, 'Yolo mode is on'), p.pending_learnings > 0 && h('span', { class: 'chip quiet' }, `${p.pending_learnings} learnings to review`))),
+      this.wingHead(w),
       ...numbers([w]),
-      section('Team', w.agents.map((a) => h('button', { class: 'row', type: 'button', onclick: () => this.host.select({ type: 'agent', key: a.key }) },
-        h('span', { class: `dot ${a.status}` }), h('span', { class: 'row-main' }, h('b', {}, roleName(a.role)), h('small', {}, a.status === 'running' ? a.activity || 'Working' : statusLabel[a.status])), h('span', { class: 'row-side' }, modelName(a.model))))),
+      this.team(w),
       ...bands.filter(([, t]) => t.length).map(([label, t]) => section(label, t.map((x) => this.row(x)))),
       !allTasks(p).length && h('p', { class: 'empty' }, 'This board is empty. Add a task and the lead picks it up on the next tick.'),
-      h('button', { class: 'btn wide', type: 'button', onclick: () => this.host.addTask(w.name) }, icon('plus'), 'Add task'),
-      p.last_tick && h('p', { class: 'muted small' }, `Last tick: ${p.last_tick.text}`),
+      ...this.wingFoot(w),
     ].filter(Boolean) as Node[];
+  }
+
+  /** The general manager: the goal of the company first, then its bets, and then the parts that all departments have. */
+  private command(w: Wing, c: Company): Node[] {
+    const g = companyOfProject(c, w.name);
+    const open = (id: string) => this.host.select({ type: 'task', task: id });
+    const runs = w.project.recent_runs ?? [];
+    return [
+      this.wingHead(w),
+      g?.goal ? goalCard(g.goal, this.goalOptions(c)) : h('p', { class: 'empty' }, `${w.company} has no goal yet. Run “dais goal init” for this company to write a draft.`),
+      ...(g ? betSections(betsOf(g), g.goal, open) : []),
+      ...numbers([w]),
+      this.team(w),
+      section('Recent runs', runs.slice(0, 8).map((r) => this.runRow(r)), 'No runs yet.'),
+      ...this.wingFoot(w),
+    ].filter(Boolean) as Node[];
+  }
+
+  private goalOptions(c: Company): GoalCardOptions {
+    return { openTask: (id) => this.host.select({ type: 'task', task: id }), onBoard: (id) => !!findTask(c, id) };
+  }
+
+  /** The goal in the inspector of a company. Without a goal there is nothing to show. */
+  private firmGoal(g: CompanyGroup, c: Company): Node | null {
+    if (!g.goal) return null;
+    const gm = gmWing(g);
+    const o = this.goalOptions(c);
+    return goalCard(g.goal, {
+      ...o, fold: { open: this.goalOpen, toggle: () => { this.goalOpen = !this.goalOpen; this.refresh(); } },
+      more: [betSummary(betsOf(g), g.goal, o.openTask, gm && (() => this.host.select({ type: 'wing', project: gm.name })))],
+    });
+  }
+
+  private wingHead(w: Wing): Node {
+    const p = w.project;
+    return h('header', { class: 'insp-head' }, this.host.company()?.campus && this.crumb(w.company, { type: 'company', company: w.company }), h('h2', {}, w.name), h('p', { class: 'muted' }, kindLabel[w.kind]), p.stage_goal && h('p', { class: 'goal' }, p.stage_goal),
+        h('div', { class: 'chips' }, p.in_quiet_hours && h('span', { class: 'chip quiet', title: 'The scheduler starts no work in this time' }, p.quiet_hours ? `Quiet hours (${p.quiet_hours})` : 'Quiet hours'), p.yolo && h('span', { class: 'chip warn' }, 'Yolo mode is on'), p.pending_learnings > 0 && h('span', { class: 'chip quiet' }, `${p.pending_learnings} learnings to review`)));
+  }
+
+  private team(w: Wing): Node {
+    return section('Team', w.agents.map((a) => h('button', { class: 'row', type: 'button', onclick: () => this.host.select({ type: 'agent', key: a.key }) },
+        h('span', { class: `dot ${a.status}` }), h('span', { class: 'row-main' }, h('b', {}, roleName(a.role)), h('small', {}, a.status === 'running' ? a.activity || 'Working' : statusLabel[a.status])), h('span', { class: 'row-side' }, modelName(a.model)))));
+  }
+
+  private wingFoot(w: Wing): (Node | null)[] {
+    const tick = w.project.last_tick;
+    return [
+      h('button', { class: 'btn wide', type: 'button', onclick: () => this.host.addTask(w.name) }, icon('plus'), 'Add task'),
+      tick && h('p', { class: 'muted small' }, `Last tick: ${tick.text}`),
+    ];
   }
 
   private firm(g: CompanyGroup, c: Company): Node[] {
@@ -189,7 +240,7 @@ export class Inspector {
     return [
       h('header', { class: 'insp-head firm-title', style: { '--co': this.host.companyColor(g.name) } }, h('h2', {}, g.name), h('p', { class: 'muted' }, g.kindSummary),
         h('div', { class: 'chips' }, h('span', { class: `chip ${g.prosperity.level >= 2 ? 'good' : 'quiet'}`, title: `${g.prosperity.shipped} shipped tasks` }, g.prosperity.label), h('span', { class: `chip ${g.running ? 'good' : 'quiet'}` }, `${g.running} running`), g.gates.length > 0 && h('span', { class: 'chip warn' }, `${g.gates.length} need you`), h('span', { class: 'chip quiet' }, `${g.agents.length} agents`))),
-      g.goal && !g.goal.error && goalCard(g.goal),
+      this.firmGoal(g, c),
       milestoneRow(g, () => go({ type: 'gong' })),
       ...numbers(g.wings),
       g.gates.length > 0 && section('Waiting for you', [h('div', { class: 'cards' }, ...g.gates.map(({ task, project }) => this.gateCard(task, project)))]),

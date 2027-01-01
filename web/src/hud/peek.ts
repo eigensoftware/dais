@@ -7,7 +7,7 @@ import type { Selection } from '../scene/world';
 import type { MetricItem, ProjectStatsToday, ShippedItem } from '../types';
 import { h, icon } from './dom';
 import { bandStrip, kpiGrid } from './kpi';
-import { closest } from './milestones';
+import { closest, thresholds } from './milestones';
 
 /** Long enough that a pointer on its way across the map shows nothing. */
 const DELAY = 140;
@@ -125,7 +125,7 @@ export class Peek {
   }
 
   private gong(c: Company): (Node | null | false)[] {
-    const open = c.milestones.items.filter((m) => !m.reached);
+    const open = thresholds(c.milestones.items).filter((m) => !m.reached);
     const next = closest(open);
     const hide = this.host.neutral();
     const where = next && this.companyName(next.company, c);

@@ -243,6 +243,28 @@ export interface GoalBet {
   updated_at?: string | null;
 }
 
+/** A limit that the company must hold while it goes for the goal. Only a hard one stops the bets. */
+export interface GoalConstraint {
+  id: string;
+  label: string;
+  source?: string | null;
+  value: number | null;
+  max?: number | null;
+  min?: number | null;
+  unit?: string | null;
+  hard: boolean;
+  status: 'ok' | 'breached' | 'unmeasured' | (string & {});
+  observed_at?: string | null;
+}
+
+/** A founder decision that holds the goal back. */
+export interface GoalGate {
+  id: string;
+  project: string;
+  status: string;
+  title: string;
+}
+
 /** What the Goal Engine says about one company. With `error`, all other fields can be absent. */
 export interface GoalDiagnosis {
   company: string;
@@ -253,8 +275,11 @@ export interface GoalDiagnosis {
   objective?: { name: string; stage?: string | null; horizon?: string | null; current: number | null; target: number | null; progress_pct: number | null };
   kind?: 'goal_met' | 'bottleneck' | 'waiting_on_founder' | 'unmeasured' | 'constraint_breach' | (string & {});
   reason?: string;
+  bottleneck_stage?: string | null;
   bottleneck_label?: string | null;
+  waiting_on_founder?: GoalGate[];
   constraints_ok?: boolean;
+  constraints?: GoalConstraint[];
   stages?: GoalStage[];
   bets?: { active: GoalBet[]; waiting: GoalBet[]; recent_closed: GoalBet[] };
 }

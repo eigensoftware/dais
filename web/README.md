@@ -24,6 +24,7 @@ DAIS_URL=http://127.0.0.1:8791/<token> npm run dev     # dev server with the liv
 | `src/scene/grounds.ts` | The floor of a workspace with one company |
 | `src/scene/labels.ts`, `plates.ts` | The labels over the map: free places, pins and stat plates |
 | `src/audio` | Optional spatial Web Audio engine and synthesized voices (`M` to toggle, off by default) |
+| `src/hud/goals.ts`, `src/model/goal.ts` | The goal scorecard and the bets. They show in the inspector of a company and in the one of its general manager; the gong only links there |
 | `src/hud` | Top bar, Live ops drawer, inspector, dais triage (`J`/`K`), postcards (`P`), guarded actions, charts |
 
 The founder stands at the lectern on the central dais. The snapshot field `founder.name` sets the name.

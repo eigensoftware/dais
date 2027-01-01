@@ -1,4 +1,5 @@
-import type { GateStat, GoalDiagnosis, GoalStage, Machine, MachineEdge, MetricItem, MilestoneItem, RoleConfig, RunDetail, RunItem, RunStep, ShippedItem, TaskItem } from '../types';
+import type { GateStat, GoalBet, GoalConstraint, GoalDiagnosis, GoalStage, Machine, MachineEdge, MetricItem, MilestoneItem, RoleConfig, RunDetail, RunItem, RunStep, ShippedItem, TaskItem } from '../types';
+import { verdictOf } from '../model/goal';
 
 /** The demo portfolio: three fictional companies, six departments, thirteen roles. */
 
@@ -158,17 +159,27 @@ export interface DemoProject {
 export const gmMachine: Machine = {
   name: 'gm',
   states: {
-    proposed: { initial: true }, proposal_review: {}, active: {}, measuring: {}, verdict_review: {},
-    done: { terminal: true }, cancelled: { terminal: true },
+    proposed: { initial: true }, proposal_review: {}, active: { band: 'WAITING' }, measuring: { band: 'WAITING' }, scoring: {}, verdict_review: {},
+    deferred: { band: 'WAITING' }, done: { terminal: true }, cancelled: { terminal: true },
   },
   checks: [],
   edges: [
     E('proposed', 'proposal_review', 'gm', 'submit'),
     E('proposal_review', 'active', 'founder', 'approve', { guards: ['confirm'] }),
-    E('proposal_review', 'proposed', 'founder', 'request_changes'),
+    E('proposal_review', 'proposed', 'founder', 'request_changes', { guards: ['note'] }),
+    E('proposal_review', 'cancelled', 'founder', 'reject', { guards: ['confirm'] }),
+    E('proposal_review', 'deferred', 'founder', 'defer'),
     E('active', 'measuring', 'system', 'launched'),
-    E('measuring', 'verdict_review', 'gm', 'submit_verdict'),
+    E('active', 'measuring', 'founder', 'launch_now', { guards: ['note'] }),
+    E('active', 'cancelled', 'founder', 'stop', { guards: ['confirm'] }),
+    E('measuring', 'scoring', 'system', 'window_closed'),
+    E('measuring', 'scoring', 'founder', 'score_now', { guards: ['note'] }),
+    E('measuring', 'cancelled', 'founder', 'stop', { guards: ['confirm'] }),
+    E('scoring', 'verdict_review', 'gm', 'submit_verdict'),
+    E('verdict_review', 'done', 'founder', 'scale', { guards: ['confirm'] }),
     E('verdict_review', 'done', 'founder', 'close', { guards: ['confirm'] }),
+    E('verdict_review', 'measuring', 'founder', 'extend', { guards: ['note'] }),
+    E('deferred', 'proposed', 'founder', 'reopen', { guards: ['note'] }),
   ],
 };
 
@@ -326,6 +337,36 @@ export function buildProjects(now: number): DemoProject[] {
       ],
     },
     {
+      name: 'meridian-gm',
+      company: 'Meridian Capital',
+      kind: 'gm',
+      stage_goal: 'Grow net settlement volume to $100k/day through high-conviction bets',
+      metrics: [M('ad_spend', 'Ad Spend', '$0'), M('active_bets', 'Active Bets', '3')],
+      machine: gmMachine,
+      roles: { gm: { ...opus, access: 'draft', trigger: 'every:12h' } },
+      tasks: [
+        T('meridian-gm-1', 'Expand instant payouts to EU merchants', 'active', 'high', 2 * 1440, {
+          notes: 'Target stage: merchants on instant payouts. The plan has two tasks, in meridian-core and meridian-ops.',
+        }),
+        T('meridian-gm-2', 'Self-serve annual contract checkout', 'proposal_review', 'high', 95, {
+          notes: 'Merchants wait four days for a contract. A self-serve checkout removes that step. The plan needs no ad spend.',
+        }),
+        T('meridian-gm-3', 'Cut settlement retry latency below 200ms', 'deferred', 'medium', 4 * 1440),
+        T('meridian-gm-4', 'Guided setup for new merchants', 'measuring', 'high', 5 * 1440),
+        T('meridian-gm-5', 'One-click retry for a failed capture', 'verdict_review', 'high', 190, {
+          verdict: '{"verdict":"worked","summary":"Daily volume rose 11% in the window, and no other launch touched the metric."}',
+          notes: 'The window closed with 212 samples. The GM recommends to keep the change and to offer it in the API.',
+        }),
+        T('meridian-gm-6', 'Shorter application form', 'scoring', 'medium', 140),
+        T('meridian-gm-0', 'Prorate usage billing by the minute', 'done', 'medium', 9 * 1440, { verdict: '{"verdict":"worked","summary":"Invoice disputes fell by half."}' }),
+        T('meridian-gm-7', 'Weekly volume digest for merchants', 'done', 'medium', 16 * 1440, { verdict: '{"verdict":"flat","summary":"Merchants read the digest, but the volume did not move."}' }),
+        T('meridian-gm-8', 'Phone number as a required field', 'done', 'low', 23 * 1440, { verdict: '{"verdict":"hurt","summary":"Applications fell by 14%. The field is gone again."}' }),
+      ],
+      backlog: [
+        { status: 'proposed', title: 'Multi-currency treasury sweep experiment', priority: 'high' },
+      ],
+    },
+    {
       name: 'harbor-advisory',
       company: 'Harbor Counsel',
       stage_goal: 'Decision briefs for the portfolio with no automatic actions',
@@ -362,24 +403,6 @@ export function buildLargeProjects(now: number): DemoProject[] {
   const sundial = base.filter((p) => p.company === 'Sundial Studio');
   const meridian = base.filter((p) => p.company === 'Meridian Capital');
   const extraMeridian: DemoProject[] = [
-    {
-      name: 'meridian-gm',
-      company: 'Meridian Capital',
-      kind: 'gm',
-      stage_goal: 'Grow net settlement volume to $100k/day through high-conviction bets',
-      metrics: [M('net_volume', 'Net Volume', '$64.2k', '+18%', 'up', true), M('active_bets', 'Active Bets', '2')],
-      machine: gmMachine,
-      roles: { gm: { ...opus, access: 'draft', trigger: 'every:12h' } },
-      tasks: [
-        T('meridian-gm-1', 'Expand instant payouts to EU merchants', 'active', 'high', 22, { assignee: 'gm' }),
-        T('meridian-gm-2', 'Self-serve annual contract checkout', 'proposed', 'high', 48),
-        T('meridian-gm-3', 'Cut settlement retry latency below 200ms', 'proposed', 'medium', 120),
-        T('meridian-gm-0', 'Usage billing proration bet', 'done', 'medium', 900),
-      ],
-      backlog: [
-        { status: 'proposed', title: 'Multi-currency treasury sweep experiment', priority: 'high' },
-      ],
-    },
     {
       name: 'meridian-web',
       company: 'Meridian Capital',
@@ -669,52 +692,80 @@ export const openingMilestones: (Pick<MilestoneItem, 'company' | 'label' | 'op' 
   { company: 'Harbor Counsel', project: 'harbor-advisory', metric_key: 'portfolio_mrr', label: 'Portfolio revenue above $11k', op: '>=', target: 11_000, unit: '$', celebrated: 2.2 },
 ];
 
-/** The goals of the three companies, as the Goal Engine reports them. `read` gives the metric of a project as a number. */
-export function buildGoals(now: number, read: (project: string, key: string) => number | null): Record<string, GoalDiagnosis> {
+/** What the GM wrote into each bet of the demo: the stage that it must move, the metric, and the days of the measurement. */
+const BET_PLANS: Record<string, [target_stage: string, target_metric: string, window_days: number]> = {
+  'meridian-gm-0': ['volume_24h', 'meridian-core/volume_24h', 14],
+  'meridian-gm-1': ['instant_payouts', 'meridian-core/instant_payouts', 21],
+  'meridian-gm-2': ['merchants_live', 'meridian-core/merchants_live', 14],
+  'meridian-gm-3': ['volume_24h', 'meridian-core/volume_24h', 14],
+  'meridian-gm-4': ['merchants_live', 'meridian-core/merchants_live', 14],
+  'meridian-gm-5': ['volume_24h', 'meridian-core/volume_24h', 7],
+  'meridian-gm-6': ['merchants_applied', 'meridian-core/merchants_applied', 14],
+  'meridian-gm-7': ['volume_24h', 'meridian-core/volume_24h', 14],
+  'meridian-gm-8': ['merchants_applied', 'meridian-core/merchants_applied', 7],
+};
+
+/** The bets of a company are the tasks of its GM, sorted as the server sorts them. */
+function demoBets(projects: DemoProject[], company: string): NonNullable<GoalDiagnosis['bets']> {
+  const bets = projects.filter((p) => p.company === company && p.kind === 'gm').flatMap((p) => p.tasks.map((t): GoalBet => {
+    const [target_stage = null, target_metric = null, window_days = null] = BET_PLANS[t.id] ?? [];
+    return { id: t.id, project: p.name, title: t.title, status: t.status, target_stage, target_metric, window_days, verdict: verdictOf(t.verdict), updated_at: t.updated_at };
+  })).sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
+  const active = bets.filter((b) => ['active', 'measuring', 'scoring'].includes(b.status));
+  const waiting = bets.filter((b) => ['proposed', 'proposal_review', 'verdict_review', 'deferred'].includes(b.status));
+  return { active, waiting, recent_closed: bets.filter((b) => !active.includes(b) && !waiting.includes(b)).slice(0, 10) };
+}
+
+/**
+ * The goals, as the Goal Engine reports them. Sundial Studio has a goal and no GM, Meridian Capital has both, and
+ * Harbor Counsel has none. `read` gives the metric of a project as a number.
+ */
+export function buildGoals(now: number, projects: DemoProject[], read: (project: string, key: string) => number | null): Record<string, GoalDiagnosis> {
   const stage = (id: string, label: string, project: string, target: number, over: Partial<GoalStage> = {}): GoalStage => {
     const current = over.current !== undefined ? over.current : read(project, id);
     const progress = current === null ? 0 : Math.min(1, current / target);
-    return { id, label, kind: 'metric', source: `${project}/${id}`, current, target, direction: 'up', progress, status: progress >= 1 ? 'met' : 'in_progress', stale: false, observed_at: stamp(now - 12 * min), requires: [], wings: [project], ...over };
-  };
-  const goal = (company: string, slug: string, name: string, horizon: string, stages: GoalStage[], rest: Partial<GoalDiagnosis>): GoalDiagnosis => {
-    const end = stages[stages.length - 1];
     return {
-      company, slug, status: 'active', ts: stamp(now), constraints_ok: true, stages,
-      objective: { name, stage: end.id, horizon, current: end.current, target: end.target, progress_pct: Math.round((end.progress ?? 0) * 1000) / 10 }, ...rest,
+      id, label, kind: 'metric', source: `${project}/${id}`, current, target, direction: 'up', progress, status: current === null ? 'unmeasured' : progress >= 1 ? 'met' : 'in_progress',
+      stale: false, observed_at: current === null ? null : stamp(now - 12 * min), requires: [], wings: [project], ...over,
     };
   };
-  const bet = (id: string, project: string, title: string, status: string, target_stage: string, ageDays: number, verdict: string | null = null) => ({ id, project, title, status, target_stage, target_metric: target_stage, window_days: 14, verdict, updated_at: stamp(now - ageDays * 1440 * min) });
-  return {
+  const limit = (id: string, label: string, project: string, hard: boolean, over: Pick<GoalConstraint, 'min' | 'max' | 'unit'>): GoalConstraint => {
+    const value = read(project, id);
+    const ok = value === null || (value <= (over.max ?? Infinity) && value >= (over.min ?? -Infinity));
+    return { id, label, source: `${project}/${id}`, value, hard, status: value === null ? 'unmeasured' : ok ? 'ok' : 'breached', observed_at: stamp(now - 12 * min), ...over };
+  };
+  const goal = (company: string, slug: string, name: string, horizon: string, stages: GoalStage[], constraints: GoalConstraint[], rest: Partial<GoalDiagnosis>): GoalDiagnosis => {
+    const end = stages[stages.length - 1];
+    const first = stages.find((s) => s.status !== 'met');
+    // A decision at the GM holds the whole goal.
+    const gates = projects.filter((p) => p.company === company && p.kind === 'gm')
+      .flatMap((p) => p.tasks.filter((t) => ['proposal_review', 'verdict_review'].includes(t.status)).map((t) => ({ id: t.id, project: p.name, title: t.title, status: t.status })));
+    return {
+      company, slug, status: 'active', ts: stamp(now), constraints_ok: true, stages, constraints, bets: demoBets(projects, company),
+      objective: { name, stage: end.id, horizon, current: end.current, target: end.target, progress_pct: Math.round((end.progress ?? 0) * 1000) / 10 },
+      kind: 'bottleneck', bottleneck_stage: first?.id ?? null, bottleneck_label: first?.label ?? null, waiting_on_founder: gates, ...rest,
+      ...(gates.length ? { kind: 'waiting_on_founder', reason: `${gates[0].title} waits for a decision.` } : {}),
+    };
+  };
+  const all = {
     'sundial-studio': goal('Sundial Studio', 'sundial-studio', 'Reach $10,000 in monthly revenue', 'This quarter', [
       stage('active_users', 'Active users', 'sundial-app', 1200),
       stage('trial_to_pro', 'Trials that become paid', 'sundial-growth', 9, { requires: ['active_users'] }),
       stage('mrr', 'Monthly revenue', 'sundial-growth', 10_000, { requires: ['trial_to_pro'] }),
-    ], {
-      kind: 'bottleneck', reason: 'Enough people arrive, but too few trials become paid.', bottleneck_label: 'Trials that become paid',
-      bets: {
-        active: [bet('sundial-growth-b2', 'sundial-growth', 'Show the sync benchmark on day three of the trial', 'measuring', 'trial_to_pro', 4), bet('sundial-app-b1', 'sundial-app', 'Import from two other apps', 'active', 'trial_to_pro', 2)],
-        waiting: [],
-        recent_closed: [bet('sundial-growth-b1', 'sundial-growth', 'Shorter onboarding email', 'done', 'trial_to_pro', 12, 'worked')],
-      },
-    }),
+    ], [
+      limit('open_tickets', 'Open support tickets', 'sundial-care', true, { max: 25 }),
+      limit('crash_free', 'Sessions without a crash', 'sundial-app', false, { min: 99.9, unit: '%' }),
+    ], { reason: 'Enough people arrive, but too few trials become paid.' }),
     'meridian-capital': goal('Meridian Capital', 'meridian-capital', 'Reach $100k in daily settlement volume', 'Two quarters', [
-      stage('volume_24h', 'Daily settlement volume', 'meridian-core', 100_000),
-      stage('uptime_30d', 'Uptime in 30 days', 'meridian-ops', 99.99),
-    ], {
-      kind: 'bottleneck', reason: 'Settlement volume is climbing toward the daily goal.', bottleneck_label: 'Daily settlement volume',
-      objective: { name: 'Reach $100k in daily settlement volume', stage: 'volume_24h', horizon: 'Two quarters', current: read('meridian-core', 'volume_24h'), target: 100_000, progress_pct: Math.round(((read('meridian-core', 'volume_24h') ?? 0) / 100_000) * 1000) / 10 },
-      bets: { active: [], waiting: [bet('meridian-core-b1', 'meridian-core', 'Prorate seats by the minute', 'proposal_review', 'volume_24h', 2)], recent_closed: [] },
-    }),
-    'harbor-counsel': goal('Harbor Counsel', 'harbor-counsel', 'Hold 24 months of runway across the portfolio', 'This year', [
-      stage('runway', 'Months of runway', 'harbor-advisory', 24),
-      stage('portfolio_mrr', 'Portfolio revenue above $11k', 'harbor-advisory', 11_000, { requires: ['runway'] }),
-    ], {
-      kind: 'goal_met', reason: 'The objective is met and all constraints hold.', bottleneck_label: null,
-      bets: {
-        active: [bet('harbor-advisory-b3', 'harbor-advisory', 'Move both products to annual plans', 'active', 'portfolio_mrr', 6)],
-        waiting: [bet('harbor-advisory-b4', 'harbor-advisory', 'Raise the team price by 10%', 'proposal_review', 'portfolio_mrr', 1)],
-        recent_closed: [bet('harbor-advisory-b1', 'harbor-advisory', 'One page for each brief', 'done', 'portfolio_mrr', 16, 'worked')],
-      },
-    }),
+      stage('merchants_applied', 'Merchants that apply each week', 'meridian-core', 40, { current: 42 }),
+      stage('merchants_live', 'Merchants that go live', 'meridian-core', 30, { current: 17, requires: ['merchants_applied'] }),
+      stage('referrals', 'Partner referrals each month', 'meridian-core', 10, { current: 6, status: 'stale', stale: true, observed_at: stamp(now - 9 * 1440 * min) }),
+      stage('instant_payouts', 'Merchants on instant payouts', 'meridian-core', 12, { requires: ['merchants_live'] }),
+      stage('volume_24h', 'Daily settlement volume', 'meridian-core', 100_000, { requires: ['merchants_live'] }),
+    ], [
+      limit('ad_spend', 'Ad spend cap', 'meridian-gm', true, { max: 100, unit: '$' }),
+      limit('uptime_30d', 'Uptime in 30 days', 'meridian-ops', false, { min: 99.9, unit: '%' }),
+    ], { reason: 'Merchants apply, but too few of them go live.' }),
   };
+  return Object.fromEntries(Object.entries(all).filter(([, g]) => projects.some((p) => p.company === g.company)));
 }
