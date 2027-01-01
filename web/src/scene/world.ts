@@ -3,6 +3,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { celebrationsOf, type CelebrationReason } from '../model/celebration';
 import { escalationTags, isCalled, silentMinutes, vetoOf, type Agent, type Company, type Transition, type Wing } from '../model/company';
 import { modelName, parseTs, roleName, sentence } from '../model/format';
 import { isFounderDecision, type Moment } from '../model/moments';
@@ -202,6 +203,7 @@ export class World implements Stage {
     }
     this.playRuns(moments);
     this.launch?.sync(company, moments, false);
+    for (const [name, reason] of celebrationsOf(company, moments)) this.campus?.celebrate(name, reason);
     if (!this.reduced.matches && moments.some((m) => m.kind === 'tick')) this.grounds?.beat();
   }
 
@@ -218,12 +220,22 @@ export class World implements Stage {
     return this.errands?.test(count) ?? null;
   }
 
+  /**
+   * For the debug console and the preview button: the monument of a company celebrates once. The board does not change.
+   * Returns the company, or null when it has no monument: a workspace with one company has the founder in the middle.
+   */
+  testCelebrate(company?: string, reason?: CelebrationReason): string | null {
+    const names = this.companyNames();
+    const who = company ? names.find((n) => n.toLowerCase() === company.toLowerCase()) : names[0];
+    return who && this.campus?.celebrate(who, reason) ? who : null;
+  }
+
   // ------------------------------------------------------------------ the gong
   /** Somebody from this company walks to the gong and rings it. `onStrike` runs when the mallet hits. */
   ringGong(company: string, label: string, onStrike: () => void): void {
     if (!this.gong) return onStrike();
     this.gong.strike(company, label, () => {
-      this.campus?.celebrate(company);
+      this.campus?.cheer(company);
       onStrike();
     });
   }
@@ -625,7 +637,7 @@ export class World implements Stage {
     this.extras.clear();
     this.launch = new LaunchDay(this.kit, {
       characters: this.characters, idle: this.idle, layout, colors,
-      celebrate: (name) => this.campus?.celebrate(name), sparkle: () => this.quality > 0,
+      cheer: (name) => this.campus?.cheer(name), sparkle: () => this.quality > 0,
     });
     const seats = new Map(layout.wings.flatMap((w) => w.stations.map((s) => [s.key, s] as const)));
     this.threads = new Threads(this.kit, ({ key, seat }) => { const s = seats.get(key); return (seat ? s?.overflow[seat - 1] : s?.spot) ?? null; });
@@ -1198,6 +1210,7 @@ export class World implements Stage {
     founder.tick(dt, this.time, calm);
     if (this.campus) {
       this.campus.highlighted = h?.type === 'company' ? h.company : s?.type === 'company' ? s.company : null;
+      this.campus.calm = calm;
       this.campus.face(this.rig.camera);
     }
     this.dais!.hovered = h?.type === 'task' ? h.task : s?.type === 'task' ? s.task : null;

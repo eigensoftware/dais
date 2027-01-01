@@ -28,7 +28,8 @@ export interface Drift {
   period: number;
 }
 
-const HOME_AZIMUTH = -0.36;
+/** Where the camera stands for the overview. */
+export const HOME_AZIMUTH = -0.36;
 /** How close the wheel can go. A shot that is closer lowers the limit until the next flight ends. */
 const CLOSEST = 5;
 

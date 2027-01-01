@@ -1,4 +1,5 @@
 import type { CompanyBranding, GateStat, GoalBet, GoalConstraint, GoalDiagnosis, GoalStage, Machine, MachineEdge, MetricItem, MilestoneItem, RoleConfig, RunDetail, RunItem, RunStep, ShippedItem, TaskItem } from '../types';
+import { EMBLEMS } from '../model/emblem';
 import { verdictOf } from '../model/goal';
 
 /** The demo portfolio: three fictional companies, six departments, thirteen roles. */
@@ -524,6 +525,17 @@ export function buildAtriumProjects(now: number): DemoProject[] {
       const project = p.name.replace(/^[^-]+/, prefix);
       return { ...p, name: project, company: name, tasks: p.tasks.map((t) => ({ ...t, id: t.id.replace(p.name, project) })) };
     });
+  });
+}
+
+/** One small company for each monument, with the same department (`?demo=emblems`). */
+export const emblemCompanies: { name: string; look: CompanyBranding }[] = EMBLEMS.map((emblem) => ({ name: `${emblem[0].toUpperCase()}${emblem.slice(1)} Works`, look: { emblem } }));
+
+export function buildEmblemProjects(now: number): DemoProject[] {
+  return emblemCompanies.map(({ name, look }): DemoProject => {
+    const p = buildProjects(now).find((x) => x.name === 'sundial-app')!;
+    const project = `${look.emblem}-app`;
+    return { ...p, name: project, company: name, tasks: p.tasks.map((t) => ({ ...t, id: t.id.replace(p.name, project), blocked_on: t.blocked_on?.replace(p.name, project) ?? t.blocked_on })) };
   });
 }
 
