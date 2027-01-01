@@ -4,7 +4,7 @@ import { Batch } from './batch';
 import type { Character, Mode } from './character';
 import { PROP_LAYER } from './furniture';
 import type { Kit } from './kit';
-import { BRIDGE_WIDTH, DAIS_RADIUS, HUB_RADIUS, polar, RING_RADIUS, TERRACE, WAIT_RADIUS, type Layout, type Spot } from './layout';
+import { BRIDGE_WIDTH, DAIS_RADIUS, footprint, HUB_RADIUS, polar, RING_RADIUS, TERRACE, WAIT_RADIUS, type Layout, type Spot } from './layout';
 import { rng } from './textures';
 
 /**
@@ -90,13 +90,16 @@ function blocks(l: Layout): Block[] {
     return out;
   }
   for (const p of l.pads) for (const s of p.rail) path('launch pad path', s);
+  const atrium = l.decks[0]?.atrium;
+  for (const p of atrium?.pods ?? []) for (const { at, r } of footprint(p)) dot('courtyard', at.x, at.z, r);
+  for (const t of atrium?.trees ?? []) { const p = polar(t.theta, t.r); dot('tree', p.x, p.z, t.room); }
   for (const w of l.wings) {
     for (let i = -1; i <= 1; i++) { const p = polar(w.theta + i * 0.3, WAIT_RADIUS); dot('envoy', p.x, p.z, BODY); }
     for (let r = w.inner + 0.3; r < w.inner + 3; r += 0.6) {
       const n = Math.ceil((w.span * r) / 0.6);
       for (let i = 0; i <= n; i++) { const p = polar(w.theta + w.span * (i / n - 0.5), r); dot('department', p.x, p.z, 0.3); }
     }
-    for (const s of [-1, 1]) { const p = polar(w.theta + s * (w.span / 2 + 0.03), w.inner - 0.2); dot('plant', p.x, p.z, 0.4); }
+    if (!atrium) for (const s of [-1, 1]) { const p = polar(w.theta + s * (w.span / 2 + 0.03), w.inner - 0.2); dot('plant', p.x, p.z, 0.4); }
   }
   // A single deck has many departments, and only the ones at the front can be near.
   return out.filter((b) => b.what === 'dais' || Math.max(b.a.z, b.b.z) > 1.5);
