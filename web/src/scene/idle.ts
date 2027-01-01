@@ -1,7 +1,7 @@
 import type { Agent, WingKind } from '../model/company';
 import { hash } from '../model/format';
 import type { Character, Mode } from './character';
-import { FRONT_PAD, gardenIdleAngles, PLAZA_RING, polar, toWorld, type DeckLayout, type Layout, type Spot, type WingLayout } from './layout';
+import { FRONT_PAD, gardenIdleAngles, polar, toPlaza, toWorld, type DeckLayout, type Layout, type Spot, type WingLayout } from './layout';
 import { rng } from './textures';
 
 /** What people do when they have no work: the places for it, and who goes where and when. */
@@ -107,9 +107,7 @@ export function atriumSpots(d: DeckLayout): IdleSpot[] {
 /** The places on a company deck outside the departments. */
 export function deckSpots(d: DeckLayout): IdleSpot[] {
   const fits = (_: Agent, company: string) => company === d.company;
-  const on = (a: number, r: number, yaw: number): Spot => ({
-    pos: polar(a, r).add(d.origin), yaw, sit: false, theta: a, ring: d.ring, exit: [polar(a, PLAZA_RING).add(d.origin)],
-  });
+  const on = (a: number, r: number, yaw: number, exit = [polar(a, d.ring.r).add(d.origin)]): Spot => ({ pos: polar(a, r).add(d.origin), yaw, sit: false, theta: a, ring: d.ring, exit });
   const id = (zone: Zone, i: number) => `${zone}:${d.company}:${i}`;
   const door = d.theta + Math.PI;
   // Two pairs between the monument and the walkway, clear of the bridge.
@@ -120,7 +118,7 @@ export function deckSpots(d: DeckLayout): IdleSpot[] {
     id: id('pocket', i), mode: spot.sit ? 'sit' : 'mug', zone: 'pocket', mate: i < 2 ? id('pocket', i ^ 1) : undefined, fits, spot,
   }));
   const garden = gardenIdleAngles(d).map((a, i): IdleSpot => ({
-    id: id('garden', i), mode: 'stretch', zone: 'garden', fits, spot: on(a, d.inner + 0.5, a + Math.PI),
+    id: id('garden', i), mode: 'stretch', zone: 'garden', fits, spot: on(a, d.inner + 0.5, a + Math.PI, toPlaza(d.ring, a)),
   }));
   return [...plaza, ...pocket, ...atriumSpots(d), ...garden];
 }

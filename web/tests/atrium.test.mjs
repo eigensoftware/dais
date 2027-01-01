@@ -85,19 +85,29 @@ const nearest = (p, lines) => Math.min(...lines.flatMap((l) => l.slice(1).map((q
 describe('the courtyard themes', () => {
   const decks = [];
   before(() => {
-    for (const campus of [true, false]) for (const gm of [true, false]) for (let outer = 4; outer <= 8; outer++) {
+    for (const campus of [true, false]) for (const gm of [true, false]) for (let outer = 1; outer <= 8; outer++) {
       const plan = layout.buildLayout(build({ outer, gm, campus }), PLATFORM);
       if (plan.decks[0].atrium) decks.push({ label: `campus=${campus} gm=${gm} outer=${outer}`, deck: plan.decks[0], pads: plan.pads });
     }
-    assert.ok(decks.length >= 12);
+    assert.ok(decks.length >= 20);
   });
 
-  it('keeps the pieces in the planter wedges and the posts off every path', () => {
+  /** The round floors below all pieces and trees of a court. */
+  const floors = (a) => [
+    ...a.pods.map((p, i) => ({ name: `${p.kind} ${i}`, kind: p.kind, discs: layout.footprint(p) })),
+    ...a.trees.map((t, i) => ({ name: `tree ${i}`, kind: 'tree', discs: [{ at: layout.polar(t.theta, t.r), r: t.room }] })),
+  ];
+
+  it('keeps the pieces, the trees and the posts off every path', () => {
     for (const { label, deck, pads } of decks) {
       const lines = ways(deck, pads);
-      for (const pod of deck.atrium.pods.filter((p) => p.kind === 'planter')) {
-        const d = nearest(layout.polar(pod.theta, pod.r), lines);
-        assert.ok(d >= pod.room + layout.WALKER - 0.011, `${label}: a path is ${d.toFixed(2)} from a piece with radius ${pod.room.toFixed(2)}`);
+      for (const { name, kind, discs } of floors(deck.atrium)) {
+        // The seats of a huddle are inside it, and `layout.test.mjs` checks the paths of all others.
+        if (kind === 'huddle') continue;
+        for (const { at, r } of discs) {
+          const d = nearest(at, lines);
+          assert.ok(d >= r + layout.WALKER - 1e-6, `${label}: a path is ${d.toFixed(2)} from ${name} with radius ${r.toFixed(2)}`);
+        }
       }
       assert.equal(deck.atrium.posts.length % 2, 0);
       for (const post of deck.atrium.posts) {
@@ -107,16 +117,54 @@ describe('the courtyard themes', () => {
     }
   });
 
-  it('keeps the pods, their pieces and the walls of the departments apart', () => {
+  it('keeps the pieces apart, and between the plaza and the promenade', () => {
     for (const { label, deck } of decks) {
-      const { pods } = deck.atrium;
-      pods.forEach((p, i) => {
-        assert.ok(p.r + p.room <= deck.inner + 1e-6, `${label}: pod ${i} reaches into a department`);
-        for (const q of pods.slice(i + 1)) {
-          const gap = layout.polar(p.theta, p.r).distanceTo(layout.polar(q.theta, q.r)) - p.room - q.room;
-          assert.ok(gap >= 0, `${label}: pods overlap by ${(-gap).toFixed(2)}`);
+      const list = floors(deck.atrium);
+      list.forEach((p, i) => {
+        for (const { at, r } of p.discs) {
+          assert.ok(at.length() + r <= deck.atrium.promenade.r - layout.PROMENADE.half + 1e-6, `${label}: ${p.name} reaches into the promenade`);
+          assert.ok(at.length() - r >= deck.ring.r + 0.45, `${label}: ${p.name} reaches into the plaza`);
+          for (const q of list.slice(i + 1)) for (const o of q.discs) {
+            const gap = at.distanceTo(o.at) - r - o.r;
+            assert.ok(gap >= 0, `${label}: ${p.name} and ${q.name} overlap by ${(-gap).toFixed(2)}`);
+          }
         }
       });
+    }
+  });
+
+  it('gives a large court a long piece, two huddles and two to four trees', () => {
+    for (const { label, deck, pads } of decks) {
+      const { pods, trees, walkways } = deck.atrium;
+      assert.equal(walkways.length, 2, label);
+      assert.ok(trees.length <= 4, label);
+      if (pads.length < 2) continue;
+      const count = (kind) => pods.filter((p) => p.kind === kind).length;
+      assert.equal(count('feature'), 1, label);
+      assert.ok(count('huddle') >= 2 && count('planter') >= 1, label);
+      assert.ok(trees.length >= 2, `${label}: ${trees.length} trees`);
+    }
+  });
+
+  it('keeps the trees out of the view of the monument, the command table and the signs', () => {
+    for (const { label, deck, pads } of decks) {
+      if (pads.length < 2) continue;
+      // The camera of `World.shotOf` for a company.
+      const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+      const azimuth = -0.36 + Math.max(-0.95, Math.min(0.95, wrap(deck.theta + Math.PI + 0.36)));
+      const eye = layout.polar(azimuth, Math.sin(0.92) * deck.radius * 3.35).add(layout.polar(deck.theta, 0.6)).setY(Math.cos(0.92) * deck.radius * 3.35);
+      const targets = [
+        ['monument', layout.polar(0, 0, 0.4)],
+        ...(deck.gm ? [['command table', layout.polar(deck.gm.theta, deck.gm.outer - 1.4, 0.7)]] : []),
+        ...deck.wings.filter((w) => !w.courtyard).map((w) => [w.name, layout.polar(w.theta, w.inner + 0.7, 0.12)]),
+      ];
+      for (const [what, at] of targets) for (const t of deck.atrium.trees) for (const y of [0.4, 0.8, 1.2]) {
+        const crown = layout.polar(t.theta, t.r, y);
+        const ray = at.clone().sub(eye);
+        const k = Math.min(1, crown.clone().sub(eye).dot(ray) / ray.lengthSq());
+        const d = crown.distanceTo(eye.clone().addScaledVector(ray, k));
+        assert.ok(d > 0.4, `${label}: a tree hides the ${what} (${d.toFixed(2)})`);
+      }
     }
   });
 
@@ -127,8 +175,10 @@ describe('the courtyard themes', () => {
       atrium.atriumScenery(b, kitOf(look), d, '#48c8f7', 17, pads.length > 1 ? d.theta + Math.PI : 0);
       const name = `${theme} ${look} ${label}`;
       const solid = [
-        ...d.atrium.pods.map((p) => ({ at: layout.polar(p.theta, p.r), r: p.kind === 'planter' ? Math.max(p.room, layout.PLANTER_CLEAR - 0.1) : p.room })),
-        ...d.atrium.posts.map((p) => ({ at: layout.toWorld(p.theta, p.x, p.r), r: layout.POST_RADIUS + 0.03 })),
+        ...d.atrium.pods.flatMap((p) => layout.footprint(p).map(({ at, r }) => ({ at, r: p.kind === 'planter' ? Math.max(r, layout.PLANTER_CLEAR - 0.1) : r, top: 1.06 }))),
+        // The leaves of a low plant may lean out a little more than its floor.
+        ...d.atrium.trees.map((t) => ({ at: layout.polar(t.theta, t.r), r: t.room + 0.12, top: theme === 'golf' ? 1.5 : 1.06 })),
+        ...d.atrium.posts.map((p) => ({ at: layout.toWorld(p.theta, p.x, p.r), r: layout.POST_RADIUS + 0.03, top: 1.06 })),
       ];
       let facing = 0;
       for (const geo of b.geometries().values()) {
@@ -137,9 +187,8 @@ describe('the courtyard themes', () => {
         for (let i = 0; i < pos.count; i++) {
           const [x, y, z] = at(i);
           if (!Number.isFinite(x + y + z)) assert.fail(`${name}: a broken vertex`);
-          if (y >= 1.06) assert.fail(`${name}: ${y.toFixed(2)} is too high for the view`);
           // A seat may stand out past the round carpet, and the leaves of the plain planter lean over its edge.
-          if (y >= grounds.WAVE_Y && !solid.some((s) => Math.hypot(x - s.at.x, z - s.at.z) <= s.r + 0.1)) assert.fail(`${name}: ${y.toFixed(3)} high at ${x.toFixed(2)}, ${z.toFixed(2)}`);
+          if (y >= grounds.WAVE_Y && !solid.some((s) => y < s.top && Math.hypot(x - s.at.x, z - s.at.z) <= s.r + 0.1)) assert.fail(`${name}: ${y.toFixed(3)} high at ${x.toFixed(2)}, ${z.toFixed(2)}`);
         }
         for (let i = 0; i < pos.count; i += 3) {
           const [[ax, , az], [bx, , bz], [cx, , cz]] = [at(i), at(i + 1), at(i + 2)];

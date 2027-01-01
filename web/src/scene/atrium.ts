@@ -3,19 +3,21 @@ import type { AtriumTheme } from '../model/emblem';
 import { Batch, sector, type MatKey } from './batch';
 import { BRASS, leafShape, mug, roundTable, SEAT_HEIGHT, shade, TITAN, WALNUT, WOOD } from './furniture';
 import type { Kit } from './kit';
-import { HUDDLE_RADIUS, polar, type AtriumLayout, type AtriumPod, type DeckLayout } from './layout';
+import { HUDDLE_RADIUS, polar, PROMENADE, type AtriumLayout, type AtriumPod, type DeckLayout } from './layout';
 import { rng } from './textures';
 
 /**
- * The courtyard between the monument and the departments of a large deck. The layout says where the walkways, the
- * pods and the posts are, and a theme says what they look like: a golf course, a marble court, a celestial floor, or
- * the plain atrium. People walk at y = 0, so everything on a path is flat. Only a pod or a post stands up.
+ * The courtyard between the monument and the departments of a large deck. The layout says where the promenade, the
+ * crossings, the pods, the trees and the posts are, and a theme says what they look like: a golf course, a marble court, a celestial floor, or
+ * the plain atrium. People walk at y = 0, so everything on a path is flat. Only a pod, a tree or a post stands up.
  */
 
 /** Floor layers: above the mirror of the dark theme (0.012) and below the wave of light (`WAVE_Y`). */
 const Y = { base: 0.014, path: 0.0165, line: 0.019 };
 /** Half of the opening for the runner to the bridge. */
 const GAP = 0.92;
+/** Half of the same opening in the promenade, which goes up to the edge of the runner. */
+const GATE = { loft: 0.66, obsidian: 0.77 };
 const TAU = Math.PI * 2;
 
 interface Court {
@@ -27,7 +29,7 @@ interface Court {
   seed: number;
   inward: number;
   loft: boolean;
-  /** The free floor between the plaza walkway and the departments. */
+  /** The free floor between the plaza walkway and the promenade. */
   r0: number;
   r1: number;
   /** Slabs or mown cells around the court. */
@@ -39,21 +41,20 @@ const STEPS = 4;
 
 type Radius = (u: number) => number;
 
-/** The angle at `u`, from one side of the bridge runner (0) all the way round to the other side (1). The opening has parallel sides. */
-function angleAt(c: Pick<Court, 'inward'>, r: number, u: number): number {
-  const cut = Math.asin(Math.min(1, GAP / r));
+/** The angle at `u`, from one side of the front opening (0) all the way round to the other side (1). `cut` is half of the opening as an angle. */
+function angleAt(c: Pick<Court, 'inward'>, r: number, u: number, cut = Math.asin(Math.min(1, GAP / r))): number {
   return c.inward + cut + (TAU - cut * 2) * u;
 }
 
 /** A flat piece of floor between two outlines. Neighbours that share an outline have no seam. */
-function strip(c: Court, r0: Radius, r1: Radius, u0 = 0, u1 = 1): THREE.BufferGeometry {
+function strip(c: Court, r0: Radius, r1: Radius, u0 = 0, u1 = 1, cut?: (r: number) => number): THREE.BufferGeometry {
   const seg = Math.round((u1 - u0) * c.cols * STEPS);
   const pos: number[] = [];
   const idx: number[] = [];
   for (let i = 0; i <= seg; i++) {
     const u = u0 + ((u1 - u0) * i) / seg;
     for (const r of [r0(u), r1(u)]) {
-      const a = angleAt(c, r, u);
+      const a = angleAt(c, r, u, cut?.(r));
       pos.push(Math.sin(a) * r, 0, Math.cos(a) * r);
     }
     if (i < seg) idx.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 2, i * 2 + 1, i * 2 + 3);
@@ -71,31 +72,31 @@ function flat(pos: number[], idx: number[]): THREE.BufferGeometry {
 
 const ringStrip = (c: Court, r: number, w: number) => strip(c, () => r - w / 2, () => r + w / 2);
 
-/** A flat ribbon along a line on the floor. `side` moves it to the right of the line. */
-function ribbon(points: THREE.Vector3[], width: number, side = 0): THREE.BufferGeometry {
+/** A part of the promenade between two distances from its middle line. */
+function lane(c: Court, from: number, to: number, u0 = 0, u1 = 1): THREE.BufferGeometry {
+  const { r, gap } = c.atrium.promenade;
+  const open = c.loft ? GATE.loft : GATE.obsidian;
+  return strip(c, () => r + from, () => r + to, u0, u1, (at) => gap?.half ?? Math.asin(open / at));
+}
+
+/** In the frame of each joint or slab of the promenade: +z outward, at the middle line. */
+function onLane(c: Court, step: number, fn: (i: number, n: number) => void): void {
+  const { r, gap } = c.atrium.promenade;
+  const cut = gap?.half ?? Math.asin((c.loft ? GATE.loft : GATE.obsidian) / r);
+  const n = Math.round(((TAU - cut * 2) * r) / step);
+  for (let i = 0; i < n; i++) c.b.at({ ry: angleAt(c, r, (i + 0.5) / n, cut) }, () => c.b.at({ z: r }, () => fn(i, n)));
+}
+
+/** A flat ribbon along a line on the floor. */
+function ribbon(points: THREE.Vector3[], width: number): THREE.BufferGeometry {
   const pos: number[] = [];
   const idx: number[] = [];
   points.forEach((p, i) => {
     const d = points[Math.min(i + 1, points.length - 1)].clone().sub(points[Math.max(i - 1, 0)]).normalize();
-    for (const s of [side - width / 2, side + width / 2]) pos.push(p.x - d.z * s, 0, p.z + d.x * s);
+    for (const s of [-width / 2, width / 2]) pos.push(p.x - d.z * s, 0, p.z + d.x * s);
     if (i) idx.push(i * 2 - 2, i * 2 - 1, i * 2, i * 2, i * 2 - 1, i * 2 + 1);
   });
   return flat(pos, idx);
-}
-
-/** Round the corners of a walk. The line stays so near to the way that people take that they never leave the path. */
-function smooth(points: THREE.Vector3[]): THREE.Vector3[] {
-  let line: THREE.Vector3[] = [points[0]];
-  for (let i = 1; i < points.length; i++) {
-    const n = Math.max(1, Math.round(points[i].distanceTo(points[i - 1]) / 1.1));
-    for (let k = 1; k <= n; k++) line.push(points[i - 1].clone().lerp(points[i], k / n));
-  }
-  for (let pass = 0; pass < 3; pass++) {
-    const next = [line[0]];
-    for (let i = 0; i < line.length - 1; i++) next.push(line[i].clone().lerp(line[i + 1], 0.25), line[i].clone().lerp(line[i + 1], 0.75));
-    line = [...next, line[line.length - 1]];
-  }
-  return line;
 }
 
 const onPod = (c: Court, p: { theta: number; r: number }, fn: () => void) => c.b.at({ x: Math.sin(p.theta) * p.r, z: Math.cos(p.theta) * p.r, ry: p.theta }, fn);
@@ -105,7 +106,7 @@ function onPosts(c: Court, fn: (side: number) => void): void {
   for (const p of c.atrium.posts) c.b.at({ ry: p.theta }, () => c.b.at({ x: p.x, z: p.r }, () => fn(Math.sign(p.x))));
 }
 
-/** In the frame of each straight walkway: +z outward, from z = 0 to z = len. */
+/** In the frame of each crossing: +z outward, from z = 0 to z = len. */
 function onWalkways(c: Court, fn: (len: number) => void): void {
   for (const w of c.atrium.walkways) {
     const len = w.toR - w.fromR;
@@ -120,62 +121,61 @@ function benches(b: Batch, fn: (side: number) => void): void {
 
 // ------------------------------------------------------------------ golf
 const TURF = {
-  loft: { rough: '#4f8a48', fairway: ['#6aa657', '#78b263'], sand: '#f0deb2', path: '#e6d8bd', joint: '#cdbb98' },
-  obsidian: { rough: '#12402a', fairway: ['#1a5a39', '#206843'], sand: '#a8946a', path: '#2c3646', joint: '#1b2431' },
+  loft: { rough: '#4a8244', fringe: '#5b9650', fairway: ['#6dab59', '#7cb866'], sand: '#f0deb2', path: '#e6d8bd', joint: '#cdbb98' },
+  obsidian: { rough: '#103a27', fringe: '#164b31', fairway: ['#1b5d3b', '#226c46'], sand: '#a8946a', path: '#2c3646', joint: '#1b2431' },
 };
+/** Mown stripes across the fairway. */
+const MOWN = 5;
 
 function golfCourse(c: Court): void {
-  const { b, d, loft, r0, r1, cols, seed, accent } = c;
+  const { b, d, loft, r0, r1, seed, accent, atrium } = c;
   const turf = TURF[loft ? 'loft' : 'obsidian'];
   const phase = (seed % 63) / 10;
-  // The fairway has soft outlines, and a fringe of longer grass on both sides.
-  const inner: Radius = (u) => r0 + 0.07 + Math.sin(u * TAU * 5 + phase) * 0.06;
-  const outer: Radius = (u) => r1 - 0.17 + Math.sin(u * TAU * 4 + phase) * 0.12 + Math.sin(u * TAU * 9 + phase * 2) * 0.045;
-  const cut = (k: number): Radius => (u) => inner(u) + 0.17 + (outer(u) - inner(u) - 0.39) * k;
-  b.add(strip(c, inner, cut(0)), 'matte', turf.rough, { y: Y.base });
-  b.add(strip(c, cut(1), outer), 'matte', turf.rough, { y: Y.base });
-  const rows = Math.max(2, Math.round((r1 - r0 - 0.4) / 0.62));
-  for (let i = 0; i < rows; i++) for (let k = 0; k < cols; k++) {
-    b.add(strip(c, cut(i / rows), cut((i + 1) / rows), k / cols, (k + 1) / cols), 'matte', turf.fairway[(i + k) % 2], { y: Y.base });
-  }
-  if (!loft) for (const r of [inner, outer]) b.add(strip(c, (u) => r(u) - 0.008, (u) => r(u) + 0.008), 'glow', '#4fe08c', { y: Y.line, gain: 0.5 });
+  // One fairway sweeps round the whole court. It is wide and narrow in turn, and the rough takes what it leaves.
+  const room = r1 - r0;
+  const wave = (k: number, at: number): Radius => (u) => Math.sin(u * TAU * k + phase * at);
+  const [slow, fast, drift] = [wave(3, 1), wave(5, 2), wave(2, 3)];
+  const inner: Radius = (u) => r0 + room * (0.15 + slow(u) * 0.08 + fast(u) * 0.03);
+  const outer: Radius = (u) => r1 - room * (0.19 + drift(u) * 0.11 + fast(u) * 0.035);
+  const fringe = Math.min(0.15, room * 0.07);
+  b.add(strip(c, () => r0, inner), 'matte', turf.rough, { y: Y.base });
+  b.add(strip(c, outer, () => r1), 'matte', turf.rough, { y: Y.base });
+  b.add(strip(c, inner, (u) => inner(u) + fringe), 'matte', turf.fringe, { y: Y.base });
+  b.add(strip(c, (u) => outer(u) - fringe, outer), 'matte', turf.fringe, { y: Y.base });
+  const mown = (k: number): Radius => (u) => inner(u) + fringe + (outer(u) - inner(u) - fringe * 2) * k;
+  for (let i = 0; i < MOWN; i++) b.add(strip(c, mown(i / MOWN), mown((i + 1) / MOWN)), 'matte', turf.fairway[i % 2], { y: Y.base });
+  if (!loft) for (const r of [inner, outer]) b.add(strip(c, (u) => r(u) - 0.007, (u) => r(u) + 0.007), 'glow', '#4fe08c', { y: Y.line - 0.003, gain: 0.4 });
   // The green of the monument goes on over the plaza. On a deck with one company the dais stands there.
   if (d.ring.bridge) {
     b.add(sector(1.56, 1.98, 0, TAU, 72), 'matte', turf.fairway[1], { y: 0.0025 });
     b.add(sector(1.98, 2.28, 0, TAU, 72), 'matte', turf.rough, { y: 0.0025 });
   }
 
-  // Cart paths follow the way that people take, so a path also bends around the command island.
-  d.wings.filter((w) => !w.courtyard).forEach((w, i) => {
-    const way = [polar(w.theta, d.inner - 0.03), ...w.toRing.map((p) => p.clone().sub(d.origin))];
-    const end = way[way.length - 1];
-    end.setLength(d.ring.r + 0.47);
-    if (way.length === 2) {
-      // A straight walk gets a light bend, less than the path is wide.
-      const aside = new THREE.Vector3(Math.cos(w.theta), 0, -Math.sin(w.theta)).multiplyScalar(i % 2 ? 0.17 : -0.17);
-      way.splice(1, 0, way[0].clone().lerp(end, 0.3).add(aside), way[0].clone().lerp(end, 0.7).sub(aside));
-    }
-    const line = smooth(way);
-    // All edges lie below all surfaces, so two paths that meet become one.
-    b.add(ribbon(line, 1.02), loft ? 'wood' : 'satin', loft ? WALNUT : '#4a586d', { y: Y.path - 0.0008 });
-    if (!loft) for (const s of [-0.485, 0.485]) b.add(ribbon(line, 0.016, s), 'glow', accent, { y: Y.path + 0.0002, gain: 0.6 });
+  // The cart path: the promenade and the crossings. All edges lie below all surfaces, so paths that meet become one.
+  const [edge, edgeColor]: [MatKey, string] = loft ? ['wood', WALNUT] : ['satin', '#4a586d'];
+  const { half } = PROMENADE;
+  b.add(lane(c, -half, half), edge, edgeColor, { y: Y.path - 0.0008 });
+  b.add(lane(c, 0.05 - half, half - 0.05), 'matte', turf.path, { y: Y.path + 0.0018 });
+  const joint = (z = 0, ry = 0) => b.add(new THREE.PlaneGeometry(0.022, half * 2 - 0.16).rotateX(-Math.PI / 2), 'matte', turf.joint, { y: Y.line + 0.0006, z, ry });
+  onLane(c, 0.5, (i, n) => { if (i && i < n - 1) joint(); });
+  if (!loft) for (const s of [-1, 1]) b.add(lane(c, s * (half - 0.02) - 0.008, s * (half - 0.02) + 0.008), 'glow', accent, { y: Y.path + 0.0002, gain: 0.6 });
+  onWalkways(c, (len) => {
+    const line = [0.02, len / 2, len + 0.07].map((z) => new THREE.Vector3(0, 0, z));
+    b.add(ribbon(line, 1.02), edge, edgeColor, { y: Y.path - 0.0008 });
     b.add(ribbon(line, 0.92), 'matte', turf.path, { y: Y.path + 0.0018 });
-    let walked = 0;
-    for (let k = 1; k < line.length - 1; k++) {
-      walked += line[k].distanceTo(line[k - 1]);
-      if (walked < 0.46) continue;
-      walked = 0;
-      const dir = line[k + 1].clone().sub(line[k - 1]);
-      b.add(new THREE.PlaneGeometry(0.84, 0.022).rotateX(-Math.PI / 2), 'matte', turf.joint, { x: line[k].x, y: Y.line + 0.0006, z: line[k].z, ry: Math.atan2(dir.x, dir.z) });
-    }
+    if (!loft) for (const s of [-1, 1]) b.box('glow', accent, 0.016, 0.0004, len, { x: s * 0.485, y: Y.path + 0.0002, z: len / 2, gain: 0.6 });
+    const n = Math.round(len / 0.5);
+    for (let i = 0; i < n; i++) joint(((i + 0.5) * len) / n, Math.PI / 2);
   });
 
   let bunkers = 0;
-  c.atrium.pods.forEach((pod, i) => onPod(c, pod, () => {
+  atrium.pods.forEach((pod, i) => onPod(c, pod, () => {
     if (pod.kind === 'huddle') clubhouseBenches(c, seed + i);
+    else if (pod.kind === 'feature') pond(c, pod, seed + i);
     else if (bunkers++ < 2) bunker(c, pod.room, seed + i);
     else courtyardPlanter(b, c.kit, accent, seed + i * 5);
   }));
+  atrium.trees.forEach((t, i) => onPod(c, t, () => courseTree(c, i, seed)));
   // Tee markers
   onPosts(c, () => {
     b.cyl(loft ? 'wood' : 'metal', loft ? WALNUT : '#39465a', 0.035, 0.045, 0.2, { y: 0.1 }, 12);
@@ -185,33 +185,122 @@ function golfCourse(c: Court): void {
   });
 }
 
+/** From the middle to the shore at the angle `a`, as a part of half of the length (x) and half of the depth (z). */
+type Shore = (a: number) => [x: number, z: number];
+
+/** A round shape in layers. `profile` goes from the outside to the middle: part of the way to the shore, then the height. */
+function basin(shore: Shore, profile: [k: number, y: number][], bend = Infinity): THREE.BufferGeometry {
+  const seg = 64;
+  const pos: number[] = [];
+  const idx: number[] = [];
+  for (const [k, y] of profile) for (let i = 0; i <= seg; i++) {
+    const [x, z] = shore((i / seg) * TAU);
+    // Along the arc of the court
+    const a = (x * k) / bend;
+    pos.push(bend === Infinity ? x * k : Math.sin(a) * (bend + z * k), y, bend === Infinity ? z * k : Math.cos(a) * (bend + z * k) - bend);
+  }
+  for (let j = 0; j < profile.length - 1; j++) for (let i = 0; i < seg; i++) {
+    const [p, q] = [j * (seg + 1) + i, (j + 1) * (seg + 1) + i];
+    idx.push(p, p + 1, q, q, p + 1, q + 1);
+  }
+  return flat(pos, idx);
+}
+
+const WATER = {
+  loft: { deep: ['#0c5a66', '#11707a', '#1c8a90'], stone: ['#d9cbb0', '#c4b497', '#e8dcc4'], light: '#8fd6d2', reed: '#6d8f3f', pad: '#5d9a4e' },
+  obsidian: { deep: ['#07505c', '#0b6b74', '#12878b'], stone: ['#55647a', '#465468', '#66768d'], light: '#5fe6de', reed: '#2f7d5a', pad: '#1f7a55' },
+};
+
+/** A water hazard: a turf lip, a shore of flat stones, and dark glossy water that is a little lower than both. */
+function pond(c: Court, pod: AtriumPod, seed: number): void {
+  const { b, loft } = c;
+  const turf = TURF[loft ? 'loft' : 'obsidian'];
+  const w = WATER[loft ? 'loft' : 'obsidian'];
+  const r = rng(seed * 13 + 5);
+  // A bean: one end is fuller, and the side to the plaza has a shallow bay.
+  const shore: Shore = (a) => {
+    const [x, z] = [Math.sin(a), Math.cos(a)];
+    return [x * pod.long * 0.97, z * pod.room * (0.84 + x * 0.1 - (z < 0 ? 0.3 * (1 - Math.abs(x)) : 0))];
+  };
+  const add = (profile: [number, number][], mat: MatKey, color: string) => b.add(basin(shore, profile, pod.r), mat, color);
+  add([[1, Y.base], [0.97, 0.055], [0.93, 0.085], [0.88, 0.09]], 'matte', turf.rough);
+  add([[0.88, 0.09], [0.85, 0.095], [0.81, 0.085], [0.785, 0.045]], 'satin', w.stone[1]);
+  // Three tones from the shore to the deep middle
+  add([[0.8, 0.05], [0.62, 0.05]], 'gloss', w.deep[2]);
+  add([[0.62, 0.05], [0.4, 0.05]], 'gloss', w.deep[1]);
+  add([[0.4, 0.05], [0.001, 0.05]], 'gloss', w.deep[0]);
+  const on = (a: number, k: number) => {
+    const [x, z] = shore(a);
+    const t = (x * k) / pod.r;
+    return { x: Math.sin(t) * (pod.r + z * k), z: Math.cos(t) * (pod.r + z * k) - pod.r };
+  };
+  // Light on the water: thin lines that follow the shore, each only for a part of the way
+  for (const [k, from, span] of [[0.7, 0.5, 1.5], [0.7, 3.6, 1.1], [0.52, 2.2, 1.3], [0.5, 5.1, 1], [0.3, 0.2, 1.2]]) {
+    const line = Array.from({ length: 21 }, (_, i) => { const p = on(from + (span * i) / 20, k); return new THREE.Vector3(p.x, 0, p.z); });
+    b.add(ribbon(line, 0.014), loft ? 'satin' : 'glow', w.light, { y: 0.0525, gain: loft ? 1 : 0.55 });
+  }
+  const stones = 30;
+  for (let i = 0; i < stones; i++) {
+    const a = ((i + r() * 0.5) / stones) * TAU;
+    const size = 0.07 + r() * 0.06;
+    b.ball('matte', w.stone[i % 3], size, { ...on(a, 0.835), y: 0.085, ry: r() * 6, sx: 1.3, sy: 0.45 }, 8);
+  }
+  // Two groups of reeds at the ends, and lily pads
+  for (const a of [1.25, 4.9]) for (let i = 0; i < 9; i++) {
+    const p = on(a + (r() - 0.5) * 0.35, 0.74 + r() * 0.06);
+    const h = 0.2 + r() * 0.2;
+    b.cyl('matte', shade(w.reed, 0.85 + r() * 0.35), 0.004, 0.011, h, { ...p, y: 0.05 + h / 2, rx: (r() - 0.5) * 0.3, rz: (r() - 0.5) * 0.3 }, 5);
+    if (i % 3 === 0) b.capsule('matte', loft ? '#7a4f2c' : '#5b4634', 0.016, 0.05, { ...p, y: 0.05 + h });
+  }
+  for (const [a, k, size] of [[1.6, 0.56, 0.1], [1.85, 0.62, 0.075], [1.4, 0.45, 0.065], [4.3, 0.55, 0.085]]) {
+    b.add(new THREE.CircleGeometry(size, 18, 0.3, TAU - 0.6).rotateX(-Math.PI / 2), 'matte', w.pad, { ...on(a, k), y: 0.054, ry: a * 7 });
+  }
+  b.ball('satin', loft ? '#f6c9d4' : '#d79ab0', 0.03, { ...on(1.85, 0.62), y: 0.075, sy: 0.8 }, 10);
+}
+
+/** A small sculpted tree on a mound of turf: a pine, a cypress, or a round crown. People on a path see over it or past it. */
+function courseTree(c: Court, i: number, seed: number): void {
+  const { b, loft } = c;
+  const turf = TURF[loft ? 'loft' : 'obsidian'];
+  const r = rng(seed * 7 + i * 31 + 3);
+  const bark = loft ? '#7d5736' : '#4b4038';
+  const greens = loft ? ['#3f7a42', '#4f8d4a', '#63a055'] : ['#17553d', '#1f6a4a', '#2a7f59'];
+  b.add(basin((a) => [Math.sin(a) * 0.4, Math.cos(a) * 0.4], [[1, Y.base], [0.9, 0.05], [0.6, 0.08], [0.001, 0.09]]), 'matte', turf.rough);
+  b.cyl('matte', loft ? '#8a6a48' : '#2e2a28', 0.15, 0.19, 0.02, { y: 0.09 }, 20);
+  const turn = r() * 6;
+  if (i % 3 === 0) {
+    b.cyl('wood', bark, 0.035, 0.055, 0.4, { y: 0.28 }, 10);
+    // Tiers of a pine. Few sides keep the look of a carved model.
+    for (const [k, [y, wide, high]] of ([[0.5, 0.38, 0.46], [0.78, 0.31, 0.42], [1.04, 0.235, 0.38], [1.28, 0.155, 0.34]] as const).entries()) {
+      b.add(new THREE.ConeGeometry(wide, high, 9).toNonIndexed(), 'matte', greens[Math.min(2, k)], { y, ry: turn + k * 0.5 });
+    }
+  } else if (i % 3 === 1) {
+    b.cyl('wood', bark, 0.055, 0.075, 0.62, { y: 0.38, rz: 0.06, ry: turn }, 10);
+    for (const s of [-1, 1]) b.cyl('wood', bark, 0.022, 0.035, 0.36, { x: s * 0.09, y: 0.74, rz: -s * 0.6 }, 8);
+    for (const [x, y, z, size, tone] of [[0, 1.06, 0, 0.32, 1], [0.21, 0.95, 0.08, 0.23, 0], [-0.2, 0.97, -0.07, 0.24, 0], [0.04, 0.98, -0.2, 0.21, 0], [-0.05, 0.95, 0.2, 0.21, 1], [0.05, 1.22, 0.02, 0.22, 2]]) {
+      b.ball('matte', greens[tone], size, { x, y, z, sy: 0.82 }, 14);
+    }
+  } else {
+    b.cyl('wood', bark, 0.035, 0.05, 0.3, { y: 0.22 }, 10);
+    for (const [x, y, z, wide, high, tone] of [[0, 0.84, 0, 0.185, 0.56, 0], [0.05, 0.72, 0.05, 0.16, 0.42, 1], [-0.05, 0.76, 0.04, 0.15, 0.42, 1]]) b.ball('matte', greens[tone], 1, { x, y, z, sx: wide, sy: high, sz: wide }, 16);
+  }
+}
+
 /** A bowl of sand with a raised grass lip. `room` is the radius that it may use. */
 function bunker(c: Court, room: number, seed: number): void {
   const { b, loft } = c;
   const turf = TURF[loft ? 'loft' : 'obsidian'];
   const turn = seed % 6;
-  const edge = (a: number) => room * (0.8 + Math.cos(a * 2 + turn) * 0.13 + Math.cos(a * 3 - turn) * 0.07);
-  /** `profile` goes from the outside to the middle: part of the radius, then the height. */
-  const bowl = (profile: [number, number][]) => {
-    const seg = 48;
-    const pos: number[] = [];
-    const idx: number[] = [];
-    for (const [k, y] of profile) for (let i = 0; i <= seg; i++) {
-      const a = (i / seg) * TAU;
-      pos.push(Math.sin(a) * edge(a) * k, y, Math.cos(a) * edge(a) * k);
-    }
-    for (let j = 0; j < profile.length - 1; j++) for (let i = 0; i < seg; i++) {
-      const [p, q] = [j * (seg + 1) + i, (j + 1) * (seg + 1) + i];
-      idx.push(p, p + 1, q, q, p + 1, q + 1);
-    }
-    return flat(pos, idx);
+  const shore: Shore = (a) => {
+    const k = room * (0.8 + Math.cos(a * 2 + turn) * 0.13 + Math.cos(a * 3 - turn) * 0.07);
+    return [Math.sin(a) * k, Math.cos(a) * k];
   };
-  b.add(bowl([[1, Y.base], [0.95, 0.06], [0.89, 0.105], [0.83, 0.115], [0.79, 0.09]]), 'matte', turf.rough);
-  b.add(bowl([[0.79, 0.09], [0.66, 0.05], [0.45, 0.032], [0.2, 0.026], [0.001, 0.025]]), 'matte', turf.sand);
+  b.add(basin(shore, [[1, Y.base], [0.95, 0.06], [0.89, 0.105], [0.83, 0.115], [0.79, 0.09]]), 'matte', turf.rough);
+  b.add(basin(shore, [[0.79, 0.09], [0.66, 0.05], [0.45, 0.032], [0.2, 0.026], [0.001, 0.025]]), 'matte', turf.sand);
   // A rake on the edge, and the ball that somebody must play from here
   b.at({ x: room * 0.3, y: 0.11, z: -room * 0.18, ry: 0.7 + turn }, () => {
-    b.cyl('wood', loft ? WOOD : '#7a8699', 0.014, 0.014, room * 0.95, { rx: Math.PI / 2 }, 8);
-    b.box('wood', loft ? WALNUT : '#566377', 0.26, 0.03, 0.03, { z: room * 0.475 }, 0.008);
+    b.cyl('wood', loft ? WOOD : '#7a8699', 0.014, 0.014, room * 0.78, { rx: Math.PI / 2 }, 8);
+    b.box('wood', loft ? WALNUT : '#566377', 0.26, 0.03, 0.03, { z: room * 0.39 }, 0.008);
   });
   b.ball('gloss', '#ffffff', 0.042, { x: -room * 0.22, y: 0.066, z: room * 0.14 }, 14);
 }
@@ -276,6 +365,13 @@ function marbleCourt(c: Court): void {
   }
   for (const r of inlayRadii(c.d)) b.add(ringStrip(c, r, 0.035), 'metal', gold, { y: Y.line });
 
+  const { half } = PROMENADE;
+  const rim = half - 0.055;
+  b.add(lane(c, -half, half), stone, m.verde, { y: Y.path });
+  for (const s of [-1, 1]) b.add(lane(c, s * rim - 0.0125, s * rim + 0.0125), 'metal', gold, { y: Y.line });
+  const tiles = Math.round((TAU * atrium.promenade.r) / 0.86);
+  for (let i = 0; i < tiles; i++) b.add(lane(c, 0.03 - rim, rim - 0.03, (i + 0.018) / tiles, (i + 0.982) / tiles), stone, m.pale, { y: Y.line - 0.001 });
+  onLane(c, 0.86, () => b.add(new THREE.CircleGeometry(0.09, 4).rotateX(-Math.PI / 2), stone, m.rosso, { y: Y.line + 0.0015 }));
   onWalkways(c, (len) => {
     const slabs = Math.max(1, Math.round(len / 0.7));
     b.box(stone, m.verde, 1.16, 0.003, len, { y: Y.path, z: len / 2 });
@@ -288,11 +384,13 @@ function marbleCourt(c: Court): void {
   });
 
   atrium.pods.forEach((pod, i) => onPod(c, pod, () => (pod.kind === 'huddle' ? readingTable(c, seed + i * 7) : colonnade(c, pod, seed + i))));
-  onPosts(c, () => {
+  const pillar = () => {
     column(b, m.shaft, gold, 0.085, 0.5);
     b.cyl('matte', loft ? '#d9c8ab' : '#4f4a42', 0.12, 0.085, 0.1, { y: 0.55 }, 16);
     b.ball('matte', loft ? '#5d8a4c' : '#21604e', 0.14, { y: 0.69 }, 14);
-  });
+  };
+  onPosts(c, pillar);
+  for (const t of atrium.trees) onPod(c, t, () => b.at({ s: 1.25 }, pillar));
 }
 
 /** A short fluted column on a square foot. */
@@ -431,7 +529,11 @@ function celestialFloor(c: Court): void {
     cool(new THREE.CircleGeometry(size * 0.55, 20).rotateX(-Math.PI / 2), Y.line + 0.0016, 1, p);
     cool(new THREE.RingGeometry(size * 1.45, size * 1.45 + 0.012, 28).rotateX(-Math.PI / 2), Y.line + 0.0006, 0.7, p);
   }
-  // A line of light to each department
+  // The outer orbit is the promenade, and a line of light joins it to the plaza.
+  const { half } = PROMENADE;
+  b.add(lane(c, -half, half), loft ? 'satin' : 'gloss', sky.band, { y: Y.path });
+  for (const s of [-1, 1]) b.add(lane(c, s * (half - 0.02) - 0.012, s * (half - 0.02) + 0.012), 'metal', sky.warm, { y: Y.line });
+  onLane(c, 0.5, (i) => cool(new THREE.CircleGeometry(i % 2 ? 0.03 : 0.055, 16).rotateX(-Math.PI / 2), Y.line + 0.001, 0.9));
   onWalkways(c, (len) => {
     for (const s of [-1, 1]) b.box('metal', sky.warm, 0.024, 0.003, len, { x: s * 0.46, y: Y.line, z: len / 2 });
     b.box(loft ? 'satin' : 'gloss', sky.band, 0.9, 0.003, len, { y: Y.path, z: len / 2 });
@@ -440,11 +542,13 @@ function celestialFloor(c: Court): void {
   });
 
   atrium.pods.forEach((pod, i) => onPod(c, pod, () => (pod.kind === 'huddle' ? orbitConsole(c) : armillary(c, pod, seed + i))));
-  onPosts(c, () => {
+  const star = () => {
     b.cyl('metal', loft ? BRASS : '#5c6a80', 0.022, 0.06, 0.36, { y: 0.18 }, 14);
     b.ball(loft ? 'satin' : 'glow', sky.cool, 0.06, { y: 0.42, gain: loft ? 1 : 0.9 }, 16);
     b.torus('metal', sky.warm, 0.11, 0.009, { y: 0.42, rx: Math.PI / 2 - 0.4 }, TAU, 28);
-  });
+  };
+  onPosts(c, star);
+  for (const t of atrium.trees) onPod(c, t, () => b.at({ s: 1.7 }, star));
 }
 
 /** A round console with a small system of planets over it, and two slim curved seats. */
@@ -497,7 +601,7 @@ function armillary(c: Court, pod: AtriumPod, seed: number): void {
 }
 
 // ------------------------------------------------------------------ beacon
-/** The plain atrium: inlays in the floor, a runner to each department, pods and planters. */
+/** The plain atrium: inlays in the floor, a runner on the promenade and the crossings, pods and planters. */
 function plainAtrium(c: Court): void {
   const { b, kit, d, atrium, accent, seed, inward, loft } = c;
   const half = loft ? 0.36 : 0.4;
@@ -507,6 +611,13 @@ function plainAtrium(c: Court): void {
     else b.add(sector(r - 0.01, r + 0.01, mid, span, seg), 'glow', accent, { y: 0.006, gain: 0.5 });
   }
   const runner = new THREE.Color(accent).lerp(new THREE.Color('#f4e8d2'), 0.72);
+  if (loft) {
+    b.add(lane(c, -0.44, 0.44), 'fabric', runner, { y: 0.0095 });
+    for (const s of [-1, 1]) b.add(lane(c, s * 0.45 - 0.011, s * 0.45 + 0.011), 'metal', BRASS, { y: 0.0115 });
+  } else {
+    for (const s of [-1, 1]) b.add(lane(c, s * 0.42 - 0.01, s * 0.42 + 0.01), 'glow', accent, { y: 0.008, gain: 0.65 });
+    b.add(lane(c, -0.006, 0.006), 'glow', accent, { y: 0.007, gain: 0.32 });
+  }
   onWalkways(c, (len) => {
     const z = len / 2;
     if (loft) {
@@ -518,6 +629,7 @@ function plainAtrium(c: Court): void {
     }
   });
   atrium.pods.forEach((pod, i) => onPod(c, pod, () => (pod.kind === 'huddle' ? huddlePod(b, kit, accent, seed + i * 7) : courtyardPlanter(b, kit, accent, seed + i * 5))));
+  atrium.trees.forEach((t, i) => onPod(c, t, () => b.at({ s: 0.62 }, () => courtyardPlanter(b, kit, accent, seed + i * 3 + 1))));
   // Low lights in the color of the company
   onPosts(c, () => {
     b.cyl(loft ? 'matte' : 'satin', loft ? '#f1e6d3' : '#1f2b3c', 0.06, 0.075, 0.3, { y: 0.15 }, 18);
@@ -529,7 +641,8 @@ function plainAtrium(c: Court): void {
 // ------------------------------------------------------------------ all themes
 const FLOORS: Record<AtriumTheme, (c: Court) => void> = { golf: golfCourse, scales: marbleCourt, orrery: celestialFloor, beacon: plainAtrium };
 
-const courtRadii = (d: DeckLayout): [number, number] => [d.ring.r + 0.78, d.inner - 0.3];
+/** The floor ends a little below the edge of the promenade. */
+const courtRadii = (d: DeckLayout): [number, number] => [d.ring.r + 0.78, d.atrium!.promenade.r - PROMENADE.half + 0.02];
 
 /** Radii of the brass rings. Grass has none. */
 function inlayRadii(d: DeckLayout): number[] {

@@ -260,8 +260,8 @@ export class Grounds implements Scenery {
     }
     // Trees in the gaps between the wings
     const outerWings = layout.wings.filter((w) => !w.courtyard);
-    const seams = this.seams(layout);
-    seams.forEach((a, i) => {
+    // A courtyard has its own plants, and its promenade runs where these would stand.
+    if (!layout.decks[0]?.atrium) this.seams(layout).forEach((a, i) => {
       const r = outerWings[0] ? outerWings[0].inner - 0.35 : 6;
       b.at({ x: Math.sin(a) * r, z: Math.cos(a) * r }, () => fig(b, kit, i + 3, 1.5));
     });
@@ -314,7 +314,7 @@ export class Grounds implements Scenery {
     this.seams(layout).forEach((a, i) => {
       for (const [k, rr] of [outerWings[0]?.inner ?? 6, (outerWings[0]?.outer ?? 14) + 0.5].entries()) {
         b.at({ x: Math.sin(a) * rr, z: Math.cos(a) * rr, ry: a }, () => {
-          if (k === 0) return fig(b, kit, i + 5, 1.25);
+          if (k === 0) return layout.decks[0]?.atrium ? undefined : fig(b, kit, i + 5, 1.25);
           b.box('metal', '#39465a', 0.2, 1.1, 0.2, { y: 0.55 }, 0.03);
           b.box('glow', '#bfe6ff', 0.21, 0.1, 0.21, { y: 0.98, gain: g * 0.7 });
           return undefined;
