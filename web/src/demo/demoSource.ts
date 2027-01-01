@@ -14,12 +14,16 @@ import { DemoUsage } from './demoUsage';
 const words = (s: string) => s.replace(/_/g, ' ');
 
 const BANDS = ['NEEDS YOU', 'QUEUED', 'WAITING', 'ARCHIVE'];
-const MAX_RUNNING = 6;
+const MAX_RUNNING = 7;
 const MAX_GATES = 6;
 const CLAIMS = ['claim'];
 const TICK_MS = 2000;
 /** An idle scheduler still ticks this often. A tick that starts a run comes at once. */
 const HEARTBEAT_MS = 30_000;
+/** Two engineers of one team can work side by side. All other roles have one run at a time. */
+const SEATS: Record<string, number> = { engineer: 2 };
+/** The first release goes up soon after the start. The next ones follow at this distance. */
+const TRAIN = { first: 24_000, every: 150_000, run: 21_000 };
 const PRIORITY = ['critical', 'high', 'medium', 'low'];
 
 interface LiveRun {
@@ -97,6 +101,8 @@ export class DemoSource implements DataSource {
   /** Newest first. */
   private log: FeedEvent[] = [];
   private details = new Map<number, RunDetail>();
+  private nextTrain: number;
+  private version = 9;
   private timer = 0;
   private emit: (s: Snapshot) => void = () => {};
 
@@ -114,6 +120,7 @@ export class DemoSource implements DataSource {
         endsAt: now + 18_000 + i * 9000, step: i + 9, nextStepAt: now + 3000 + i * 900, events: stepsFor(o.role, task.title, startedAt, now - 20_000 - i * 7000, i),
       });
     });
+    this.nextTrain = now + TRAIN.first;
     this.log = this.openingLog();
     this.lastTick = { at: now - 12_000, text: this.idleText() };
   }
@@ -219,6 +226,7 @@ export class DemoSource implements DataSource {
       if (now >= r.endsAt) this.finish(r, now);
     }
     if (this.paused) return;
+    if (now >= this.nextTrain) this.releaseTrain(now);
     this.dispatch(now);
     if (now - this.lastTick.at >= HEARTBEAT_MS) this.beat(now, this.idleText());
   }
@@ -271,6 +279,30 @@ export class DemoSource implements DataSource {
     }
   }
 
+  /**
+   * The founder greenlights a release of the team with the most approved work, and an engineer ships it. The release
+   * that waits in the inbox stays there: that decision belongs to the visitor.
+   */
+  private releaseTrain(now: number): void {
+    if (this.live.length >= MAX_RUNNING) return;
+    const packed = new Set(this.links.filter(([, , rel]) => rel === 'encompasses').map(([, id]) => id));
+    const ready = this.projects.filter((p) => p.machine.states.releasing && !p.tasks.some((t) => t.status === 'releasing') && this.seatsOf(p, 'engineer') > 0)
+      .map((p) => ({ p, kids: p.tasks.filter((t) => t.status === 'approved' && !packed.has(t.id)) }))
+      .sort((a, b) => b.kids.length - a.kids.length)[0];
+    if (!ready) return;
+    this.nextTrain = now + TRAIN.every;
+    const { p, kids } = ready;
+    const t = this.create(p, `Release 1.${this.version++}: ${kids[0]?.title ?? 'maintenance and small fixes'}`, 'release_review', 'high', now);
+    for (const k of kids) this.links.push([t.id, k.id, 'encompasses']);
+    this.transition(p, t, p.machine.edges.find((e) => e.from === t.status && e.verb === 'greenlight')!, 'founder', now);
+    this.startRun(p, t, 'engineer', now, TRAIN.run);
+  }
+
+  /** Free seats of a role. */
+  private seatsOf(p: DemoProject, role: string): number {
+    return (SEATS[role] ?? 1) - this.live.filter((r) => r.project === p && r.role === role).length;
+  }
+
   private dispatch(now: number): void {
     if (this.live.length >= MAX_RUNNING) return;
     const ready: { p: DemoProject; t: TaskItem; role: string; score: number }[] = [];
@@ -278,24 +310,28 @@ export class DemoSource implements DataSource {
       const busy = this.live.filter((r) => r.project === p);
       for (const t of p.tasks) {
         const role = dispatchRole(p.machine, t.status);
-        if (!role || t.blocked || t.status === 'approved' || busy.some((r) => r.role === role || r.task === t)) continue;
+        if (!role || t.blocked || t.status === 'approved' || busy.some((r) => r.task === t) || this.seatsOf(p, role) <= 0) continue;
         ready.push({ p, t, role, score: busy.length * 3 + PRIORITY.indexOf(t.priority) + this.rnd() * 2 });
       }
     }
     if (ready.length < 4) this.seedWork(now);
     const pick = ready.sort((a, b) => a.score - b.score)[0];
     if (!pick) return;
-    pick.t.assignee = pick.role;
+    this.startRun(pick.p, pick.t, pick.role, now, 26_000 + this.rnd() * 34_000);
+  }
+
+  private startRun(p: DemoProject, t: TaskItem, role: string, now: number, ms: number): void {
+    t.assignee = role;
     const run: LiveRun = {
-      id: this.nextRunId++, project: pick.p, role: pick.role, task: pick.t, startedAt: now, events: [], transitions: [],
-      endsAt: now + 26_000 + this.rnd() * 34_000, step: Math.floor(this.rnd() * 3), nextStepAt: now + 3000,
+      id: this.nextRunId++, project: p, role, task: t, startedAt: now, events: [], transitions: [],
+      endsAt: now + ms, step: Math.floor(this.rnd() * 3), nextStepAt: now + 3000,
     };
     this.live.push(run);
-    this.beat(now, `dispatched ${pick.p.name}/${pick.role} (run #${run.id}, task ${pick.t.id})`);
-    this.record(pick.p, pick.role, 'start', `Picked up “${pick.t.title}”`, now, pick.t, run);
+    this.beat(now, `dispatched ${p.name}/${role} (run #${run.id}, task ${t.id})`);
+    this.record(p, role, 'start', `Picked up “${t.title}”`, now, t, run);
     // Claiming a queued task moves it to its working state, as `claim` does in the real engine.
-    const claim = pick.p.machine.edges.find((e) => e.from === pick.t.status && CLAIMS.includes(e.verb));
-    if (claim) { this.transition(pick.p, pick.t, claim, pick.role, now, run); pick.t.assignee = pick.role; }
+    const claim = p.machine.edges.find((e) => e.from === t.status && CLAIMS.includes(e.verb));
+    if (claim) { this.transition(p, t, claim, role, now, run); t.assignee = role; }
   }
 
   private seedWork(now: number): void {

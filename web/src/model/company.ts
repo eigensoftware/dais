@@ -12,7 +12,13 @@ export interface Agent {
   role: string;
   kind: WingKind;
   status: AgentStatus;
+  /** The first live run. */
   run: RunningItem | null;
+  /**
+   * All live runs of this role, `run` first. The founder has none. The property is not enumerable: the inspector
+   * compares a copy of the agent to see if it must draw again, and the heartbeats of these runs change all the time.
+   */
+  runsLive?: RunningItem[];
   config: RoleConfig;
   provider: string | null;
   model: string | null;
@@ -161,7 +167,8 @@ function buildWing(p: ProjectSnapshot, snap: Snapshot, company: string): Wing {
   const cooling = snap.cooling ?? [];
 
   const agents = roles.map((role): Agent => {
-    const run = (p.running ?? []).find((r) => r.agent === role) ?? null;
+    const runsLive = (p.running ?? []).filter((r) => r.agent === role);
+    const run = runsLive[0] ?? null;
     const config = p.roles?.[role] ?? {};
     const runs = (p.recent_runs ?? []).filter((r) => r.agent === role);
     const tasks = Object.entries(p.tasks_by_status ?? {})
@@ -176,11 +183,12 @@ function buildWing(p: ProjectSnapshot, snap: Snapshot, company: string): Wing {
     else if (tasks.some((t) => overIds.has(t.id) || t.over_budget)) status = 'over';
     else if (cooling.includes('all') || (provider && cooling.includes(provider))) status = 'cooling';
     else if (tasks.length && tasks.every((t) => t.blocked)) status = 'blocked';
-    return {
+    const agent: Agent = {
       key: `${p.name}/${role}`, project: p.name, role, kind, status, run, config, provider,
       model: run?.model || config.model || runs[0]?.model || null,
       activity: run?.activity || '', taskId: run?.task_id ?? null, tasks, queued, gateTasks: [], pendingApproval, runs,
     };
+    return Object.defineProperty(agent, 'runsLive', { value: runsLive, enumerable: false });
   });
 
   // Send a free role to the dais for each gate: first the role that raised it, then any idle one.

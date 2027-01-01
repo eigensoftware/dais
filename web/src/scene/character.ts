@@ -56,6 +56,26 @@ function lookFor(role: string, accent: string, r: () => number): Look {
   return { ...base, top: pick<Top>(['tee', 'hoodie', 'polo', 'cardigan']), main: accent, under: '#f4efe6', hair: pick<Hair>(['short', 'bob', 'messy', 'part', 'bun', 'curly']), glasses: r() > 0.6 };
 }
 
+const HAIR_STYLES: Hair[] = ['short', 'part', 'messy', 'bob', 'ponytail', 'bun', 'curly'];
+
+/**
+ * Who sits at seat `seat` of a role. Seat 0 is the person that everybody knows. The others wear the same clothes, and
+ * the steps below never give two seats of one role the same skin, hair color or hair style.
+ */
+function castFor(agent: Agent, accent: string, seat: number, r: () => number): { look: Look; skin: string; hair: string } {
+  const look = lookFor(agent.role.toLowerCase(), accent, r);
+  let [skin, hair] = [Math.floor(r() * SKIN.length), Math.floor(r() * HAIR.length)];
+  if (seat) {
+    const h = hash(agent.key);
+    const step = (n: number) => (seat === 1 ? 1 : 1 + n) + (h % n);
+    skin += step(2);
+    hair += step(3);
+    look.hair = HAIR_STYLES[(HAIR_STYLES.indexOf(look.hair) + step(3)) % HAIR_STYLES.length];
+    look.glasses = !look.glasses;
+  }
+  return { look, skin: SKIN[skin % SKIN.length], hair: HAIR[hair % HAIR.length] };
+}
+
 const HIP_Y = 0.82;
 const THIGH = 0.33;
 const ARM = 0.25;
@@ -72,7 +92,7 @@ export interface Pose {
 
 export const REST: Pose = { y: HIP_Y, lean: 0, twist: 0, tilt: 0, headX: 0, headY: 0, headZ: 0, aL: 0.05, aLz: 0.13, eL: -0.22, aR: 0.05, aRz: -0.13, eR: -0.22, lL: 0, kL: 0, lR: 0, kR: 0 };
 
-export type Mode = 'type' | 'sit' | 'stand' | 'mug' | 'present' | 'browse' | 'admire' | 'stretch' | 'espresso';
+export type Mode = 'type' | 'sit' | 'stand' | 'mug' | 'present' | 'browse' | 'admire' | 'stretch' | 'espresso' | 'rail' | 'cheer';
 
 /** How a run ended, for the person who did it. */
 export type Reaction = 'ok' | 'failed' | 'capped';
@@ -136,12 +156,12 @@ export class Character {
   private ringColor = new THREE.Color('#ffffff');
   private ringLevel = 0;
 
-  constructor(agent: Agent, spot: Spot, protected kit: Kit, accent: string, persona?: Persona) {
+  constructor(agent: Agent, spot: Spot, protected kit: Kit, accent: string, persona?: Persona, seat = 0) {
     this.agent = agent;
     this.spot = spot;
     const seed = hash(agent.key);
     const r = rng(seed);
-    this.phase = r() * 20;
+    this.phase = r() * 20 + seat * 7.3;
     this.speed = 1.55 + r() * 0.3;
 
     const { color, strength } = persona?.rim ?? kit.spec.characterRim;
@@ -164,7 +184,10 @@ export class Character {
     this.material.customProgramCacheKey = () => 'dais-character';
 
     if (persona) this.build(persona.look, persona.skin, persona.hair);
-    else this.build(lookFor(agent.role.toLowerCase(), accent, r), SKIN[Math.floor(r() * SKIN.length)], HAIR[Math.floor(r() * HAIR.length)]);
+    else {
+      const { look, skin, hair } = castFor(agent, accent, seat, r);
+      this.build(look, skin, hair);
+    }
 
     const glowMat = () => new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, fog: true });
     const arcs = new Batch();
@@ -524,6 +547,15 @@ export class Character {
     this.stride = old.stride;
   }
 
+  /** For somebody who leaves before the stage does. The textures belong to the kit. */
+  dispose(): void {
+    this.group.traverse((o) => {
+      if (!(o instanceof THREE.Mesh)) return;
+      o.geometry.dispose();
+      (o.material as THREE.Material).dispose();
+    });
+  }
+
   private advance(dt: number): void {
     this.travelled += dt * this.speed * this.hurry;
     this.stride += dt * this.speed * 4.6 * Math.sqrt(this.hurry);
@@ -768,6 +800,19 @@ export class Character {
         p.aL = -0.35 - sip * 0.55; p.eL = -1.35 - sip * 0.8; p.aLz = -0.02;
         p.aR = lerp(p.aR, -1.18 + Math.sin(t * 2.1) * 0.05, brew); p.eR = lerp(p.eR, -0.5 + Math.sin(t * 2.7) * 0.08, brew);
         p.headX = lerp(-sip * 0.12, 0.14, brew); p.headY *= 1 - brew * 0.7;
+      }
+      if (this.mode === 'rail') {
+        // Both hands on the rail, and the eyes on what stands behind it.
+        p.lean = 0.17 + breath * 0.01; p.tilt *= 0.5;
+        p.aL = p.aR = -0.66; p.eL = p.eR = -0.52; p.aLz = 0.1; p.aRz = -0.1;
+        p.headY *= 0.45; p.headX = -0.16 + Math.sin(t * 0.4) * 0.06;
+      }
+      if (this.mode === 'cheer') {
+        const wave = this.calm ? 0 : Math.sin(t * 7.5);
+        p.y += this.calm ? 0 : Math.abs(Math.sin(t * 3.75)) * 0.05;
+        p.lean = -0.09; p.headX = -0.34; p.headY *= 0.25;
+        p.aL = -2.72 + wave * 0.16; p.aR = -2.72 - wave * 0.16; p.aLz = 0.26 + wave * 0.1; p.aRz = -0.26 + wave * 0.1;
+        p.eL = p.eR = -0.38;
       }
       if (this.mode === 'present') {
         p.aL = -0.62; p.eL = -1.15; p.aLz = -0.04;
