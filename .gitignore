@@ -10,6 +10,7 @@ __pycache__/
 .superpowers/
 .gstack/
 .pytest_cache/
+.worktrees/
 supabase/.temp/
 # frontend
 web/node_modules/

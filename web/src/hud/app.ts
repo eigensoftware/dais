@@ -4,15 +4,17 @@ import { DemoSource } from '../demo/demoSource';
 import { allTasks, buildCompany, companyOfProject, diffTransitions, findTask, type Company, type Transition } from '../model/company';
 import { compact, money, parseTs, roleName, safeLink, words } from '../model/format';
 import { MomentBus } from '../model/moments';
+import { missed, type DirectorView } from '../scene/director';
 import { companyColor } from '../scene/themes';
 import { sameTarget, World, type Selection } from '../scene/world';
 import type { DataSource, OverlayMode, Snapshot, ThemeName } from '../types';
 import { openAddTask } from './actions';
-import { fadeEnds, h, icon, s, setText, toast } from './dom';
+import { fadeEnds, h, icon, s, s as svg, setText, toast } from './dom';
 import { FeedLog } from './feed';
 import { Inspector } from './inspector';
 import { counts, OpsDrawer } from './ops';
 import { Peek } from './peek';
+import { openPostcard } from './postcard';
 import { StatsDrawer } from './stats';
 import { Triage, type Decision } from './triage';
 
@@ -22,6 +24,13 @@ const ONE_PANEL = 1150;
 const SHEET = 700;
 const EDGE = 14;
 const NOTICE = 48;
+/** Milliseconds without a look at the floor that count as away. */
+const AWAY = 30 * 60_000;
+const CAMERA = {
+  director: 'M4 8.5h10.5v8H4zM14.5 11.5l5.5-3v8l-5.5-3M7 5.5h4.5',
+  postcard: 'M4 7.5h3.5l1.5-2h6l1.5 2H20v11H4zM12 10a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
+};
+const cameraIcon = (name: keyof typeof CAMERA) => svg('svg', { viewBox: '0 0 24 24', width: 16, height: 16, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.9, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' }, svg('path', { d: CAMERA[name] }));
 const OVERLAYS: [OverlayMode, string, string][] = [
   ['auto', 'Auto', 'Companies from far, departments and people from near'],
   ['all', 'All', 'The stats of every section'],
@@ -87,6 +96,13 @@ export class App {
   private soundBtn = h('button', { class: 'icon-btn sound-btn', type: 'button', onclick: () => this.toggleSound() });
   private opsBtn = h('button', { class: 'ops-btn', type: 'button', title: 'Live ops (F)', onclick: () => this.toggleOps() }, icon('ops'), h('span', {}, 'Live ops'));
 
+  private directorBtn = h('button', { class: 'icon-btn', type: 'button', title: 'Director mode (C)', 'aria-label': 'Director mode', 'aria-pressed': 'false', onclick: () => this.toggleDirector() }, cameraIcon('director'));
+  /** What the director films, or the offer to catch up. */
+  private reel = h('div', { class: 'reel', role: 'status', hidden: true });
+  private offering = false;
+  /** The last look at the floor before this one. Null when there is nothing to catch up. */
+  private awaySince: number | null = Number(store.get('lastVisit')) || null;
+
   constructor() {
     const host = {
       source: () => this.source!, company: () => this.company, select: (s: Selection | null) => this.pick(s),
@@ -105,7 +121,7 @@ export class App {
     this.peek = new Peek({ company: host.company, companyColor: host.companyColor, blocked: () => this.stats.open || !!document.querySelector('dialog[open]') });
     this.triage = new Triage({
       company: host.company, selection: () => this.selection, decide: (d) => this.decide(d), leave: () => this.world?.focusEnvoy(null),
-      go: (d) => { this.pick(d?.at ?? null, false); if (d) this.world?.focusEnvoy(d.at); },
+      go: (d) => { this.pick(d?.at ?? null, { fly: false, byUser: true }); if (d) this.world?.focusEnvoy(d.at); },
     });
     this.moments.subscribe((m) => this.audio.hear(m, m.project ? this.world?.panOf(m.project) ?? 0 : 0));
   }
@@ -117,7 +133,10 @@ export class App {
         onPick: (s) => { this.peek.dismiss(); this.pick(s); }, 
         // The inspector already tells more about the open section than a peek can.
         onHover: (s) => this.peek.hover(sameTarget(s, this.selection) ? null : s),
+        onTake: () => this.takeCamera(),
       });
+      this.world.director.onChange = (v) => this.paintReel(v);
+      this.world.director.listen(this.moments);
       this.world.setOverlay(this.overlay);
       // The signs and wall displays are drawn on canvas, so draw them again when the typeface arrives.
       document.fonts.load("700 40px 'Archivo Variable'").then(() => this.world?.redrawText());
@@ -129,6 +148,7 @@ export class App {
     this.bindKeys();
     addEventListener('resize', () => this.arrange());
     this.arrange();
+    this.watchVisits();
     void this.connect();
     setInterval(() => this.paintTicker(), 5000);
   }
@@ -175,7 +195,8 @@ export class App {
     this.cost = null;
     this.log.clear();
     this.ops.reset();
-    this.pick(null);
+    this.pick(null, { byUser: false });
+    this.world?.director.setCompany(null);
     this.world?.setAmbient(source.kind === 'demo');
     document.body.dataset.mode = source.kind;
     this.paintSegs();
@@ -187,16 +208,25 @@ export class App {
       if (source.kind === 'live') this.showNotice(ok ? null : 'offline');
     });
     this.stats.reload();
-    // The snapshot has the last few events. Ask once for the longer story; an older server has none.
-    source.feed(120).then((list) => { if (epoch === this.epoch) { this.log.add(list.map((e) => ({ ...e, company: (this.company && companyOfProject(this.company, e.project)?.name) ?? e.company }))); this.ops.refresh(true); } }, () => {});
     const pullCost = () => { if (epoch === this.epoch) source.series(1).then((d) => { this.cost = d.tiles.cost_today; this.tokens = d.tiles.tokens_today; this.paintBar(); }, () => {}); };
     pullCost();
     const t = setInterval(() => (epoch === this.epoch ? pullCost() : clearInterval(t)), 30_000);
   }
   private tokens: number | null = null;
 
+  private async pullFeed(): Promise<void> {
+    const { source, epoch } = this;
+    try {
+      const list = await source!.feed(120);
+      if (epoch !== this.epoch) return;
+      this.log.add(list.map((e) => ({ ...e, company: (this.company && companyOfProject(this.company, e.project)?.name) ?? e.company })));
+      this.ops.refresh(true);
+    } catch { /* an older server has no feed */ }
+  }
+
   private receive(s: Snapshot): void {
     const next = buildCompany(s);
+    const first = !this.company;
     const moves = this.company ? diffTransitions(this.company, next) : [];
     const moments = this.moments.detect(this.company, next);
     if (this.company) this.logEvents(this.company, next, moves);
@@ -217,12 +247,16 @@ export class App {
     this.stats.onSnapshot();
     // Last, so that each subscriber finds the floor and the panels up to date.
     this.moments.emit(moments);
+    // The snapshot has the last few events. Ask once for the longer story; an older server has none.
+    if (first) void this.pullFeed().then(() => this.offerCatchUp());
   }
 
   // ------------------------------------------------------------------ selection
-  /** `fly` is false when somebody else moves the camera. */
-  private pick(s: Selection | null, fly = true): void {
+  /** `fly` is false when triage moves the camera; `byUser` is false when the app itself clears selection. */
+  private pick(s: Selection | null, opts: { fly?: boolean; byUser?: boolean } = {}): void {
+    const { fly = true, byUser = true } = opts;
     if (!this.triage.owns(s)) this.triage.end();
+    if (byUser) this.takeCamera();
     this.selection = s;
     this.world?.select(s);
     this.inspector.show(s);
@@ -278,6 +312,89 @@ export class App {
       this.pick(null);
       this.world?.focus('overview');
     } else this.pick(s);
+  }
+
+  // ------------------------------------------------------------------ director
+  private toggleDirector(): void {
+    const director = this.world?.director;
+    if (!director || !this.company) return;
+    if (director.active) { director.stop(); return; }
+    this.clearStage();
+    director.start();
+  }
+
+  /** The panels about one thing close, so the picture is free. Live ops stays: it is useful on a second screen. */
+  private clearStage(): void {
+    this.offering = false;
+    if (this.stats.open) this.stats.toggle(false);
+    if (this.selection) this.pick(null, { byUser: false });
+  }
+
+  private takeCamera(): void {
+    if (this.world?.director.stop() === 'live') toast('You have the camera. Press C to direct again.');
+  }
+
+  /** Remember when somebody last had the floor on the screen. A second monitor that always shows it is never away. */
+  private watchVisits(): void {
+    const stamp = () => store.set('lastVisit', String(Date.now()));
+    setInterval(() => { if (!document.hidden) stamp(); }, 60_000);
+    addEventListener('pagehide', stamp);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        this.awaySince ??= Number(store.get('lastVisit')) || null;
+        void this.pullFeed().then(() => this.offerCatchUp());
+      }
+      stamp();
+    });
+  }
+
+  private offerCatchUp(): void {
+    const { company, awaySince, world } = this;
+    // The demo that stands in for an empty or silent server is not the story of the founder. Keep the question for the real data.
+    if (!company || !world || !awaySince || (this.source?.kind === 'demo' && this.choice !== 'demo')) return;
+    this.awaySince = null;
+    if (Date.now() - awaySince < AWAY) return;
+    const { count, stops } = missed(company, this.log.events, awaySince);
+    if (!count || world.director.active) return;
+    this.offering = true;
+    this.showReel([
+      h('button', { type: 'button', onclick: () => { this.clearStage(); world.director.tour(stops); } }, `Catch up on ${count} ${count === 1 ? 'update' : 'updates'}`),
+      h('span', { class: 'hint' }, 'Esc to skip'),
+    ], 'Dismiss', () => this.dismissOffer());
+  }
+
+  private dismissOffer(): void {
+    this.offering = false;
+    this.showReel(null);
+  }
+
+  private paintReel(v: DirectorView): void {
+    this.directorBtn.setAttribute('aria-pressed', v.mode === 'off' ? 'false' : 'true');
+    if (v.mode === 'off') this.showReel(null);
+    else {
+      const tour = v.mode === 'tour';
+      this.showReel([tour ? h('b', {}, `${v.step} of ${v.of}`) : h('i', { class: 'rec' }), h('span', { class: 'swap' }, v.caption)], tour ? 'Skip the tour (Esc)' : 'Stop director mode (C)', () => this.world?.director.stop());
+    }
+  }
+
+  private showReel(nodes: Node[] | null, closeLabel = '', close = () => {}): void {
+    this.reel.hidden = !nodes;
+    this.reel.replaceChildren(...(nodes ? [...nodes, h('button', { class: 'icon-btn', type: 'button', title: closeLabel, 'aria-label': closeLabel, onclick: close }, icon('close', 13))] : []));
+    this.fitHeadroom();
+  }
+
+  /** The labels of the floor stay below the lines that stand under the top bar. */
+  private fitHeadroom(): void {
+    if (this.world) this.world.headroom = (this.notice.hidden ? 0 : NOTICE) + (this.reel.hidden ? 0 : NOTICE);
+  }
+
+  private postcard(): void {
+    const { world } = this;
+    const box = openPostcard({ company: () => this.company, theme: () => this.theme, capture: (w, t, hide) => world?.capture(w, t, hide) ?? null });
+    if (!box || !world) return;
+    // The director waits, so both versions of the picture show the same view.
+    world.still = true;
+    box.addEventListener('close', () => { world.still = false; });
   }
 
   // ------------------------------------------------------------------ actions
@@ -374,8 +491,10 @@ export class App {
           this.gatesBtn, this.spend, h('span', { class: 'rule' }), this.loopState, this.loopBtn, this.tickBtn),
         h('div', { class: 'glass group tools' }, this.overlaySeg, this.themeSeg, this.modeSeg, this.soundBtn,
           h('button', { class: 'icon-btn', type: 'button', title: 'Add a task (N)', 'aria-label': 'Add a task', onclick: () => this.addTask(this.currentProject) }, icon('plus')),
+          this.directorBtn,
+          h('button', { class: 'icon-btn', type: 'button', title: 'Postcard (P)', 'aria-label': 'Make a postcard', onclick: () => this.postcard() }, cameraIcon('postcard')),
           h('button', { class: 'icon-btn', type: 'button', title: 'Analytics (S)', 'aria-label': 'Analytics', onclick: () => this.stats.toggle() }, icon('chart')))),
-      this.switcher, this.notice, this.triage.el,
+      this.switcher, this.notice, this.triage.el, this.reel,
       h('div', { class: 'foot' }, this.ticker, this.dock),
       this.ops.el, this.inspector.el, this.stats.el, this.peek.el);
     fadeEnds(this.switcher);
@@ -559,7 +678,7 @@ export class App {
     if (this.notice.dataset.kind === (kind ?? '')) return;
     this.notice.dataset.kind = kind ?? '';
     this.notice.hidden = !kind;
-    if (this.world) this.world.headroom = kind ? NOTICE : 0;
+    this.fitHeadroom();
     if (!kind) return;
     const text = {
       offline: 'No connection to the Dais server. Trying again.',
@@ -569,7 +688,7 @@ export class App {
     }[kind];
     const toDemo = kind === 'offline' || kind === 'empty';
     this.notice.replaceChildren(h('span', {}, text), h('button', { type: 'button', onclick: () => this.setMode(toDemo ? 'demo' : 'live') }, toDemo ? 'See the demo' : 'Go to live'),
-      h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Dismiss', onclick: () => { this.notice.hidden = true; if (this.world) this.world.headroom = 0; } }, icon('close', 13)));
+      h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Dismiss', onclick: () => { this.notice.hidden = true; this.fitHeadroom(); } }, icon('close', 13)));
   }
 
   // ------------------------------------------------------------------ event ticker
@@ -611,6 +730,8 @@ export class App {
       const n = /^Digit[1-9]$/.test(e.code) ? Number(e.code.slice(5)) : 0;
       if (e.key === 'Escape') {
         if (this.stats.open) this.stats.toggle(false);
+        else if (this.offering) this.dismissOffer();
+        else if (this.world?.director.active) this.world.director.stop();
         else if (this.selection) this.pick(null);
       } else if (e.key === '0' || e.key === 'o') this.view('overview');
       else if (e.key === 'i') this.view({ type: 'dais' });
@@ -618,6 +739,8 @@ export class App {
       else if (e.key === 'n') { e.preventDefault(); this.addTask(this.currentProject); }
       else if (e.key === 't') this.setTheme(this.theme === 'loft' ? 'obsidian' : 'loft');
       else if (e.key === 'f') this.toggleOps();
+      else if (e.key === 'c') this.toggleDirector();
+      else if (e.key === 'p') this.postcard();
       else if (e.key === 'h') this.cycleOverlay();
       else if (key === 'j' || key === 'k') {
         // The round starts on the page itself, so that Enter does not press the button that was clicked last.

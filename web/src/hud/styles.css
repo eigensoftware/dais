@@ -803,3 +803,26 @@ td b { font-weight: 580; }
 
 .t3-actions { display: flex; flex-wrap: wrap; gap: 7px; }
 .t3-actions .btn { flex: 1 1 auto; min-height: 33px; padding: 0 11px; font-size: .88rem; }
+
+/* ==== Director mode and postcards ==== */
+.icon-btn[aria-pressed='true'] { background: var(--wash-2); color: var(--accent); }
+/* One line below the top bar, in the free part between the side panels. It goes below the switcher and the notice. */
+.reel { position: absolute; top: var(--top); left: calc(var(--pad-l) + 14px); right: calc(var(--pad-r) + 14px); width: max-content; max-width: min(620px, calc(100vw - var(--pad-l) - var(--pad-r) - 28px)); margin: 0 auto; display: flex; align-items: center; gap: 10px; padding: 5px 6px 5px 15px; border-radius: 99px; background: var(--glass); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); border: 1px solid var(--glass-line); color: var(--ink); white-space: nowrap; }
+.campus .reel { top: calc(var(--top) + 48px); }
+.notice:not([hidden]) + .reel { top: calc(var(--top) + 48px); }
+.campus .notice:not([hidden]) + .reel { top: calc(var(--top) + 96px); }
+.reel .swap { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.reel b { font-weight: 660; font-variant-numeric: tabular-nums; color: var(--ink-2); }
+.reel .hint { color: var(--ink-2); }
+.reel > button:not(.icon-btn) { font-weight: 620; color: var(--accent); padding: 4px; }
+.reel > button:not(.icon-btn):hover { text-decoration: underline; text-underline-offset: 3px; }
+.reel .rec { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); flex: none; }
+.stats-open .reel { visibility: hidden; }
+/* Covers the floor and its labels for a soft cut. `CUT` in world.ts waits for it. */
+.shade { position: fixed; inset: 0; background: var(--page); opacity: 0; pointer-events: none; transition: opacity .25s ease; }
+.shade.on { opacity: 1; }
+/* A fade moves nothing, so it stays for people who want less motion. */
+@media (prefers-reduced-motion: reduce) { .shade { transition-duration: .25s !important; } }
+.modal.postcard { width: min(820px, calc(100vw - 32px)); }
+.postcard .postcard-view { display: block; width: 100%; height: auto; margin-bottom: 14px; border-radius: 4px; box-shadow: 0 8px 28px rgba(0, 0, 0, .28); }
+.postcard footer { display: flex; margin-top: 14px; }

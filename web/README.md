@@ -19,7 +19,8 @@ DAIS_URL=http://127.0.0.1:8791/<token> npm run dev     # dev server with the liv
 | `src/scene/campus.ts` | The founder hub, the company decks and the bridges |
 | `src/scene/grounds.ts` | The floor of a workspace with one company |
 | `src/scene/labels.ts`, `plates.ts` | The labels over the map: free places, pins and stat plates |
-| `src/hud` | Top bar, Live ops drawer, inspector, guarded actions, charts |
+| `src/audio` | Optional spatial Web Audio engine and synthesized voices (`M` to toggle, off by default) |
+| `src/hud` | Top bar, Live ops drawer, inspector, dais triage (`J`/`K`), postcards (`P`), guarded actions, charts |
 
 The founder stands at the lectern on the central dais. The snapshot field `founder.name` sets the name.
 
@@ -43,6 +44,10 @@ Query flags: `?quality=low` turns off reflections and anti-aliasing. `?debug` ex
 | `H` | Overlay: Auto, All, Clean |
 | `L` | Show or hide all labels |
 | `I` | Founder inbox |
+| `J` / `K` / `Enter` | Triage waiting envoys at the dais and open the primary action |
+| `M` | Toggle spatial Web Audio soundscape (off by default) |
+| `C` | Toggle hands-free Director Mode camera |
+| `P` | Frame and save a privacy-safe Postcard PNG |
 | `S` | Analytics |
 | `N` | New task |
 | `T` | Theme |
