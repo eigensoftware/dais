@@ -258,4 +258,75 @@ describe('the celebration of each monument', () => {
       assert.ok(Math.abs(ring.rotation.x) < 1e-6 && Math.abs(ring.rotation.z) < 1e-6, `voice ring not aligned: ${ring.rotation.x}, ${ring.rotation.z}`);
     }
   });
+
+  it('connects every voice monument finial to its prong and seats each ring bead on its arc', () => {
+    /** Split a merged non-indexed BufferGeometry into triangle-connected vertex components. */
+    function components(geo) {
+      const pos = geo.attributes.position;
+      const keyOf = (i) => `${Math.round(pos.getX(i) * 1e4)},${Math.round(pos.getY(i) * 1e4)},${Math.round(pos.getZ(i) * 1e4)}`;
+      const triCount = pos.count / 3;
+      const parent = Int32Array.from({ length: triCount }, (_, i) => i);
+      const find = (x) => (parent[x] === x ? x : (parent[x] = find(parent[x])));
+      const owner = new Map();
+      for (let t = 0; t < triCount; t++) {
+        for (let k = 0; k < 3; k++) {
+          const key = keyOf(t * 3 + k);
+          const prev = owner.get(key);
+          if (prev === undefined) owner.set(key, t);
+          else parent[find(prev)] = find(t);
+        }
+      }
+      const groups = new Map();
+      for (let t = 0; t < triCount; t++) {
+        const root = find(t);
+        let pts = groups.get(root);
+        if (!pts) groups.set(root, (pts = []));
+        for (let k = 0; k < 3; k++) {
+          const idx = t * 3 + k;
+          pts.push(new THREE.Vector3(pos.getX(idx), pos.getY(idx), pos.getZ(idx)));
+        }
+      }
+      return [...groups.values()].map((pts) => {
+        const box = new THREE.Box3().setFromPoints(pts);
+        return { pts, box, size: box.getSize(new THREE.Vector3()), center: box.getCenter(new THREE.Vector3()) };
+      });
+    }
+
+    for (const look of ['obsidian', 'loft']) {
+      const kit = kitOf(look);
+      const voice = monuments.buildMonument('voice', kit, '#48c8f7', new THREE.MeshBasicMaterial(), look === 'loft');
+      const metalPedestal = voice.group.children[0].children.find((m) => m.material === kit.mats.metal);
+      const upper = components(metalPedestal.geometry).filter((c) => c.box.max.y > 0.65);
+      const finials = upper.filter((c) => c.size.y < 0.15);
+      const prongs = upper.filter((c) => c.size.y >= 0.35);
+      assert.equal(finials.length, 4, `${look}: expected 4 finials`);
+      assert.equal(prongs.length, 4, `${look}: expected 4 prongs`);
+
+      for (const finial of finials) {
+        const radius = Math.max(finial.size.x, finial.size.y, finial.size.z) / 2;
+        const nearest = Math.min(...prongs.flatMap((p) => p.pts.map((v) => v.distanceTo(finial.center))));
+        assert.ok(nearest <= radius + 1e-3, `${look}: finial at ${finial.center.toArray().map((n) => n.toFixed(3))} detached from prongs (min dist ${nearest.toFixed(3)} > r=${radius.toFixed(3)})`);
+      }
+      for (const prong of prongs) {
+        // Prong foot meets the central socket (y <= 0.50, radial <= 0.30) rather than hovering over the outer dais.
+        const foot = prong.pts.reduce((lo, v) => (v.y < lo.y ? v : lo));
+        assert.ok(Math.hypot(foot.x, foot.z) <= 0.30, `${look}: prong foot hovers outside socket at r=${Math.hypot(foot.x, foot.z).toFixed(3)}`);
+      }
+
+      const spire = voice.group.children.find((o) => Math.abs(o.position.y - 1.68) < 1e-9);
+      for (const ring of spire.children.slice(0, 3)) {
+        const metalRing = ring.children[0].children.find((m) => m.material === kit.mats.metal);
+        const parts = components(metalRing.geometry);
+        const beads = parts.filter((c) => c.size.x < 0.12 && c.size.z < 0.12);
+        const arcs = parts.filter((c) => c.size.x >= 0.12 || c.size.z >= 0.12);
+        assert.equal(beads.length, 2, `${look}: expected 2 ring beads`);
+        assert.equal(arcs.length, 2, `${look}: expected 2 brass arcs`);
+        for (const bead of beads) {
+          const radius = Math.max(bead.size.x, bead.size.y, bead.size.z) / 2;
+          const nearest = Math.min(...arcs.flatMap((a) => a.pts.map((v) => v.distanceTo(bead.center))));
+          assert.ok(nearest <= radius, `${look}: ring bead detached from arc (min dist ${nearest.toFixed(3)} > r=${radius.toFixed(3)})`);
+        }
+      }
+    }
+  });
 });

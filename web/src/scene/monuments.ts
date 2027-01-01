@@ -709,7 +709,7 @@ function buildVoiceMonument(kit: Kit, accent: string, status: THREE.MeshBasicMat
   for (let i = 0; i < 4; i++) {
     const a = (i / 4) * TAU + Math.PI / 4;
     b.at({ ry: a }, () => {
-      b.box('metal', brass, 0.042, 0.56, 0.075, { y: 0.72, z: 0.34, rx: -0.32 }, 0.012);
+      b.box('metal', brass, 0.042, 0.56, 0.075, { y: 0.72, z: 0.34, rx: 0.32 }, 0.012);
       b.ball('metal', brass, 0.036, { y: 1.0, z: 0.43 }, 12);
     });
   }
@@ -739,7 +739,7 @@ function buildVoiceMonument(kit: Kit, accent: string, status: THREE.MeshBasicMat
     for (const offset of [0, Math.PI]) {
       rb.torus('metal', brass, spec.r, spec.tube, { rx: Math.PI / 2, ry: offset }, span, 36);
       const mid = offset + span / 2;
-      rb.ball('metal', brass, spec.tube * 1.9, { x: Math.cos(mid) * spec.r, z: -Math.sin(mid) * spec.r }, 10);
+      rb.ball('metal', brass, spec.tube * 1.9, { x: Math.cos(mid) * spec.r, z: Math.sin(mid) * spec.r }, 10);
     }
     ring.add(rb.build(kit.mats));
     for (const offset of [0, Math.PI]) {
