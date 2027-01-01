@@ -12,6 +12,7 @@ Shelled by the `dais` CLI via __main__ (like actions.py); importable by tests an
 the scheduler.
 """
 import json
+import math
 import os
 import re
 import sqlite3
@@ -19,9 +20,13 @@ import sys
 import time
 
 IMPLICIT_ACTORS = {"founder", "system"}          # never scheduled as agents
-GUARD_ATOMS = {"confirm", "typed_confirm", "unblocked", "note"}
+GUARD_ATOMS = {"confirm", "typed_confirm", "unblocked", "note", "verdict"}
 GUARD_PREFIXES = ("verify:", "attest:", "role:")
-EFFECT_KINDS = {"spawn", "aggregate", "script", "then"}
+EFFECT_KINDS = {"spawn", "spawn_from_meta", "aggregate", "script", "then"}
+DAIS_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_SLUG_RE = re.compile(r"^[a-z0-9._-]+$")
+_LOCKED_METRIC_STATES = frozenset({"active", "measuring", "scoring"})
+_THRESHOLD_OPS = frozenset({">=", "<=", ">", "<", "=="})
 
 
 # --------------------------------------------------------------------------- #
@@ -55,6 +60,79 @@ def project_machine_path(home, project, ref=None):
     return default_machine_path(None, ref)
 
 
+def _project_yaml_line(home, project, key):
+    """Read a flat `key: value` line from projects/<project>/project.yaml ('' if absent)."""
+    if not home or not project:
+        return ""
+    path = os.path.join(home, "projects", project, "project.yaml")
+    try:
+        text = open(path, encoding="utf-8").read()
+    except OSError:
+        return ""
+    m = re.search(r"(?m)^%s:[ \t]*(.*)$" % re.escape(key), text)
+    return m.group(1).split(" #", 1)[0].strip() if m else ""
+
+
+def machine_for(home, project):
+    """Resolve the machine path for `project`, honoring `machine:` in project.yaml."""
+    ref = _project_yaml_line(home, project, "machine") or None
+    return project_machine_path(home, project, ref)
+
+
+def company_slug(name):
+    """Canonical company slug shared across machine.py, goal.py, and scheduler.py."""
+    return re.sub(r"[^a-z0-9]+", "-", str(name or "").strip().lower()).strip("-")
+
+
+def workspace_slug(home):
+    """Canonical workspace company slug (`workspace:` in dais.yaml, else directory basename)."""
+    if not home:
+        return ""
+    dy = os.path.join(home, "dais.yaml")
+    if os.path.isfile(dy):
+        try:
+            text = open(dy, encoding="utf-8").read()
+            m = re.search(r"(?m)^workspace:[ \t]*(.*)$", text)
+            if m:
+                val = m.group(1).split(" #", 1)[0].strip()
+                if val:
+                    return company_slug(val)
+        except OSError:
+            pass
+    return company_slug(os.path.basename(os.path.abspath(home)))
+
+
+def project_company_slug(home, project):
+    """Canonical company slug for `project` (`company:`/`product:` in project.yaml, else workspace)."""
+    raw = _project_yaml_line(home, project, "company") or _project_yaml_line(home, project, "product")
+    return company_slug(raw) if raw else workspace_slug(home)
+
+
+def normalize_metric_key(raw):
+    """Canonicalize 'project/key' or 'project.key' -> 'project/key' ('' if malformed)."""
+    s = str(raw or "").strip()
+    if "/" in s:
+        p, k = s.split("/", 1)
+    elif "." in s:
+        p, k = s.split(".", 1)
+    else:
+        return ""
+    p, k = p.strip(), k.strip()
+    return f"{p}/{k}" if (p and k) else ""
+
+
+def _home_of(conn):
+    """Resolve workspace home directory from a SQLite connection's main DB path (or None)."""
+    try:
+        rows = conn.execute("PRAGMA database_list").fetchall()
+        for r in rows:
+            if r[1] == "main" and r[2]:
+                return os.path.dirname(os.path.abspath(r[2]))
+    except sqlite3.Error:
+        pass
+    return None
+
+
 # --------------------------------------------------------------------------- #
 # lint — coherence only (errors block); policy/safety is advisory (warns)
 # --------------------------------------------------------------------------- #
@@ -85,6 +163,8 @@ def lint(m):
     _lint_e7_then_needs_system_edge(edges, errors)
     _lint_e8_bounce(states, edges, errors, warns)
     _lint_e9_dispatch_when(m, states, errors)
+    _lint_e10_spawn_from_meta(m, edges, errors)
+    _lint_e11_system_verify_declared(m, edges, errors)
     _lint_w1_reachability(states, edges, out, warns)
     _lint_w2_terminal_reach(states, edges, warns)
     _lint_w3_unguarded_outward(states, edges, warns)
@@ -117,6 +197,10 @@ def _lint_e1_references(m, states, edges, errors):
         for k in eff:
             if k not in EFFECT_KINDS:
                 errors.append(f"E1 {tag}: unknown effect kind {k!r}")
+        if "spawn_from_meta" in eff:
+            sfm = eff["spawn_from_meta"]
+            if not isinstance(sfm, str) or not sfm.strip():
+                errors.append(f"E1 {tag}: spawn_from_meta must be a non-empty meta key string")
         earlier = []
         for sp in spawn_specs(eff):
             if not isinstance(sp, dict):
@@ -295,6 +379,36 @@ def _lint_e9_dispatch_when(m, states, errors):
                           f"command — the gate fails closed, so nothing in {s!r} would ever dispatch")
 
 
+def _lint_e10_spawn_from_meta(m, edges, errors):
+    """E10: `spawn_from_meta` fans out cross-project work from task metadata, so its edge must be
+    owned by a human role and must never be tagged `yolo`."""
+    humans = {r for r, meta in (m.get("roles") or {}).items()
+              if isinstance(meta, dict) and meta.get("human")} | {"founder"}
+    for e in edges:
+        if "spawn_from_meta" not in (e.get("effect") or {}):
+            continue
+        tag = f"{e.get('from')}--{e.get('verb')}-->{e.get('to')}"
+        if e.get("by") not in humans:
+            errors.append(f"E10 {tag}: spawn_from_meta must be owned by a human role (got {e.get('by')!r})")
+        if e.get("yolo"):
+            errors.append(f"E10 {tag}: spawn_from_meta edge may not be tagged yolo")
+
+
+def _lint_e11_system_verify_declared(m, edges, errors):
+    """E11: a `by: system` edge carrying a `verify:<check>` guard must declare `checks.<check>`
+    (system sweeps cannot self-assert `--verify`, so an undeclared check would never fire)."""
+    checks = (m or {}).get("checks", {}) or {}
+    for e in edges:
+        if e.get("by") != "system":
+            continue
+        tag = f"{e.get('from')}--{e.get('verb')}-->{e.get('to')}"
+        for g in e.get("guards", []):
+            if g.startswith("verify:"):
+                name = g[len("verify:"):]
+                if not name or name not in checks:
+                    errors.append(f"E11 {tag}: system guard {g!r} names no declared checks.{name}")
+
+
 def _lint_w4_yolo_outward(edges, warns):
     """W4: a yolo-tagged edge with an outward script effect publishes/deploys with no human in
     the loop while yolo is on. Legitimate (that is the point of the mode) but must be conscious."""
@@ -394,11 +508,12 @@ _PRIORITY_RANK = PRIORITY_RANK
 
 
 def _dep_open(conn, tid):
-    """True if the task waits on a tasks.blocked_on predecessor that hasn't reached 'done'.
+    """True if the task waits on a tasks.blocked_on predecessor that hasn't reached 'done' — OR
+    if that 'done' predecessor spawned follow-up work (`spawned_from` lineage, e.g. an approved
+    proposal whose `[impl]` child is still open) that hasn't reached 'done' yet.
     A cancelled predecessor keeps the downstream task blocked (rejected prerequisite ≠ satisfied),
     while a dangling ref (deleted predecessor) or a pre-migration DB with no blocked_on column
-    counts as unblocked, so work is never stranded. (This is the cross-task dependency; the
-    `blocked` STATE + blocks_parent links are separate and handled by dispatch_role/_blockers_open.)"""
+    counts as unblocked, so work is never stranded. Excludes `tid` itself to prevent self-deadlock."""
     try:
         row = conn.execute("SELECT blocked_on FROM tasks WHERE id=?", (tid,)).fetchone()
     except sqlite3.Error:
@@ -407,7 +522,30 @@ def _dep_open(conn, tid):
     if not dep:
         return False
     pred = conn.execute("SELECT status FROM tasks WHERE id=?", (dep,)).fetchone()
-    return bool(pred) and pred[0] != "done"
+    if not pred:
+        return False
+    if pred[0] != "done":
+        return True
+    try:
+        seen = {dep, tid}
+        queue = [dep]
+        while queue:
+            cur = queue.pop(0)
+            kids = conn.execute(
+                "SELECT child_id FROM task_links WHERE parent_id=? AND rel='spawned_from'",
+                (cur,),
+            ).fetchall()
+            for (cid,) in kids:
+                if cid in seen:
+                    continue
+                seen.add(cid)
+                crow = conn.execute("SELECT status FROM tasks WHERE id=?", (cid,)).fetchone()
+                if crow and crow[0] != "done":
+                    return True
+                queue.append(cid)
+    except sqlite3.Error:
+        pass
+    return False
 
 
 def _live_pins(conn, project):
@@ -441,7 +579,7 @@ def _gate_passes(conn, m, rid, project, check, cache):
         task = row if row is not None else {"id": rid, "project": project}
         if not hasattr(task, "keys"):
             task = _Row(task)
-        cache[key] = _run_check(m, check, task) is True
+        cache[key] = _run_check(m, check, task, home=_home_of(conn)) is True
     return cache[key]
 
 
@@ -612,16 +750,99 @@ class GuardFailure(Exception):
 def task_row(conn, tid):
     """The engine's view of a task (public: UIs fetch through this too, so guard predicates
     like attest_fact/prompts_for see the same columns enforcement sees).
-    touches_migrations (0005) and parked_from (0004) arrive by migration — degrade gracefully on an
-    unmigrated db by peeling the newest columns off the SELECT until one succeeds."""
+    touches_migrations (0005), parked_from (0004), and meta (0019) arrive by migration — degrade
+    gracefully on an unmigrated db by selecting only columns present in PRAGMA table_info."""
     wanted = ("id", "project", "status", "title", "assignee", "parked_from", "touches_migrations",
-              "pr_url", "check_results")
+              "pr_url", "check_results", "meta")
     try:
         have = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
     except sqlite3.OperationalError:
         return None
     cols = [c for c in wanted if c in have]          # whatever this db's migrations provide
     return conn.execute(f"SELECT {','.join(cols)} FROM tasks WHERE id=?", (tid,)).fetchone()
+
+
+def parse_meta(raw):
+    """Parse tasks.meta (dict or JSON string) into a dict, or {} when absent/malformed."""
+    if raw is None or raw == "":
+        return {}
+    if isinstance(raw, dict):
+        return dict(raw)
+    try:
+        obj = json.loads(raw)
+        return obj if isinstance(obj, dict) else {}
+    except (ValueError, TypeError):
+        return {}
+
+
+def _is_finite_num(v):
+    return not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(float(v))
+
+
+def _validate_meta_spend(meta):
+    """Derive/validate meta.has_spend against finite meta.cost_usd. Fails closed on null/NaN
+    or bare has_spend=false with no cost_usd. Returns a normalized copy."""
+    out = dict(meta)
+    if "cost_usd" in out:
+        c = out["cost_usd"]
+        if c is None:
+            raise ValueError("meta.cost_usd cannot be null (use 0 for zero spend)")
+        if not _is_finite_num(c) or float(c) < 0.0:
+            raise ValueError(f"meta.cost_usd must be a finite non-negative number (got {c!r})")
+        expected = float(c) > 0.0
+        if "has_spend" in out and out["has_spend"] is not None:
+            if bool(out["has_spend"]) != expected:
+                raise ValueError(
+                    f"meta.has_spend ({out['has_spend']!r}) conflicts with meta.cost_usd ({c!r})"
+                )
+        out["has_spend"] = expected
+    elif "has_spend" in out and out["has_spend"] is not None and not out["has_spend"]:
+        raise ValueError("meta.has_spend=false requires an explicit finite meta.cost_usd=0")
+    return out
+
+
+def set_meta(conn, m, tid, patch, commit=True):
+    """Atomically patch tasks.meta via SQLite json_patch() with CAS status guard.
+    Freeze rule: meta is mutable ONLY while the task is in an `initial` state of its machine
+    (prevents moving goalposts after submission; founder uses `request_changes` to reopen)."""
+    if isinstance(patch, str):
+        try:
+            patch = json.loads(patch)
+        except ValueError as ex:
+            raise ValueError(f"meta must be valid JSON: {ex}")
+    if not isinstance(patch, dict):
+        raise ValueError("meta must be a JSON object")
+    have = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
+    if "meta" not in have:
+        raise ValueError("tasks.meta requires a schema upgrade — run `dais migrate` first")
+    task = task_row(conn, tid)
+    if not task:
+        raise ValueError(f"no such task: {tid}")
+    st = task["status"]
+    if not (m.get("states", {}).get(st) or {}).get("initial"):
+        raise GuardFailure(
+            f"meta on {tid} is frozen in state {st!r} (only editable in an initial state)"
+        )
+    merged = parse_meta(task["meta"] if "meta" in task.keys() else None)
+    merged.update(patch)
+    # If caller updates cost_usd without explicitly supplying has_spend, re-derive has_spend
+    # from the new cost_usd instead of colliding with the previously derived boolean.
+    if "cost_usd" in patch and "has_spend" not in patch:
+        merged.pop("has_spend", None)
+    normalized = _validate_meta_spend(merged)
+    patch_out = dict(patch)
+    if "has_spend" in normalized and ("cost_usd" in patch or "has_spend" in patch):
+        patch_out["has_spend"] = normalized["has_spend"]
+    cur = conn.execute(
+        "UPDATE tasks SET meta=json_patch(COALESCE(meta,'{}'), ?), updated_at=datetime('now') "
+        "WHERE id=? AND status=?",
+        (json.dumps(patch_out, separators=(",", ":")), tid, st),
+    )
+    if cur.rowcount != 1:
+        raise GuardFailure(f"task {tid} left state {st!r} concurrently — meta update refused")
+    if commit:
+        conn.commit()
+    return normalized
 
 
 def _prefix_candidates(name):
@@ -719,21 +940,29 @@ def _blockers_open(conn, tid):
     return False
 
 
-def _run_check(m, check, task):
+def _run_check(m, check, task, home=None, timeout=600):
     """Run the machine's declared checker command for `verify:<check>` (the machine's `checks`
     map: {name: shell command}). True = passed (exit 0). None = no checker declared, so the
-    guard can only be satisfied by an explicit --verify self-assertion from the firing role."""
+    guard can only be satisfied by an explicit --verify self-assertion from the firing role.
+    Checks MUST be read-only (fire() runs them inside an open SAVEPOINT)."""
     cmd = (m or {}).get("checks", {}).get(check)
     if not cmd:
         return None
     import subprocess
-    env = dict(os.environ, DAIS_TASK=task["id"], DAIS_PROJECT=task["project"] or "")
+    env = dict(
+        os.environ,
+        DAIS_ROOT=DAIS_ROOT,
+        DAIS_TASK=task["id"],
+        DAIS_PROJECT=task["project"] or "",
+    )
+    if home:
+        env["DAIS_HOME"] = home
     if "pr_url" in task.keys() and task["pr_url"]:
         env["DAIS_PR"] = task["pr_url"]
     try:
         return subprocess.run(cmd, shell=True, env=env,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                              timeout=600).returncode == 0
+                              timeout=timeout).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 
@@ -810,6 +1039,25 @@ def attest_fact(guard, task):
     cond = cond.strip()
     if cond.startswith("when task:") and task is not None:
         key = cond[len("when task:"):].strip()
+        if key.startswith("meta."):
+            mkey = key[len("meta."):].strip()
+            raw_meta = task["meta"] if "meta" in task.keys() else None
+            if raw_meta:
+                try:
+                    mobj = json.loads(raw_meta) if isinstance(raw_meta, str) else raw_meta
+                except (ValueError, TypeError):
+                    mobj = None
+                if isinstance(mobj, dict):
+                    if mkey == "has_spend":
+                        # Fail-safe: lift spend attest ONLY when a finite cost_usd <= 0 is
+                        # explicitly recorded AND has_spend is not truthy.
+                        c = mobj.get("cost_usd")
+                        if _is_finite_num(c) and float(c) <= 0.0 and not mobj.get("has_spend"):
+                            return None
+                        return fact
+                    if mkey in mobj and mobj[mkey] is not None and not mobj[mkey]:
+                        return None
+            return fact
         val = task[key] if key in task.keys() else None
         if val is not None and not val:              # column present AND falsy → requirement lifts
             return None
@@ -850,7 +1098,28 @@ def prompts_for(m, edge, task):
     return out
 
 
-def _check_guards(conn, m, edge, task, ctx):
+def _precheck_verifiers(m, edge, task, ctx, actor=None, home=None, check_timeout=600):
+    """Run read-only `verify:<check>` subprocesses BEFORE opening the SQLite write SAVEPOINT
+    so slow checks never hold a write lock against concurrent writers."""
+    results = {}
+    for g in edge.get("guards", []):
+        if not g.startswith("verify:"):
+            continue
+        check = g[len("verify:"):]
+        has_cmd = bool((m or {}).get("checks", {}).get(check))
+        allow_self = (not has_cmd) or (actor == "founder")
+        v = (ctx.get("verifiers") or {}).get(check) if allow_self else None
+        if v is None:
+            rec = check_result(task, check)
+            if rec is not None:
+                v = bool(rec.get("ok"))
+        if v is None:
+            v = _run_check(m, check, task, home=home, timeout=check_timeout)
+        results[check] = bool(v)
+    return results
+
+
+def _check_guards(conn, m, edge, task, ctx, actor=None, home=None, check_timeout=600, pre_verified=None):
     for g in edge.get("guards", []):
         if g == "confirm":
             if not ctx.get("confirm"):
@@ -866,16 +1135,19 @@ def _check_guards(conn, m, edge, task, ctx):
             if fact and not (ctx.get("attest") or {}).get(fact):
                 raise GuardFailure(f"guard `attest:{fact}` unmet (needs --attest {fact})")
         elif g.startswith("verify:"):
-            # an explicit --verify (the firing role asserting it ran the check) wins; else the
-            # machine's declared checker command runs; a check with neither fails closed.
             check = g[len("verify:"):]
-            v = (ctx.get("verifiers") or {}).get(check)
-            if v is None:                            # a fresh `dais check` record for this PR (2.7)
-                rec = check_result(task, check)
-                if rec is not None:
-                    v = bool(rec.get("ok"))
-            if v is None:
-                v = _run_check(m, check, task)
+            if pre_verified is not None and check in pre_verified:
+                v = pre_verified[check]
+            else:
+                has_cmd = bool((m or {}).get("checks", {}).get(check))
+                allow_self = (not has_cmd) or (actor == "founder")
+                v = (ctx.get("verifiers") or {}).get(check) if allow_self else None
+                if v is None:                            # a fresh `dais check` record for this PR (2.7)
+                    rec = check_result(task, check)
+                    if rec is not None:
+                        v = bool(rec.get("ok"))
+                if v is None:
+                    v = _run_check(m, check, task, home=home, timeout=check_timeout)
             if not v:
                 raise GuardFailure(f"guard `verify:{check}` unmet (no fresh `dais check` record, "
                                    f"checker returned false/absent, no --verify)")
@@ -888,9 +1160,204 @@ def _check_guards(conn, m, edge, task, ctx):
             if not (ctx.get("notes") or "").strip():
                 raise GuardFailure('guard `note` unmet (this edge carries founder input — '
                                    'add --notes "the answer / change request")')
+        elif g == "verdict":
+            v = _parse_verdict(ctx.get("verdict"))
+            if not v:
+                raise GuardFailure("guard `verdict` unmet (supply structured --verdict JSON object)")
 
 
-def fire(conn, m, tid, verb, actor, ctx=None, _nested=False):
+def _validate_threshold_spec(name, spec):
+    if spec is None:
+        return
+    if not isinstance(spec, dict) or spec.get("op") not in _THRESHOLD_OPS or not _is_finite_num(spec.get("value")):
+        raise GuardFailure(
+            f"meta.{name} must be an object {{op: one of {sorted(_THRESHOLD_OPS)}, value: finite number}} "
+            f"(bare scalars are rejected to prevent inverted thresholds)"
+        )
+
+
+def _validate_bet_contract(meta):
+    """Validate structured bet fields when a task carries a bet contract."""
+    is_bet = meta.get("kind") == "bet" or any(
+        k in meta for k in ("target_metric", "window_days", "scale_if", "kill_if", "min_sample")
+    )
+    if not is_bet:
+        return
+    if not str(meta.get("hypothesis") or "").strip():
+        raise GuardFailure("bet meta requires a non-empty 'hypothesis'")
+    norm_metric = normalize_metric_key(meta.get("target_metric"))
+    if not norm_metric:
+        raise GuardFailure("bet meta requires 'target_metric' in 'project/metric_key' format")
+    mproj = norm_metric.split("/", 1)[0]
+    if not _SLUG_RE.match(mproj):
+        raise GuardFailure(f"bet meta.target_metric has invalid project slug {mproj!r}")
+    if "cost_usd" not in meta or not _is_finite_num(meta.get("cost_usd")) or float(meta["cost_usd"]) < 0.0:
+        raise GuardFailure("bet meta requires explicit finite 'cost_usd' >= 0")
+    wd = meta.get("window_days")
+    if not _is_finite_num(wd) or not (1.0 <= float(wd) <= 90.0):
+        raise GuardFailure(f"bet meta requires finite 'window_days' in 1..90 (got {wd!r})")
+    if "grace_days" in meta and meta["grace_days"] is not None:
+        gd = meta["grace_days"]
+        if not _is_finite_num(gd) or float(gd) < 0.0:
+            raise GuardFailure(f"bet meta.grace_days must be a finite number >= 0 (got {gd!r})")
+    if "min_sample" in meta and meta["min_sample"] is not None:
+        ms = meta["min_sample"]
+        if not _is_finite_num(ms) or float(ms) <= 0.0:
+            raise GuardFailure(f"bet meta.min_sample must be a finite number > 0 (got {ms!r})")
+    if "semantics" in meta and meta["semantics"] is not None:
+        if meta["semantics"] not in ("window", "cumulative", "gauge"):
+            raise GuardFailure(f"bet meta.semantics must be window|cumulative|gauge (got {meta['semantics']!r})")
+    if "direction" in meta and meta["direction"] is not None:
+        if meta["direction"] not in ("up", "down"):
+            raise GuardFailure(f"bet meta.direction must be up|down (got {meta['direction']!r})")
+    _validate_threshold_spec("scale_if", meta.get("scale_if"))
+    _validate_threshold_spec("kill_if", meta.get("kill_if"))
+
+
+def _check_metric_lock(conn, task, ctx, actor):
+    """Enforce max 1 bet per normalized target_metric across active|measuring|scoring.
+    Only founder with explicit ctx.force_overlap may override."""
+    meta = parse_meta(task["meta"] if "meta" in task.keys() else None)
+    norm_metric = normalize_metric_key(meta.get("target_metric"))
+    if not norm_metric:
+        return
+    if actor == "founder" and bool((ctx or {}).get("force_overlap")):
+        return
+    try:
+        rows = conn.execute(
+            "SELECT id, status, meta FROM tasks WHERE project=? AND id<>? "
+            "AND status IN ('active','measuring','scoring') AND meta IS NOT NULL",
+            (task["project"], task["id"]),
+        ).fetchall()
+    except sqlite3.Error:
+        return
+    for r in rows:
+        other = parse_meta(r["meta"])
+        if normalize_metric_key(other.get("target_metric")) == norm_metric:
+            raise GuardFailure(
+                f"target_metric {norm_metric!r} is already locked by {r['id']} ({r['status']}); "
+                f"finish it first or pass force_overlap as founder"
+            )
+
+
+def validate_spawn_plan(conn, m, task, key, home=None, ctx=None, check_overlap=False, actor=None):
+    """Validate `task.meta[key]` for `effect.spawn_from_meta`.
+    Returns normalized list of validated child specs, or raises GuardFailure."""
+    eff_home = home or _home_of(conn)
+    if not eff_home:
+        raise GuardFailure("spawn_from_meta requires a file-backed dais.db or explicit home")
+    try:
+        existing = conn.execute(
+            "SELECT child_id FROM task_links WHERE parent_id=? AND rel='part_of' LIMIT 1",
+            (task["id"],),
+        ).fetchone()
+    except sqlite3.Error:
+        existing = None
+    if existing:
+        raise GuardFailure(f"{task['id']} already spawned part_of children (refusing duplicate spawn)")
+
+    raw_meta = task["meta"] if "meta" in task.keys() else None
+    meta = parse_meta(raw_meta)
+    try:
+        _validate_meta_spend(meta)
+    except ValueError as ex:
+        raise GuardFailure(str(ex))
+    _validate_bet_contract(meta)
+
+    plan = meta.get(key)
+    if not isinstance(plan, list) or not (1 <= len(plan) <= 8):
+        raise GuardFailure(f"meta.{key} must be a list of 1..8 planned child tasks")
+
+    if check_overlap:
+        _check_metric_lock(conn, task, ctx, actor)
+
+    parent_comp = project_company_slug(eff_home, task["project"])
+
+    validated = []
+    for i, entry in enumerate(plan):
+        if not isinstance(entry, dict):
+            raise GuardFailure(f"meta.{key}[{i}] must be an object")
+        proj = str(entry.get("project") or "").strip()
+        title = str(entry.get("title") or "").strip()
+        if not proj or not _SLUG_RE.match(proj):
+            raise GuardFailure(f"meta.{key}[{i}]: invalid project slug {proj!r}")
+        if not title:
+            raise GuardFailure(f"meta.{key}[{i}]: missing title")
+        py = os.path.join(eff_home, "projects", proj, "project.yaml")
+        if not os.path.isfile(py):
+            raise GuardFailure(f"meta.{key}[{i}]: unknown project {proj!r}")
+        if _project_yaml_line(eff_home, proj, "archived").lower() in ("true", "yes", "1"):
+            raise GuardFailure(f"meta.{key}[{i}]: target project {proj!r} is archived")
+        child_comp = project_company_slug(eff_home, proj)
+        if child_comp != parent_comp:
+            raise GuardFailure(
+                f"meta.{key}[{i}]: project {proj!r} belongs to company {child_comp or '(none)'!r}, "
+                f"expected {parent_comp!r}"
+            )
+        prio = str(entry.get("priority") or "medium").strip().lower()
+        if prio not in PRIORITY_ORDER:
+            raise GuardFailure(f"meta.{key}[{i}]: invalid priority {prio!r}")
+        mp = machine_for(eff_home, proj)
+        try:
+            tm = load(mp)
+        except Exception as ex:
+            raise GuardFailure(f"meta.{key}[{i}]: cannot load machine for {proj!r}: {ex}")
+        tstates = tm.get("states", {})
+        initials = [s for s, sm in tstates.items() if isinstance(sm, dict) and sm.get("initial")]
+        init_st = str(entry.get("initial") or "").strip() or tm.get("entry") or (initials[0] if initials else "")
+        if init_st not in tstates or not (tstates.get(init_st) or {}).get("initial"):
+            raise GuardFailure(
+                f"meta.{key}[{i}]: state {init_st!r} is not an initial state of {proj!r} "
+                f"(allowed: {', '.join(initials) or 'none'})"
+            )
+        _, _, rlane = release_lane(tm)
+        if init_st in rlane:
+            raise GuardFailure(
+                f"meta.{key}[{i}]: initial state {init_st!r} is inside {proj!r}'s release lane"
+            )
+        dep_idx = entry.get("depends_on_idx")
+        if dep_idx is not None:
+            if isinstance(dep_idx, bool) or not isinstance(dep_idx, int) or not (0 <= dep_idx < i):
+                raise GuardFailure(
+                    f"meta.{key}[{i}]: depends_on_idx must be an integer in 0..{i - 1} (got {dep_idx!r})"
+                )
+        rw = entry.get("ready_when")
+        if rw is None:
+            ready_when = ["done"]
+        elif isinstance(rw, list) and rw and all(isinstance(s, str) and s in tstates for s in rw):
+            bad_rw = [s for s in rw if s == "cancelled" or (tstates.get(s) or {}).get("initial")]
+            if bad_rw:
+                raise GuardFailure(
+                    f"meta.{key}[{i}]: ready_when cannot include initial or cancelled states ({bad_rw})"
+                )
+            ready_when = list(rw)
+        else:
+            raise GuardFailure(
+                f"meta.{key}[{i}]: ready_when must be a non-empty list of valid states in {proj!r}"
+            )
+        validated.append({
+            "project": proj,
+            "title": title,
+            "priority": prio,
+            "initial": init_st,
+            "depends_on_idx": dep_idx,
+            "ready_when": ready_when,
+            "notes": str(entry.get("notes") or "").strip(),
+            "machine": tm,
+        })
+    return validated
+
+
+def _format_spawn_plan_note(key, specs):
+    lines = [f"validated {key} ({len(specs)} child task{'s' if len(specs) != 1 else ''}):"]
+    for i, sp in enumerate(specs):
+        dep = f", after #{sp['depends_on_idx'] + 1}" if sp["depends_on_idx"] is not None else ""
+        rw = ",".join(sp["ready_when"])
+        lines.append(f"  {i + 1}. [{sp['project']}] {sp['title']} (state={sp['initial']}, prio={sp['priority']}, ready_when={rw}{dep})")
+    return "\n".join(lines)
+
+
+def fire(conn, m, tid, verb, actor, ctx=None, _nested=False, home=None, check_timeout=600):
     """Fire the (state,verb) edge as `actor`. Validates actor + guards, applies the state change,
     then runs effects — which themselves fire edges. Returns a result dict. Raises GuardFailure.
 
@@ -900,8 +1367,27 @@ def fire(conn, m, tid, verb, actor, ctx=None, _nested=False):
     (`WHERE status=<from>`), so two racing fires can't both apply (and double-run effects) —
     the loser sees the task moved and fails cleanly."""
     ctx = ctx or {}
+    eff_home = home or _home_of(conn)
     top = not _nested
+
+    # Run read-only `verify:` subprocess checks BEFORE opening the SQLite write SAVEPOINT
+    # so external checks never hold a DB write lock against concurrent writers.
+    # Skip the pre-read entirely when no edge for `verb` carries a `verify:` guard.
+    pre_verified = None
     if top:
+        has_verify = any(
+            e.get("verb") == verb and any(g.startswith("verify:") for g in e.get("guards", []))
+            for e in (m or {}).get("edges", [])
+        )
+        if has_verify:
+            pre_task = task_row(conn, tid)
+            if pre_task:
+                pre_edge = _find_edge(m, pre_task["status"], verb)
+                if pre_edge and actor == pre_edge.get("by"):
+                    if any(g.startswith("verify:") for g in pre_edge.get("guards", [])):
+                        pre_verified = _precheck_verifiers(
+                            m, pre_edge, pre_task, ctx, actor=actor, home=eff_home, check_timeout=check_timeout
+                        )
         # SAVEPOINT (not BEGIN) so a caller's open transaction is joined, not clobbered;
         # standalone it opens one. Rollback-to-savepoint undoes only this fire's work.
         conn.execute("SAVEPOINT dais_fire")
@@ -921,7 +1407,10 @@ def fire(conn, m, tid, verb, actor, ctx=None, _nested=False):
             raise ValueError(f"no edge {verb!r} from state {task['status']!r} for task {tid}")
         if actor != edge.get("by"):
             raise GuardFailure(f"actor {actor!r} may not fire this edge (owner is {edge.get('by')!r})")
-        _check_guards(conn, m, edge, task, ctx)
+        _check_guards(
+            conn, m, edge, task, ctx,
+            actor=actor, home=eff_home, check_timeout=check_timeout, pre_verified=pre_verified,
+        )
         verdict = _parse_verdict(ctx.get("verdict"))   # plan 3.4: refuse malformed JSON up front
 
         # "@history" returns the task to wherever it was PARKED FROM (statechart history): a
@@ -942,6 +1431,22 @@ def fire(conn, m, tid, verb, actor, ctx=None, _nested=False):
             prior = _fires_of(conn, tid, verb)
             if prior >= int(b.get("after") or 0) > 0:
                 to, bounced = b["to"], True
+
+        # Metric lock on ANY entry into active|measuring|scoring (covers approve, undefer, extend)
+        if not bounced and to in _LOCKED_METRIC_STATES and task["status"] not in _LOCKED_METRIC_STATES:
+            _check_metric_lock(conn, task, ctx, actor)
+
+        # Validate dynamic spawn plans on ARRIVAL into a gate state (before founder sees it)
+        arrival_plans = []
+        if not bounced:
+            for oe in edges_from(m, to):
+                sfm_key = (oe.get("effect") or {}).get("spawn_from_meta")
+                if sfm_key:
+                    specs = validate_spawn_plan(
+                        conn, m, task, sfm_key, home=eff_home, ctx=ctx, check_overlap=False, actor=actor
+                    )
+                    arrival_plans.append((sfm_key, specs))
+
         cas = conn.execute("UPDATE tasks SET status=?, updated_at=datetime('now') "
                            "WHERE id=? AND status=?", (to, tid, task["status"]))
         if cas.rowcount != 1:                       # someone else moved it between read and write
@@ -976,6 +1481,8 @@ def fire(conn, m, tid, verb, actor, ctx=None, _nested=False):
         # (the change request travels with the bounced proposal, the answer with the resumed work).
         if (ctx.get("notes") or "").strip():
             _append_note(conn, tid, actor, ctx["notes"].strip())
+        for sfm_key, specs in arrival_plans:
+            _append_note(conn, tid, "system", _format_spawn_plan_note(sfm_key, specs))
         if verdict is not None:
             _store_verdict(conn, tid, actor, verb, verdict)
         result = {"task": tid, "from": task["status"], "to": to, "verb": verb, "spawned": [], "encompassed": []}
@@ -984,7 +1491,7 @@ def fire(conn, m, tid, verb, actor, ctx=None, _nested=False):
                          "bounce limit: '%s' fired %d times on this task — escalated to %s instead of %s "
                          "(the edge's effects were skipped)" % (verb, prior + 1, to, edge["to"]))
         else:
-            _apply_effect(conn, m, task, edge, result, ctx)
+            _apply_effect(conn, m, task, edge, result, ctx, home=eff_home, actor=actor)
     except BaseException:
         if top:
             conn.execute("ROLLBACK TO SAVEPOINT dais_fire")
@@ -1019,11 +1526,12 @@ def _stamp_entered(conn, tid):
 
 
 def _parse_verdict(raw):
-    """--verdict '{…}' -> dict, or None when absent. Malformed JSON is a GuardFailure: the
-    transition is refused rather than recorded with a verdict nobody can read."""
-    if raw is None or str(raw).strip() == "":
+    """--verdict '{…}' -> dict, or None when absent. Accepts a dict or JSON string. Malformed
+    JSON is a GuardFailure: the transition is refused rather than recorded unreadable."""
+    if raw is None or (isinstance(raw, str) and raw.strip() == ""):
         return None
-    import json
+    if isinstance(raw, dict):
+        return dict(raw)
     try:
         v = json.loads(raw)
     except ValueError as ex:
@@ -1200,12 +1708,14 @@ def _link_run(conn, tid, verb):
         pass
 
 
-def _apply_effect(conn, m, task, edge, result, ctx):
+def _apply_effect(conn, m, task, edge, result, ctx, home=None, actor=None):
     eff = edge.get("effect", {})
     if "spawn" in eff:
         spawned_by_template = {}                  # 6.1: a fan-out's earlier siblings, for `after`
         for sp in spawn_specs(eff):
             _effect_spawn(conn, task, sp, result, spawned_by_template)
+    if "spawn_from_meta" in eff:
+        _effect_spawn_from_meta(conn, m, task, eff["spawn_from_meta"], result, ctx, home=home, actor=actor)
     if "aggregate" in eff:
         _effect_aggregate(conn, m, task, eff["aggregate"], result)
     if "then" in eff:
@@ -1214,6 +1724,50 @@ def _apply_effect(conn, m, task, edge, result, ctx):
     # performs an external action (merge/deploy/publish)" — whose `outward` flag lint W3 reads to
     # demand a human gate. The named actor does the action per the repo's own docs, then fires the
     # edge; the engine executing side-effect scripts itself would bypass exactly those gates.
+
+
+def _effect_spawn_from_meta(conn, m, task, key, result, ctx, home=None, actor=None):
+    """Cross-project atomic fan-out from task.meta[key]. Runs inside fire()'s SAVEPOINT with
+    create_task(..., commit=False) so any failure rolls back every spawned child."""
+    specs = validate_spawn_plan(conn, m, task, key, home=home, ctx=ctx, check_overlap=True, actor=actor)
+    meta = parse_meta(task["meta"] if "meta" in task.keys() else None)
+    hyp = str(meta.get("hypothesis") or "").strip()
+    tmetric = str(meta.get("target_metric") or "").strip()
+    header_parts = [f"[part of {task['id']}: {task['title']}]"]
+    if hyp:
+        header_parts.append(f"Hypothesis: {hyp}")
+    if tmetric:
+        header_parts.append(f"Target metric: {tmetric}")
+    parent_header = "\n".join(header_parts)
+
+    created_ids = []
+    for sp in specs:
+        dep_id = created_ids[sp["depends_on_idx"]] if sp["depends_on_idx"] is not None else None
+        child_notes = parent_header + (f"\n\n{sp['notes']}" if sp["notes"] else "")
+        cid = create_task(
+            conn,
+            sp["machine"],
+            sp["project"],
+            sp["title"],
+            state=sp["initial"],
+            priority=sp["priority"],
+            notes=child_notes,
+            blocked_on=dep_id,
+            commit=False,
+        )
+        conn.execute(
+            "INSERT INTO task_links(parent_id,child_id,rel) VALUES(?,?,'part_of')",
+            (task["id"], cid),
+        )
+        _link_run(conn, cid, "create")
+        created_ids.append(cid)
+        result["spawned"].append({
+            "id": cid,
+            "project": sp["project"],
+            "rel": "part_of",
+            "state": sp["initial"],
+            "blocked_on": dep_id,
+        })
 
 
 def _effect_spawn(conn, task, sp, result, siblings=None):
@@ -1301,10 +1855,10 @@ def _then_edge(m, from_state, to_state):
     return next((e for e in cands if e.get("by") == "system"), cands[0] if cands else None)
 
 
-def _system_edge_sweep(conn, m, project, match):
+def _system_edge_sweep(conn, m, project, match, home=None, check_timeout=600):
     """Fire every system edge selected by `match(edge)` on the project's tasks sitting in that
-    edge's from-state. A task whose guards don't hold is skipped (not an error) so one held-back
-    task never blocks the rest of the sweep. Returns the ids advanced."""
+    edge's from-state. A task whose guards don't hold (or that moved concurrently) is skipped so
+    one held-back task never blocks the rest of the sweep. Returns the ids advanced."""
     moved = []
     for e in m.get("edges", []):
         if e.get("by") != "system" or not match(e):
@@ -1314,19 +1868,29 @@ def _system_edge_sweep(conn, m, project, match):
             q += " AND project=?"; args.append(project)
         for (tid,) in conn.execute(q, args).fetchall():
             try:
-                fire(conn, m, tid, e["verb"], "system")
+                fire(conn, m, tid, e["verb"], "system", home=home, check_timeout=check_timeout)
                 moved.append(tid)
-            except GuardFailure:
+            except (GuardFailure, ValueError, sqlite3.Error):
                 continue
     return moved
 
 
-def advance_unblocked(conn, m, project=None):
+def advance_unblocked(conn, m, project=None, home=None):
     """Scheduler helper, run each dispatch tick: any task in a state with a system `unblocked` edge
     whose blockers are all terminal gets that edge fired (e.g. blocked -> qa_review once the spawned
     fix lands). Scoped to `project` so one machine never sweeps another project's same-named states."""
     return _system_edge_sweep(conn, m, project,
-                              lambda e: "unblocked" in e.get("guards", []))
+                              lambda e: "unblocked" in e.get("guards", []),
+                              home=home)
+
+
+def advance_verified(conn, m, project=None, home=None, timeout=5):
+    """Scheduler helper, run each dispatch tick: any task in a state with a `by: system` edge
+    guarded by `verify:<check>` gets that edge fired once the declared read-only check passes
+    (e.g. bet active -> measuring once all children launch, measuring -> scoring once window closes)."""
+    return _system_edge_sweep(conn, m, project,
+                              lambda e: any(g.startswith("verify:") for g in e.get("guards", [])),
+                              home=home, check_timeout=timeout)
 
 
 def recover_interrupted(conn, m, project):
@@ -1413,7 +1977,7 @@ def similar_open_tasks(conn, project, title, exclude=None, threshold=0.6):
 
 def create_task(conn, m, project, title, state=None, assignee=None,
                 tid=None, priority=None, notes=None, blocked_on=None,
-                touches_migrations=None):
+                touches_migrations=None, meta=None, commit=True):
     """Create a task at `state` (default: the machine's entry). The one authority for what
     `dais task add` needs — state validation, id allocation (or an explicit tid), and the
     optional board attributes — so the CLI delegates here instead of re-deriving any of it.
@@ -1421,8 +1985,10 @@ def create_task(conn, m, project, title, state=None, assignee=None,
     '' -> explicitly unassigned (what a founder's bare `task add` means).
     touches_migrations: the release fact (0/1) — same column `task set --touches-migrations`
     writes; settable at creation so a release task filed straight into release_open (or any
-    other state) doesn't need a follow-up `task set` to record it."""
-    initials = [s for s, meta in m["states"].items() if meta.get("initial")]
+    other state) doesn't need a follow-up `task set` to record it.
+    commit=False lets callers (such as spawn_from_meta inside fire()'s SAVEPOINT) keep multiple
+    task inserts atomic."""
+    initials = [s for s, meta_s in m["states"].items() if meta_s.get("initial")]
     st = state or m.get("entry") or (initials[0] if initials else "backlog")
     if st not in m.get("states", {}):
         raise ValueError(f"invalid status '{st}'. valid: {' '.join(m.get('states', {}))}")
@@ -1436,10 +2002,25 @@ def create_task(conn, m, project, title, state=None, assignee=None,
         have = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
         if "touches_migrations" not in have:              # column arrives by migration 0005
             raise ValueError("--touches-migrations needs a schema upgrade — run 'dais migrate' first")
+    meta_json = None
+    if meta is not None:
+        have = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
+        if "meta" not in have:                            # column arrives by migration 0019
+            raise ValueError("--meta needs a schema upgrade — run 'dais migrate' first")
+        if isinstance(meta, str):
+            try:
+                meta = json.loads(meta)
+            except ValueError as ex:
+                raise ValueError(f"meta must be valid JSON: {ex}")
+        if not isinstance(meta, dict):
+            raise ValueError("meta must be a JSON object")
+        meta = _validate_meta_spend(meta)
+        meta_json = json.dumps(meta, separators=(",", ":"))
     asg = assignee if assignee is not None else dispatch_role(m, st)
     extra = {k: v for k, v in (("priority", priority), ("notes", notes),
                                ("blocked_on", blocked_on),
-                               ("touches_migrations", touches_migrations)) if v is not None}
+                               ("touches_migrations", touches_migrations),
+                               ("meta", meta_json)) if v is not None}
     tid = _insert_task(conn, project, title, st, asg or None, tid=tid, extra=extra)
     _stamp_entered(conn, tid)                       # born into `st` now (plan 2.3)
     dups = similar_open_tasks(conn, project, title, exclude=tid)
@@ -1450,7 +2031,8 @@ def create_task(conn, m, project, title, state=None, assignee=None,
                          % (d0["id"], d0["title"], d0["status"]))
         except GuardFailure:
             pass                                    # no notes column: nothing to write on
-    conn.commit()
+    if commit:
+        conn.commit()
     return tid
 
 
@@ -1479,11 +2061,13 @@ def _main(argv):
               "yolo <db> <machine> <project> [--veto-min N]", file=sys.stderr)
         return 2
     cmd = argv[0]
-    if cmd in ("advance", "recover"):
-        # dispatcher hooks: `advance` fires system `unblocked` edges each tick; `recover` fires
-        # system `interrupt` edges on orphan-reconcile. Prints the ids moved, one per line.
+    if cmd in ("advance", "advance-verified", "recover"):
+        # dispatcher hooks: `advance` fires system `unblocked` edges each tick; `advance-verified`
+        # fires system `verify:` edges; `recover` fires system `interrupt` edges on orphan-reconcile.
         conn = open_db(argv[1])
-        f = advance_unblocked if cmd == "advance" else recover_interrupted
+        f = (advance_unblocked if cmd == "advance"
+             else advance_verified if cmd == "advance-verified"
+             else recover_interrupted)
         for tid in f(conn, load(argv[2]), argv[3]):
             print(tid)
         return 0
@@ -1512,6 +2096,18 @@ def _main(argv):
             print("record-check: this db has no check_results column — run `dais migrate`", file=sys.stderr)
             return 1
         print("%s %s at %s" % (argv[3], "passed" if r["ok"] else "FAILED", r["at"])); return 0
+    if cmd == "set-meta":
+        if len(argv) < 5:
+            print("usage: machine.py set-meta <db> <machine> <task-id> <json>", file=sys.stderr)
+            return 2
+        conn = open_db(argv[1])
+        try:
+            set_meta(conn, load(argv[2]), argv[3], argv[4])
+        except (GuardFailure, ValueError) as ex:
+            print(f"  ✗ {ex}", file=sys.stderr)
+            return 1
+        print(f"updated meta on {argv[3]}")
+        return 0
     if cmd == "lint":
         errors, warns = lint(load(argv[1]))
         for w in warns:
@@ -1537,7 +2133,7 @@ def _main(argv):
         st, kw, rest = None, {}, argv[5:]
         flags = {"--id": "tid", "--priority": "priority", "--assignee": "assignee",
                  "--notes": "notes", "--blocked-on": "blocked_on",
-                 "--touches-migrations": "touches_migrations"}
+                 "--touches-migrations": "touches_migrations", "--meta": "meta"}
         i = 0
         while i < len(rest):
             if rest[i] in flags:
@@ -1585,6 +2181,8 @@ def _main(argv):
                 ctx["notes"] = rest[i + 1]; i += 2
             elif a == "--verdict":
                 ctx["verdict"] = rest[i + 1]; i += 2
+            elif a == "--force-overlap":
+                ctx["force_overlap"] = True; i += 1
             else:
                 i += 1
         conn = open_db(db)
@@ -1604,7 +2202,7 @@ def _main(argv):
             try:
                 if actor != _e.get("by"):
                     raise GuardFailure(f"actor {actor!r} may not fire this edge (owner is {_e.get('by')!r})")
-                _check_guards(conn, m, _e, _t, ctx)
+                _check_guards(conn, m, _e, _t, ctx, actor=actor, home=_home_of(conn))
             except (GuardFailure, ValueError) as ex:
                 print(f"  ✗ {ex}", file=sys.stderr); return 1
             _name = _sc.get("name") if isinstance(_sc, dict) else str(_sc)

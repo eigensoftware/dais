@@ -103,6 +103,7 @@ class Project:
     name: str
     stage_goal: str
     company: str = ""
+    kind: str = ""
     running: list = field(default_factory=list)   # list of live Run dicts or (agent, since, run_id)
     live_runs: list = field(default_factory=list) # rich dicts for 3D HQ & MCP
     tasks_by_status: dict = field(default_factory=dict)
@@ -587,6 +588,7 @@ def load_snapshot(conn, root=HOME, now=None, recent=8, now_local=None):
                 name=name,
                 stage_goal=stage_goal(root, name),
                 company=project_company(root, name),
+                kind=project_field(root, name, "kind"),
                 running=running_triples,
                 live_runs=live_dicts,
                 tasks_by_status=by_status,

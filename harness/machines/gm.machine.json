@@ -1,0 +1,63 @@
+{
+  "name": "gm",
+  "entry": "proposed",
+  "roles": {
+    "founder": {"human": true},
+    "gm": {
+      "access": "draft",
+      "wake_key": "python3 \"$DAIS_ROOT/harness/goal.py\" wake-key"
+    }
+  },
+  "states": {
+    "proposed":        {"initial": true},
+    "proposal_review": {},
+    "active":          {"band": "WAITING"},
+    "measuring":       {"band": "WAITING"},
+    "scoring":         {},
+    "verdict_review":  {},
+    "deferred":        {"band": "WAITING", "history": true},
+    "done":            {"terminal": true},
+    "cancelled":       {"terminal": true}
+  },
+  "checks": {
+    "plan_launched":  "python3 \"$DAIS_ROOT/harness/goal.py\" check-launched \"$DAIS_TASK\"",
+    "plan_broken":    "python3 \"$DAIS_ROOT/harness/goal.py\" check-broken \"$DAIS_TASK\"",
+    "window_elapsed": "python3 \"$DAIS_ROOT/harness/goal.py\" check-window \"$DAIS_TASK\""
+  },
+  "edges": [
+    {"from": "proposed",        "to": "proposal_review", "by": "gm",      "verb": "submit"},
+    {"from": "proposed",        "to": "cancelled",       "by": "founder", "verb": "reject",          "guards": ["confirm"]},
+    {"from": "proposed",        "to": "deferred",        "by": "founder", "verb": "defer"},
+
+    {"from": "proposal_review", "to": "active",          "by": "founder", "verb": "approve",
+       "guards": ["confirm", "attest:budget_ok when task:meta.has_spend"],
+       "effect": {"spawn_from_meta": "planned_tasks"},
+       "note": "Atomically fans out meta.planned_tasks across target company wings (initial states only, enforcing 1-per-metric measurement lock). Wing release/publish gates remain intact."},
+    {"from": "proposal_review", "to": "proposed",        "by": "founder", "verb": "request_changes", "guards": ["note"]},
+    {"from": "proposal_review", "to": "cancelled",       "by": "founder", "verb": "reject",          "guards": ["confirm"]},
+    {"from": "proposal_review", "to": "deferred",        "by": "founder", "verb": "defer"},
+
+    {"from": "active",          "to": "measuring",       "by": "system",  "verb": "launched",        "guards": ["verify:plan_launched"]},
+    {"from": "active",          "to": "verdict_review",  "by": "system",  "verb": "plan_broken",     "guards": ["verify:plan_broken"]},
+    {"from": "active",          "to": "measuring",       "by": "founder", "verb": "launch_now",      "guards": ["note"]},
+    {"from": "active",          "to": "cancelled",       "by": "founder", "verb": "stop",            "guards": ["confirm"]},
+    {"from": "active",          "to": "deferred",        "by": "founder", "verb": "defer"},
+
+    {"from": "measuring",       "to": "scoring",         "by": "system",  "verb": "window_closed",   "guards": ["verify:window_elapsed"]},
+    {"from": "measuring",       "to": "scoring",         "by": "founder", "verb": "score_now",       "guards": ["note"]},
+    {"from": "measuring",       "to": "cancelled",       "by": "founder", "verb": "stop",            "guards": ["confirm"]},
+
+    {"from": "scoring",         "to": "verdict_review",  "by": "gm",      "verb": "submit_verdict",  "guards": ["note", "verdict"]},
+    {"from": "scoring",         "to": "verdict_review",  "by": "founder", "verb": "skip_scoring",    "guards": ["note"]},
+    {"from": "scoring",         "to": "cancelled",       "by": "founder", "verb": "stop",            "guards": ["confirm"]},
+
+    {"from": "verdict_review",  "to": "done",            "by": "founder", "verb": "scale",           "guards": ["confirm"]},
+    {"from": "verdict_review",  "to": "done",            "by": "founder", "verb": "iterate",         "guards": ["confirm"]},
+    {"from": "verdict_review",  "to": "done",            "by": "founder", "verb": "close",           "guards": ["confirm"]},
+    {"from": "verdict_review",  "to": "measuring",       "by": "founder", "verb": "extend",          "guards": ["note"]},
+
+    {"from": "deferred",        "to": "@history",        "by": "founder", "verb": "undefer",         "default": "proposed"},
+    {"from": "deferred",        "to": "proposed",        "by": "founder", "verb": "reopen",          "guards": ["note"]},
+    {"from": "deferred",        "to": "cancelled",       "by": "founder", "verb": "cancel",          "guards": ["confirm"]}
+  ]
+}

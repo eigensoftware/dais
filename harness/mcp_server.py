@@ -9,8 +9,11 @@ review founder-gate briefs, fire guard-enforced machine transitions, pull dispat
 stream live agent activity to the 3D HQ, and record run telemetry.
 """
 import dataclasses
+import datetime as _dt
 import json
+import math
 import os
+import sqlite3
 import sys
 import urllib.parse
 
@@ -38,6 +41,53 @@ def _home():
 
 def _conn(root=None):
     return MC.open_db(os.path.join(root or _home(), "dais.db"))
+
+
+def _utc_now_ms():
+    return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+
+
+def _normalize_utc(ts=None):
+    """Normalize an optional ISO-8601 or SQLite timestamp string to UTC 'YYYY-MM-DD HH:MM:SS'
+    (preserving milliseconds when omitted so rapid live updates never collide on UNIQUE)."""
+    if ts is None or str(ts).strip() == "":
+        return _utc_now_ms()
+    s = str(ts).strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = _dt.datetime.fromisoformat(s)
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(_dt.timezone.utc).replace(tzinfo=None)
+        return dt.strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return _dt.datetime.strptime(s, fmt).strftime("%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            continue
+    raise ValueError(f"invalid observed_at timestamp: {ts!r}")
+
+
+def _parse_numeric(val):
+    """Strict numeric parser for metric_samples: accepts int/float (never bool, never strings)."""
+    if val is None:
+        return None
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ValueError(f"metric numeric must be a number or null (got {val!r})")
+    f = float(val)
+    if not math.isfinite(f):
+        raise ValueError(f"metric numeric must be finite (got {val!r})")
+    return f
+
+
+def _parse_sample_n(val):
+    if val is None:
+        return None
+    if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+        raise ValueError(f"metric n must be a non-negative integer or null (got {val!r})")
+    return val
 
 
 def _log_run_event(conn, run_id, kind, message):
@@ -108,6 +158,7 @@ TOOLS = [
                 "notes": {"type": "string"},
                 "depends_on": {"type": "string"},
                 "touches_migrations": {"type": "boolean"},
+                "meta": {"type": "object", "description": "Optional structured JSON metadata (frozen once the task leaves an initial state)."},
             },
             "required": ["project", "title"],
         },
@@ -127,6 +178,7 @@ TOOLS = [
                 "assignee": {"type": "string"},
                 "touches_migrations": {"type": "boolean"},
                 "budget_lift": {"type": "boolean"},
+                "meta": {"type": "object", "description": "Structured JSON metadata patch (merged via json_patch; allowed only while the task is in an initial state)."},
             },
             "required": ["task_id"],
         },
@@ -164,6 +216,7 @@ TOOLS = [
                 "verify": {"type": "array", "items": {"type": "string"}},
                 "notes": {"type": "string"},
                 "verdict": {"type": "object", "description": "Structured review verdict JSON, e.g. {verdict, summary, checks, risks}."},
+                "force_overlap": {"type": "boolean", "description": "Founder-only override to allow approving a bet targeting a metric already locked by another active/measuring bet."},
                 "run_id": {"type": "integer"},
             },
             "required": ["task_id", "verb", "actor"],
@@ -265,7 +318,7 @@ TOOLS = [
     },
     {
         "name": "dais_metrics_set",
-        "description": "Record or update live business/product KPIs for a project (stored in projects/<project>/metrics.json and surfaced on the 3D Dais HQ company decks, wing plates, and hover peeks).",
+        "description": "Record or update live business/product KPIs for a project (stored in projects/<project>/metrics.json, dual-written to metric_samples when explicit numeric is given, and surfaced on 3D Dais HQ).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -278,6 +331,10 @@ TOOLS = [
                             "key": {"type": "string"},
                             "label": {"type": "string"},
                             "value": {"type": "string"},
+                            "numeric": {"type": ["number", "null"], "description": "Explicit numeric value recorded in metric_samples (required for goal scoring; display strings are never parsed)."},
+                            "n": {"type": ["integer", "null"], "description": "Optional sample size / denominator for ratio or conversion metrics."},
+                            "unit": {"type": "string", "description": "Optional unit (e.g. count, usd, pct, rating)."},
+                            "observed_at": {"type": "string", "description": "Optional UTC observation timestamp (ISO-8601 or 'YYYY-MM-DD HH:MM:SS'); defaults to now."},
                             "delta": {"type": "string"},
                             "trend": {"type": "string", "enum": ["up", "down", "flat"]},
                             "headline": {"type": "boolean"},
@@ -286,8 +343,28 @@ TOOLS = [
                     },
                 },
                 "merge": {"type": "boolean", "default": True, "description": "Merge by key into existing metrics (default true) or replace all."},
+                "source": {"type": "string", "default": "metrics_set", "description": "Optional telemetry source label recorded in metric_samples."},
             },
             "required": ["project", "metrics"],
+        },
+    },
+    {
+        "name": "dais_goal_status",
+        "description": "Read-only company goal scorecard and deterministic bottleneck diagnosis (stage progress, unmeasured telemetry gaps, waiting founder gates, constraints, active bets).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "company": {"type": "string", "description": "Optional company name or slug; omits to return all companies with a goal.json."},
+            },
+        },
+    },
+    {
+        "name": "dais_goal_score",
+        "description": "Read-only equal-window scoring for a GM bet task (baseline vs measurement window delta from metric_samples, sample size check, confound overlap, scale_if/kill_if evaluation).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"task_id": {"type": "string"}},
+            "required": ["task_id"],
         },
     },
     {
@@ -387,13 +464,14 @@ def call_tool(name, args, root=None):
             notes=args.get("notes") or None,
             blocked_on=args.get("depends_on") or None,
             touches_migrations=tm_val,
+            meta=args.get("meta") if "meta" in args else None,
         )
         st = conn.execute("SELECT status FROM tasks WHERE id=?", (tid,)).fetchone()[0]
         return {"ok": True, "id": tid, "project": proj, "status": st}
 
     if name == "dais_task_set":
         tid = args["task_id"]
-        row = conn.execute("SELECT id FROM tasks WHERE id=?", (tid,)).fetchone()
+        row = conn.execute("SELECT id, project FROM tasks WHERE id=?", (tid,)).fetchone()
         if not row:
             raise ValueError(f"no task: {tid}")
         sets, params = [], []
@@ -416,12 +494,24 @@ def call_tool(name, args, root=None):
             entry = f"[{actor} {B.utc_now()[:16]}] {args['notes']}"
             sets.append("notes=CASE WHEN notes IS NULL OR notes='' THEN ? ELSE notes || char(10) || char(10) || ? END")
             params.extend([entry, entry])
-        if not sets:
+        has_meta = "meta" in args and args["meta"] is not None
+        if not sets and not has_meta:
             raise ValueError("nothing to set")
-        sets.append("updated_at=datetime('now')")
-        params.append(tid)
-        conn.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE id=?", params)
-        conn.commit()
+        try:
+            conn.execute("SAVEPOINT dais_task_set")
+            if has_meta:
+                m = MC.load(MC.machine_for(root, row["project"]))
+                MC.set_meta(conn, m, tid, args["meta"], commit=False)
+            if sets:
+                sets.append("updated_at=datetime('now')")
+                params.append(tid)
+                conn.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE id=?", params)
+            conn.execute("RELEASE SAVEPOINT dais_task_set")
+            conn.commit()
+        except BaseException:
+            conn.execute("ROLLBACK TO SAVEPOINT dais_task_set")
+            conn.execute("RELEASE SAVEPOINT dais_task_set")
+            raise
         return {"ok": True, "task_id": tid}
 
     if name == "dais_edges":
@@ -440,6 +530,8 @@ def call_tool(name, args, root=None):
         actor = str(args.get("actor") or "").strip()
         if not actor:
             raise ValueError("dais_fire requires an explicit 'actor' (e.g. 'founder', 'engineer', 'qa')")
+        if actor == "system":
+            raise ValueError("dais_fire refuses actor='system' — system edges are fired only by the scheduler")
         task = MC.task_row(conn, tid)
         if not task:
             raise ValueError(f"no task: {tid}")
@@ -455,6 +547,7 @@ def call_tool(name, args, root=None):
             "verifiers": ({str(k): bool(v) for k, v in raw_verify.items()} if isinstance(raw_verify, dict)
                           else {str(c): True for c in raw_verify}),
             "notes": str(args.get("notes") or ""),
+            "force_overlap": bool(args.get("force_overlap")) and actor == "founder",
         }
         if args.get("verdict") is not None:
             ctx["verdict"] = json.dumps(args["verdict"]) if isinstance(args["verdict"], dict) else str(args["verdict"])
@@ -474,7 +567,7 @@ def call_tool(name, args, root=None):
         if eff_rid is not None:
             os.environ["DAIS_RUN_ID"] = str(eff_rid)
         try:
-            res = MC.fire(conn, m, tid, verb, actor, ctx=ctx)
+            res = MC.fire(conn, m, tid, verb, actor, ctx=ctx, home=root)
             if eff_rid is not None:
                 _log_run_event(conn, eff_rid, "fire", f"{tid}: {res['from']} --{verb}--> {res['to']}")
                 conn.commit()
@@ -504,6 +597,13 @@ def call_tool(name, args, root=None):
         mdl = args.get("model") or setup["model"]
         act = args.get("activity") or (f"Working on {tid}" if tid else f"Running {role}")
         dfp = "\n".join(router.dispatch_set(root, pj, role, conn=conn))
+        if not tid:
+            try:
+                has_wk, wk = router.role_wake_key(root, pj, MC.load(MC.machine_for(root, pj)), role)
+                if has_wk and wk:
+                    dfp = "wake:" + wk
+            except Exception:
+                pass
         r_cols = {r["name"] for r in conn.execute("PRAGMA table_info(runs)")}
         if "thread_id" in r_cols:
             cur = conn.execute(
@@ -576,19 +676,29 @@ def call_tool(name, args, root=None):
         _log_run_event(conn, rid, "end", args.get("summary") or f"Finished ({status})")
         conn.commit()
 
-        # Update cadence fingerprint if a cadence run succeeded with no pinned task
+        # Update cadence fingerprint if a cadence run succeeded (preserving wake_key even if
+        # dais_activity later attached a task_id during the run)
         if status == "succeeded":
-            row = conn.execute("SELECT project, agent, task_id FROM runs WHERE id=?", (rid,)).fetchone()
-            if row and not row["task_id"]:
-                setup = router.agent_setup(root, row["project"], row["agent"])
-                if setup["trigger"].startswith("every:"):
-                    fp = router.board_fingerprint(conn, row["project"])
-                    cpath = os.path.join(root, "projects", row["project"], ".cadence-" + row["agent"])
+            dfp_sel = ", dispatch_fp" if "dispatch_fp" in r_cols else ""
+            row = conn.execute(f"SELECT project, agent, task_id{dfp_sel} FROM runs WHERE id=?", (rid,)).fetchone()
+            if row:
+                dfp_val = row["dispatch_fp"] if ("dispatch_fp" in row.keys() and row["dispatch_fp"]) else ""
+                cpath = os.path.join(root, "projects", row["project"], ".cadence-" + row["agent"])
+                if dfp_val.startswith("wake:"):
                     try:
                         with open(cpath, "w", encoding="utf-8") as fh:
-                            fh.write(fp + "\n")
+                            fh.write(dfp_val[len("wake:"):] + "\n")
                     except OSError:
                         pass
+                elif not row["task_id"]:
+                    setup = router.agent_setup(root, row["project"], row["agent"])
+                    if setup["trigger"].startswith("every:"):
+                        fp = router.board_fingerprint(conn, row["project"])
+                        try:
+                            with open(cpath, "w", encoding="utf-8") as fh:
+                                fh.write(fp + "\n")
+                        except OSError:
+                            pass
         return {"ok": True, "run_id": rid, "status": status}
 
     if name == "dais_learn":
@@ -629,12 +739,21 @@ def call_tool(name, args, root=None):
                     existing = list(old["items"])
             except (OSError, ValueError):
                 pass
-        by_key = {str(it["key"]): it for it in existing if isinstance(it, dict) and it.get("key")}
+        by_key = {str(it["key"]): dict(it) for it in existing if isinstance(it, dict) and it.get("key")}
         order = [str(it["key"]) for it in existing if isinstance(it, dict) and it.get("key")]
+        now_utc = B.utc_now()
+        source = str(args.get("source") or "metrics_set").strip() or "metrics_set"
+        samples = []
         for raw in incoming:
             if not isinstance(raw, dict) or not raw.get("key"):
                 continue
             k = str(raw["key"])
+            prev = by_key.get(k) or {}
+            obs = _normalize_utc(raw.get("observed_at")) if raw.get("observed_at") not in (None, "") else _utc_now_ms()
+            num = _parse_numeric(raw["numeric"]) if "numeric" in raw else None
+            n_val = _parse_sample_n(raw["n"]) if "n" in raw else None
+            unit = (str(raw["unit"]).strip() if raw.get("unit") not in (None, "")
+                    else (str(prev["unit"]).strip() if prev.get("unit") not in (None, "") else None))
             item = {
                 "key": k,
                 "label": str(raw.get("label") or k),
@@ -642,14 +761,72 @@ def call_tool(name, args, root=None):
                 "delta": (str(raw["delta"]) if raw.get("delta") not in (None, "") else None),
                 "trend": (raw["trend"] if raw.get("trend") in ("up", "down", "flat") else None),
                 "headline": bool(raw.get("headline", False)),
+                "observed_at": obs,
             }
+            if num is not None:
+                item["numeric"] = num
+            if n_val is not None:
+                item["n"] = n_val
+            if unit:
+                item["unit"] = unit
             if k not in by_key:
                 order.append(k)
-            by_key[k] = item
-        payload = {"updated_at": B.utc_now(), "items": [by_key[k] for k in order]}
-        with open(mpath, "w", encoding="utf-8") as fh:
+            prev_obs = str(prev.get("observed_at") or "").strip()
+            # Historical backfill (older observed_at than current metrics.json item) appends
+            # to metric_samples without regressing the newer current reading in metrics.json.
+            if not (prev_obs and obs < prev_obs):
+                by_key[k] = item
+            if num is not None:
+                samples.append((pj, k, item["value"], num, n_val, unit, obs, source))
+        recorded = 0
+        if samples:
+            try:
+                for srow in samples:
+                    cur = conn.execute(
+                        "INSERT OR IGNORE INTO metric_samples"
+                        "(project, metric_key, raw_value, num_value, n, unit, observed_at, source) "
+                        "VALUES(?,?,?,?,?,?,?,?)",
+                        srow,
+                    )
+                    if cur.rowcount == 1:
+                        recorded += 1
+                conn.commit()
+            except sqlite3.OperationalError as ex:
+                if "no such table" in str(ex).lower():
+                    recorded = 0
+                else:
+                    raise
+        payload = {"updated_at": now_utc, "items": [by_key[k] for k in order]}
+        tmp_path = mpath + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as fh:
             json.dump(payload, fh, indent=2)
-        return {"ok": True, "project": pj, "count": len(payload["items"]), "metrics": payload}
+        os.replace(tmp_path, mpath)
+        return {
+            "ok": True,
+            "project": pj,
+            "count": len(payload["items"]),
+            "samples_recorded": recorded,
+            "metrics": payload,
+        }
+
+    if name == "dais_goal_status":
+        import goal as GL
+        comp = args.get("company")
+        if comp:
+            return GL.diagnose(conn, root, comp)
+        out = {}
+        for c in GL.discover_companies(root):
+            if not c["has_goal"]:
+                continue
+            try:
+                out[c["slug"]] = GL.diagnose(conn, root, c["slug"])
+            except Exception as ex:
+                out[c["slug"]] = {"company": c["name"], "slug": c["slug"], "error": str(ex)}
+        return out
+
+    if name == "dais_goal_score":
+        import goal as GL
+        return GL.score_bet(conn, root, args["task_id"])
 
     if name == "dais_loop":
         act = args["action"]

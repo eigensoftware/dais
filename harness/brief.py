@@ -113,7 +113,7 @@ def render(conn, root, tid, now=None):
     if task is None:
         return "no task: %s" % tid
     project = task["project"]
-    m = MC.load(MC.project_machine_path(root, project))
+    m = MC.load(MC.machine_for(root, project))
     state = task["status"]
     out = []
     P = out.append
@@ -158,6 +158,32 @@ def render(conn, root, tid, now=None):
             P("  migrations: yes — the greenlight demands attest:migration_reviewed")
         else:
             P("  migrations: no — the migrations attest is lifted")
+
+    # --- cross-wing part_of children (e.g. a bet's spawned tasks) ---------------------------
+    part_kids = [r[0] for r in conn.execute("SELECT child_id FROM task_links WHERE parent_id=? AND rel='part_of' "
+                                            "ORDER BY id", (tid,)).fetchall()]
+    if part_kids:
+        P("")
+        P("  part_of children (%d):" % len(part_kids))
+        for cid in part_kids:
+            c = _row(conn, cid)
+            if not c:
+                continue
+            P("   • %s [%s] %s (%s)" % (cid, c["project"], c["title"], c["status"].replace("_", " ")))
+
+    # --- structured task meta (if present) --------------------------------------------------
+    if task.get("meta"):
+        try:
+            mobj = json.loads(task["meta"])
+        except (ValueError, TypeError):
+            mobj = None
+        if isinstance(mobj, dict) and mobj:
+            meta_bits = []
+            for k in ("target_stage", "target_metric", "hypothesis", "scale_if", "kill_if", "window_days", "cost_usd"):
+                if mobj.get(k) not in (None, ""):
+                    meta_bits.append("%s=%s" % (k, mobj[k]))
+            if meta_bits:
+                P("  meta: " + " · ".join(meta_bits))
 
     # --- the task's own PR, verdict, checks -------------------------------------------------
     if task.get("pr_url") and not kids:

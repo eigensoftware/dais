@@ -171,7 +171,7 @@ def format_task_record(conn, task_id):
     if not row:
         return ""
     keys = [k for k in ("id", "project", "title", "status", "priority", "assignee",
-                        "pr_url", "blocked_on", "touches_migrations", "verdict", "check_results",
+                        "pr_url", "blocked_on", "touches_migrations", "meta", "verdict", "check_results",
                         "created_at", "updated_at") if k in row.keys() and row[k] not in (None, "")]
     lines = [f"{k}: {row[k]}" for k in keys]
     try:
@@ -214,6 +214,12 @@ def build_prompt(root, project, role, task_id=None, run_id=None, conn=None):
     ws_ctx = _read_capped(os.path.join(root, "CONTEXT.md"))
     comp_path = company_context_path(root, project)
     comp_ctx = _read_capped(comp_path, cap=8000) if comp_path else ""
+    goal_banner = ""
+    try:
+        import goal as GL
+        goal_banner = GL.prompt_banner(db, root, project)
+    except Exception:
+        goal_banner = ""
     proj_ctx = _read_capped(os.path.join(pdir, "CONTEXT.md"))
     pb_body = _read_capped(setup["playbook_file"]) if setup["playbook_file"] else ""
     persona = router.persona_body(os.path.join(pdir, "agents", role + ".md"))
@@ -253,6 +259,7 @@ def build_prompt(root, project, role, task_id=None, run_id=None, conn=None):
         f"**Stage goal:** {stage_goal}" if stage_goal else "",
         f"## Workspace Context\n{ws_ctx}" if ws_ctx else "",
         f"## Company Context ({company_name})\n{comp_ctx}" if comp_ctx else "",
+        goal_banner,
         f"## Project Context\n{proj_ctx}" if proj_ctx else "",
         (
             "## Dais Coordination Protocol (via Dais MCP tools)\n"
@@ -345,39 +352,48 @@ def reconcile_stale_runs(conn, root, stale_minutes=DEFAULT_STALE_MINUTES):
 
 
 def maintain(root, project=None, conn=None):
-    """Run deterministic board maintenance: stale run reap, unblock deps, yolo sweep, notify."""
+    """Run deterministic board maintenance: stale run reap, unblock deps, verified system sweeps,
+    yolo sweep, notify. Per-project isolated so one broken machine never halts other projects."""
     db = conn or MC.open_db(os.path.join(root, "dais.db"))
-    report = {"reaped": [], "unblocked": [], "yolo": [], "notified": []}
+    report = {"reaped": [], "unblocked": [], "verified": [], "yolo": [], "notified": [], "errors": []}
 
     report["reaped"] = reconcile_stale_runs(db, root)
 
     for pj in active_projects(root, project):
-        mp = router._machine_for(root, pj)
-        if not os.path.exists(mp):
-            continue
-        m = MC.load(mp)
-        for tid in MC.advance_unblocked(db, m, pj):
-            report["unblocked"].append(f"{pj}/{tid}")
-            tlog(root, f"tick[{pj}]: unblocked {tid}")
+        try:
+            mp = router._machine_for(root, pj)
+            if not os.path.exists(mp):
+                continue
+            m = MC.load(mp)
+            for tid in MC.advance_unblocked(db, m, pj, home=root):
+                report["unblocked"].append(f"{pj}/{tid}")
+                tlog(root, f"tick[{pj}]: unblocked {tid}")
 
-        ym = os.path.join(root, "projects", pj, ".yolo")
-        if os.path.exists(ym):
-            try:
-                parts = open(ym, encoding="utf-8").read().strip().split()
-                exp = int(parts[0]) if parts and parts[0].isdigit() else 0
-                veto = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
-            except OSError:
-                exp, veto = 0, 0
-            if exp and time.time() > exp:
+            for tid in MC.advance_verified(db, m, pj, home=root):
+                report["verified"].append(f"{pj}/{tid}")
+                tlog(root, f"tick[{pj}]: verified-advance {tid}")
+
+            ym = os.path.join(root, "projects", pj, ".yolo")
+            if os.path.exists(ym):
                 try:
-                    os.remove(ym)
+                    parts = open(ym, encoding="utf-8").read().strip().split()
+                    exp = int(parts[0]) if parts and parts[0].isdigit() else 0
+                    veto = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
                 except OSError:
-                    pass
-                tlog(root, f"yolo[{pj}]: expired — gates restored")
-            else:
-                for tid in MC.yolo_sweep(db, m, pj, veto_min=veto):
-                    report["yolo"].append(f"{pj}/{tid}")
-                    tlog(root, f"yolo[{pj}]: auto-fired {tid}")
+                    exp, veto = 0, 0
+                if exp and time.time() > exp:
+                    try:
+                        os.remove(ym)
+                    except OSError:
+                        pass
+                    tlog(root, f"yolo[{pj}]: expired — gates restored")
+                else:
+                    for tid in MC.yolo_sweep(db, m, pj, veto_min=veto):
+                        report["yolo"].append(f"{pj}/{tid}")
+                        tlog(root, f"yolo[{pj}]: auto-fired {tid}")
+        except Exception as ex:
+            report["errors"].append(f"{pj}: {ex}")
+            tlog(root, f"maintain[{pj}] error: {ex}")
 
     try:
         sent = NF.sweep(root)
@@ -566,6 +582,13 @@ def dispatch_tick(root, project=None, dry_run=False):
         pj, role, tid = a["project"], a["role"], a["task_id"]
         ms = a["modelSelection"]
         dfp = "\n".join(router.dispatch_set(root, pj, role, conn=db))
+        if not tid:
+            try:
+                has_wk, wk = router.role_wake_key(root, pj, MC.load(MC.machine_for(root, pj)), role)
+                if has_wk and wk:
+                    dfp = "wake:" + wk
+            except Exception:
+                pass
         r_cols = {r["name"] for r in db.execute("PRAGMA table_info(runs)")}
         if "activity" in r_cols:
             cur = db.execute(

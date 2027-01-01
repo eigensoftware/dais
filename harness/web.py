@@ -148,6 +148,7 @@ def snapshot_json(root):
         projects.append({
             "name": p.name,
             "company": comp_name,
+            "kind": p.kind or "",
             "stage_goal": p.stage_goal,
             "machine_name": m.get("name") or "coding",
             "roles": _project_roles(root, p.name),
@@ -169,6 +170,18 @@ def snapshot_json(root):
         })
     running_ids = {(r["project"], r["task"]) for r in d.running_threads(snap, root=root) if r.get("task")}
     state, interval, par = d.watch_state(root)
+    goals = {}
+    try:
+        import goal as GL
+        for c in GL.discover_companies(root):
+            if not c["has_goal"]:
+                continue
+            try:
+                goals[c["slug"]] = GL.diagnose(conn, root, c["slug"])
+            except Exception as ex:
+                goals[c["slug"]] = {"company": c["name"], "slug": c["slug"], "error": str(ex)}
+    except Exception:
+        goals = {}
     return {
         "ts": snap.ts,
         "workspace": snap.workspace,
@@ -176,6 +189,7 @@ def snapshot_json(root):
         "mode": "t3-native",
         "t3_connected": bool(t3.get("webhook_url")),
         "projects": projects,
+        "goals": goals,
         "recent_runs": [
             {**dataclasses.asdict(r), "thread_link": _normalize_t3_url(r.thread_link, r.thread_id, env_id)}
             for r in snap.recent_runs
@@ -452,6 +466,9 @@ def fire(root, body):
     m = MC.load(router._machine_for(root, task["project"]))
     raw_attest = body.get("attest") or []
     raw_verify = body.get("verify") or body.get("verifiers") or []
+    actor = body.get("actor") or "founder"
+    if actor == "system":
+        return 403, {"error": "actor='system' is reserved for the scheduler"}
     ctx = {
         "confirm": bool(body.get("confirm")),
         "typed": str(body.get("typed") or ""),
@@ -460,11 +477,12 @@ def fire(root, body):
         "verifiers": ({str(k): bool(v) for k, v in raw_verify.items()} if isinstance(raw_verify, dict)
                       else {str(c): True for c in raw_verify}),
         "notes": str(body.get("notes") or ""),
+        "force_overlap": bool(body.get("force_overlap")) and actor == "founder",
     }
     if body.get("verdict"):
         ctx["verdict"] = json.dumps(body["verdict"]) if isinstance(body["verdict"], dict) else str(body["verdict"])
     try:
-        res = MC.fire(conn, m, tid, verb, body.get("actor") or "founder", ctx=ctx)
+        res = MC.fire(conn, m, tid, verb, actor, ctx=ctx, home=root)
         return 200, {"ok": True, "output": f"{tid}: {res['from']} --{verb}--> {res['to']}", "result": res}
     except Exception as ex:
         return 409, {"error": str(ex)}
@@ -718,6 +736,24 @@ def make_server(root, host, port, token=None):
                     ))
                 if path == "/api/settings":
                     return self._send(200, settings_json(root))
+                if path == "/api/goals":
+                    import goal as GL
+                    conn = _conn(root)
+                    out = {}
+                    for c in GL.discover_companies(root):
+                        if not c["has_goal"]:
+                            continue
+                        try:
+                            out[c["slug"]] = GL.diagnose(conn, root, c["slug"])
+                        except Exception as ex:
+                            out[c["slug"]] = {"company": c["name"], "slug": c["slug"], "error": str(ex)}
+                    return self._send(200, {"goals": out})
+                if len(parts) == 3 and parts[0] == "api" and parts[1] == "goal":
+                    import goal as GL
+                    try:
+                        return self._send(200, GL.diagnose(_conn(root), root, parts[2]))
+                    except ValueError as ex:
+                        return self._send(404, {"error": str(ex)})
                 if path == "/api/series":
                     dd = qs.get("days", ["14"])[0]
                     return self._send(200, series_json(root, int(dd) if dd.isdigit() else 14))

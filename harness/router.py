@@ -129,13 +129,7 @@ def _playbook_file(root, project, name):
 
 def _machine_for(root, project):
     import machine as MC
-    ref = None
-    projyaml = os.path.join(root, "projects", project, "project.yaml")
-    if os.path.exists(projyaml):
-        with open(projyaml, encoding="utf-8") as fh:
-            mm = re.search(r"(?m)^machine:[ \t]*(\S+)", fh.read())
-        ref = mm.group(1) if mm else None
-    return MC.project_machine_path(root, project, ref)
+    return MC.machine_for(root, project)
 
 
 def agent_setup(root, project, role):
@@ -391,6 +385,7 @@ def quiet_hours_for(root, project):
 
 
 IDLE_HEARTBEAT_HOURS = 24
+WAKE_KEY_HEARTBEAT_HOURS = 168
 
 
 def board_fingerprint(conn, project):
@@ -402,7 +397,37 @@ def board_fingerprint(conn, project):
     return hashlib.sha1(text.encode()).hexdigest()[:16]
 
 
-def cadence_idle_reason(root, project, role, fp):
+def role_has_wake_key(m, role):
+    meta = ((m or {}).get("roles") or {}).get(role)
+    return bool(isinstance(meta, dict) and meta.get("wake_key"))
+
+
+def role_wake_key_detail(root, project, m, role):
+    """Run a machine role's declared `wake_key` command (if any).
+    Returns (has_wake_key: bool, key: str, error: str). Empty key suppresses wake (fail-closed)."""
+    meta = ((m or {}).get("roles") or {}).get(role)
+    cmd = meta.get("wake_key") if isinstance(meta, dict) else ""
+    if not cmd:
+        return False, "", ""
+    import subprocess
+    dais_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = dict(os.environ, DAIS_ROOT=dais_root, DAIS_HOME=root, DAIS_PROJECT=project)
+    try:
+        res = subprocess.run(cmd, shell=True, env=env, capture_output=True, text=True, timeout=10)
+        if res.returncode != 0:
+            err = (res.stderr or "").strip().splitlines()
+            return True, "", (err[-1] if err else f"exit {res.returncode}")
+        return True, (res.stdout or "").strip(), ""
+    except (OSError, subprocess.TimeoutExpired) as ex:
+        return True, "", str(ex)
+
+
+def role_wake_key(root, project, m, role):
+    has_wk, wk, _ = role_wake_key_detail(root, project, m, role)
+    return has_wk, wk
+
+
+def cadence_idle_reason(root, project, role, fp, heartbeat_hours=IDLE_HEARTBEAT_HOURS, label="board"):
     p = os.path.join(root, "projects", project, ".cadence-" + role)
     try:
         with open(p, encoding="utf-8") as fh:
@@ -410,9 +435,9 @@ def cadence_idle_reason(root, project, role, fp):
         age_h = (time.time() - os.path.getmtime(p)) / 3600.0
     except OSError:
         return ""
-    if stored != fp or age_h >= IDLE_HEARTBEAT_HOURS:
+    if stored != fp or age_h >= heartbeat_hours:
         return ""
-    return "board unchanged since its last run %.1fh ago (heartbeat %dh)" % (age_h, IDLE_HEARTBEAT_HOURS)
+    return "%s unchanged since its last run %.1fh ago (heartbeat %dh)" % (label, age_h, heartbeat_hours)
 
 
 def reactive_idle_tasks(root, project, m=None, conn=None):
@@ -586,6 +611,7 @@ def decide(root, project, excluded=None, live=None, conn=None, reasons=None):
             print(msg, file=sys.stderr)
         return None
 
+    r_cols = {c[1] for c in db.execute("PRAGMA table_info(runs)")}
     for r in sorted(
         [r for r in roles if r["trigger"].startswith("every:") and r["name"] not in excluded],
         key=lambda r: r["prec"],
@@ -594,23 +620,54 @@ def decide(root, project, excluded=None, live=None, conn=None, reasons=None):
         if not m:
             continue
         hrs = int(m.group(1))
-        last = db.execute(
-            "SELECT MAX(started_at) FROM runs WHERE project=? AND agent=?",
-            [project, r["name"]],
-        ).fetchone()[0]
-        if last is None:
-            return r["name"]
-        cutoff = db.execute("SELECT datetime('now', ?)", ["-%d hours" % hrs]).fetchone()[0]
-        if last < cutoff:
-            why = cadence_idle_reason(root, project, r["name"], board_fingerprint(db, project))
-            if why:
-                msg = "idle-check: skipping %s/%s — %s" % (project, r["name"], why)
+        has_wk = role_has_wake_key(m_loaded, r["name"])
+        if has_wk and "dispatch_fp" in r_cols:
+            last = db.execute(
+                "SELECT MAX(started_at) FROM runs WHERE project=? AND agent=? "
+                "AND (task_id IS NULL OR dispatch_fp LIKE 'wake:%')",
+                [project, r["name"]],
+            ).fetchone()[0]
+        elif has_wk:
+            last = db.execute(
+                "SELECT MAX(started_at) FROM runs WHERE project=? AND agent=? AND task_id IS NULL",
+                [project, r["name"]],
+            ).fetchone()[0]
+        else:
+            last = db.execute(
+                "SELECT MAX(started_at) FROM runs WHERE project=? AND agent=?",
+                [project, r["name"]],
+            ).fetchone()[0]
+        if last is not None:
+            cutoff = db.execute("SELECT datetime('now', ?)", ["-%d hours" % hrs]).fetchone()[0]
+            if last >= cutoff:
+                continue
+        wk = ""
+        if has_wk:
+            _, wk, wk_err = role_wake_key_detail(root, project, m_loaded, r["name"])
+            if not wk:
+                why_wk = f"wake_key error: {wk_err}" if wk_err else "wake_key suppressed"
+                msg = "idle-check: skipping %s/%s — %s" % (project, r["name"], why_wk)
                 if reasons is not None:
                     reasons.append(msg)
                 else:
                     print(msg, file=sys.stderr)
                 continue
+        if last is None:
             return r["name"]
+        fp = wk if has_wk else board_fingerprint(db, project)
+        hb = WAKE_KEY_HEARTBEAT_HOURS if has_wk else IDLE_HEARTBEAT_HOURS
+        why = cadence_idle_reason(
+            root, project, r["name"], fp, heartbeat_hours=hb,
+            label="diagnosis" if has_wk else "board",
+        )
+        if why:
+            msg = "idle-check: skipping %s/%s — %s" % (project, r["name"], why)
+            if reasons is not None:
+                reasons.append(msg)
+            else:
+                print(msg, file=sys.stderr)
+            continue
+        return r["name"]
     return None
 
 
