@@ -233,9 +233,15 @@ def company_context_path(root, project):
     return os.path.join(root, "companies", slug, "CONTEXT.md")
 
 
-def build_prompt(root, project, role, task_id=None, run_id=None, conn=None):
+def build_prompt(root, project, role, task_id=None, run_id=None, conn=None, failover=None):
     """Assemble the complete T3-native prompt for a role run (persona + context + playbook +
     machine edges + pinned task + MCP telemetry protocol)."""
+    # A failed-over run that registers itself must report the provider it really runs on, or its
+    # success would be credited to the capped primary and end that provider's cooldown early.
+    fo_args = (
+        f"provider=\"{failover['to']['provider']}\", model=\"{failover['to']['model'] or 'default'}\", "
+        if failover else ""
+    )
     pdir = os.path.join(root, "projects", project)
     setup = router.agent_setup(root, project, role)
     db = conn or MC.open_db(os.path.join(root, "dais.db"))
@@ -280,7 +286,7 @@ def build_prompt(root, project, role, task_id=None, run_id=None, conn=None):
         if run_id
         else (
             f"At startup call `dais_run_start(project=\"{project}\", role=\"{role}\", "
-            f"task_id=\"{task_id or ''}\", activity=\"Starting...\")` to register your run in Dais HQ, "
+            f"task_id=\"{task_id or ''}\", {fo_args}activity=\"Starting...\")` to register your run in Dais HQ, "
             f"update progress with `dais_activity`, and finish with `dais_run_end`."
         )
     )
@@ -473,26 +479,8 @@ def plan_dispatch(root, project=None, include_prompts=True, conn=None):
         live_by_proj.setdefault(r["project"], {})
         live_by_proj[r["project"]][r["agent"]] = live_by_proj[r["project"]].get(r["agent"], 0) + 1
 
-    # Provider cooling / backoff from recent runs
-    r_cols = {r["name"] for r in db.execute("PRAGMA table_info(runs)")}
-    cooling = set()
-    if "provider" in r_cols:
-        cooling = {
-            r[0] for r in db.execute(
-                "SELECT DISTINCT COALESCE(r.provider,'claudeAgent') FROM runs r "
-                "WHERE r.status='capped' AND r.started_at > datetime('now','-90 minutes') "
-                "AND r.started_at > COALESCE((SELECT MAX(s.started_at) FROM runs s "
-                "WHERE s.status='succeeded' AND COALESCE(s.provider,'claudeAgent')=COALESCE(r.provider,'claudeAgent')), '')"
-            )
-        }
-
-    # Per-provider T3 rolling 5h / daily limits (dais.yaml provider_5h_budget / provider_daily_budget)
-    prov_over = {}
-    try:
-        import t3_usage as T3U
-        prov_over = T3U.over_budget_providers(root)
-    except Exception:
-        prov_over = {}
+    # Provider cooldowns from recent capped runs + live T3 quota / 5h / daily limits
+    health = router.provider_health(root, db)
 
     candidates = []
     for pj in active_projects(root, project):
@@ -503,15 +491,18 @@ def plan_dispatch(root, project=None, include_prompts=True, conn=None):
 
         proj_live = live_by_proj.get(pj) or None
         excluded = set()
-        # Exclude roles whose configured provider is cooling or over its T3 usage limit
+        # Exclude roles whose provider is cooling or over its T3 usage limit, unless they can fail over
         for r in router.cast(root, pj):
             s = router.agent_setup(root, pj, r["name"])
-            if s["provider"] in cooling:
-                excluded.add(r["name"])
-                notes.append(f"cooling — {pj}/{r['name']} ({s['provider']} hit cap <90m)")
-            elif s["provider"] in prov_over:
-                excluded.add(r["name"])
-                notes.append(f"budget — {pj}/{r['name']} ({prov_over[s['provider']]})")
+            state = health.get(s["provider"])
+            if not state or state["status"] != "capped" or router.resolve_failover(s, health)[1]:
+                continue
+            excluded.add(r["name"])
+            why = state["reason"]
+            fb = s["fallback_provider"]
+            if fb and fb != s["provider"]:
+                why += f"; fallback {fb} capped too: {health[fb]['reason']}"
+            notes.append(f"{state['cause']} — {pj}/{r['name']} ({why})")
 
         reasons = []
         role = router.decide(root, pj, excluded=excluded, live=proj_live, conn=db, reasons=reasons)
@@ -527,7 +518,8 @@ def plan_dispatch(root, project=None, include_prompts=True, conn=None):
             if tr:
                 task_title, task_status, task_prio = tr["title"], tr["status"], tr["priority"]
 
-        setup = router.resolve_for_priority(router.agent_setup(root, pj, role), task_prio)
+        setup, failover = router.resolve_failover(
+            router.resolve_for_priority(router.agent_setup(root, pj, role), task_prio), health)
         prio_rank = MC.PRIORITY_ORDER.index(task_prio) if task_prio in MC.PRIORITY_ORDER else 2
         ws = workspace_strategy_for(root, pj, setup)
 
@@ -549,14 +541,19 @@ def plan_dispatch(root, project=None, include_prompts=True, conn=None):
             **ws,
             "_rank": (prio_rank, pj),
         }
+        if failover:
+            item["failover"] = failover
         if include_prompts:
-            item["prompt"] = build_prompt(root, pj, role, task_id=pinned_task or None, conn=db)
+            item["prompt"] = build_prompt(
+                root, pj, role, task_id=pinned_task or None, conn=db, failover=failover)
         candidates.append(item)
 
     candidates.sort(key=lambda x: x["_rank"])
     chosen = []
     for c in candidates[:free]:
         c.pop("_rank", None)
+        if c.get("failover"):
+            notes.append(f"{c['project']}/{c['role']} {c['failover']['summary']} ({c['failover']['reason']})")
         chosen.append(c)
 
     return {
@@ -612,6 +609,7 @@ def dispatch_tick(root, project=None, dry_run=False):
     for a in plan["assignments"]:
         pj, role, tid = a["project"], a["role"], a["task_id"]
         ms = a["modelSelection"]
+        fo_note = f" · {a['failover']['summary']}" if a.get("failover") else ""
         dfp = "\n".join(router.dispatch_set(root, pj, role, conn=db))
         if not tid:
             try:
@@ -625,7 +623,7 @@ def dispatch_tick(root, project=None, dry_run=False):
             cur = db.execute(
                 "INSERT INTO runs(project, agent, task_id, status, model, provider, dispatch_fp, activity, heartbeat_at) "
                 "VALUES(?,?,?,'running',?,?,?,?,datetime('now'))",
-                (pj, role, tid, ms["model"], ms["instanceId"], dfp, f"Dispatched to T3 ({ms['instanceId']})"),
+                (pj, role, tid, ms["model"], ms["instanceId"], dfp, f"Dispatched to T3 ({ms['instanceId']}){fo_note}"),
             )
         else:
             cur = db.execute(
@@ -636,7 +634,7 @@ def dispatch_tick(root, project=None, dry_run=False):
         try:
             db.execute(
                 "INSERT INTO run_events(run_id, kind, message) VALUES(?,?,?)",
-                (run_id, "start", f"Dispatched to T3 ({ms['instanceId']}/{ms['model'] or 'default'})"),
+                (run_id, "start", f"Dispatched to T3 ({ms['instanceId']}/{ms['model'] or 'default'}){fo_note}"),
             )
         except sqlite3.Error:
             pass
@@ -657,7 +655,7 @@ def dispatch_tick(root, project=None, dry_run=False):
             pkt_path = ""
         try:
             code, resp = _post_webhook(url, payload, secret=t3.get("webhook_secret", ""))
-            tlog(root, f"dispatched {pj}/{role} (run #{run_id}, task {tid or '-'}) -> T3 [{code}]")
+            tlog(root, f"dispatched {pj}/{role} (run #{run_id}, task {tid or '-'}) -> T3 [{code}]{fo_note}")
             dispatched.append({"run_id": run_id, "project": pj, "role": role, "task_id": tid, "http": code})
         except (urllib.error.URLError, OSError) as ex:
             if pkt_path and os.path.isfile(pkt_path):
@@ -670,7 +668,7 @@ def dispatch_tick(root, project=None, dry_run=False):
                 (f"T3 webhook error: {ex}", run_id),
             )
             db.commit()
-            tlog(root, f"dispatch failed for {pj}/{role}: {ex}")
+            tlog(root, f"dispatch failed for {pj}/{role}: {ex}{fo_note}")
             dispatched.append({"run_id": run_id, "project": pj, "role": role, "error": str(ex)})
 
     return {"status": "dispatched", "plan": plan, "dispatched": dispatched, "maintenance": maint}
@@ -803,7 +801,8 @@ def main(argv):
             if st == "dry_run":
                 for a in res["plan"]["assignments"]:
                     ms = a["modelSelection"]
-                    print(f"tick[{a['project']}]: WOULD run {a['role']} on {a['task_id'] or '(cadence)'} via {ms['instanceId']}/{ms['model']}")
+                    print(f"tick[{a['project']}]: WOULD run {a['role']} on {a['task_id'] or '(cadence)'} via {ms['instanceId']}/{ms['model']}"
+                          + (f" [{a['failover']['summary']}]" if a.get("failover") else ""))
             elif st == "dispatched":
                 for d in res["dispatched"]:
                     print(f"▶ dispatched {d['project']}/{d['role']} (run #{d['run_id']}) -> T3")

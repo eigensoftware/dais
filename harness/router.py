@@ -15,6 +15,9 @@ import sys
 import time
 
 VALID_ACCESS = {"edit", "review", "draft", "none"}
+VALID_EFFORT = ("minimal", "low", "medium", "high", "xhigh", "max")
+VALID_FAILOVER_AT = ("near", "capped")
+NO_FALLBACK = {"none", "off"}   # `fallback_provider: none` opts a role out of an inherited default
 
 DEFAULT_PROVIDER = "claudeAgent"
 DEFAULT_MODEL = "claude-opus-5-6"
@@ -35,6 +38,7 @@ AGENT_CONFIG_KEYS = (
     "concurrency", "isolation", "runtime_mode",
     "model_by_priority", "effort_by_priority",
     "max_minutes", "t3_project_id",
+    "fallback_provider", "fallback_model", "fallback_effort", "failover_at",
 )
 
 
@@ -113,6 +117,49 @@ def normalize_provider(raw):
     return PROVIDER_ALIASES.get(raw.lower(), raw)
 
 
+def effort_option_key(provider):
+    """Name of the T3 modelSelection option that carries reasoning effort for a provider."""
+    return "thought_level" if provider == "antigravity" else "effort"
+
+
+def _read_text(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def _fallback_setup(fm, ytext, wstext):
+    """Resolve fallback_* / failover_at: role frontmatter -> project.yaml -> dais.yaml.
+
+    Model ids belong to one provider, so a layer's fallback_model is skipped when a more
+    specific layer picked a different provider than the one that model was written for."""
+    keys = ("fallback_provider", "fallback_model", "fallback_effort", "failover_at")
+    layers = [{k: fm.get(k) or "" for k in keys}]
+    layers += [{k: _yaml_line(text, k) for k in keys} for text in (ytext, wstext)]
+
+    at = next((x["failover_at"] for x in layers if x["failover_at"]), "").lower()
+    out = {
+        "fallback_provider": "", "fallback_model": "", "fallback_effort": "",
+        "failover_at": at if at in VALID_FAILOVER_AT else "capped",
+    }
+    src = next((i for i, x in enumerate(layers) if x["fallback_provider"]), None)
+    if src is None or layers[src]["fallback_provider"].lower() in NO_FALLBACK:
+        return out
+    provider = normalize_provider(layers[src]["fallback_provider"])
+    model = next((
+        x["fallback_model"] for i, x in enumerate(layers)
+        if x["fallback_model"] and (
+            i <= src or (x["fallback_provider"] and normalize_provider(x["fallback_provider"]) == provider)
+        )
+    ), "")
+    out["fallback_provider"] = provider
+    out["fallback_model"] = model or (DEFAULT_MODEL if provider == "claudeAgent" else "")
+    out["fallback_effort"] = next((x["fallback_effort"] for x in layers if x["fallback_effort"]), "").lower()
+    return out
+
+
 def _playbook_file(root, project, name):
     """Resolve a playbook name to a file ('' if none): explicit path -> project -> built-in."""
     if not name:
@@ -159,8 +206,7 @@ def agent_setup(root, project, role):
     # Provider-specific options passed straight to T3's modelSelection.options
     extra_opts = {}
     if effort:
-        opt_key = "thought_level" if provider == "antigravity" else "effort"
-        extra_opts[opt_key] = effort
+        extra_opts[effort_option_key(provider)] = effort
     raw_opts = fm.get("options") or _yaml_line(ytext, "options") or ""
     for k, v in _parse_kv_csv(raw_opts).items():
         if v.lower() == "true":
@@ -217,6 +263,7 @@ def agent_setup(root, project, role):
         "effort_by_priority": ebp,
         "max_minutes": max_minutes,
         "t3_project_id": t3_project_id,
+        **_fallback_setup(fm, ytext, _read_text(os.path.join(root, "dais.yaml"))),
     }
 
 
@@ -231,10 +278,70 @@ def resolve_for_priority(setup, priority):
     te = _parse_kv_csv(setup.get("effort_by_priority", "")).get(prio)
     if te:
         out["effort"] = te
-        opt_key = "thought_level" if out["provider"] == "antigravity" else "effort"
-        opts[opt_key] = te
+        opts[effort_option_key(out["provider"])] = te
     out["options"] = opts
     return out
+
+
+# --------------------------------------------------------------------------- #
+# provider health + failover
+# --------------------------------------------------------------------------- #
+def cooling_providers(conn, now="now"):
+    """Providers with a `capped` run in the last 90 minutes and no later success."""
+    if "provider" not in {r[1] for r in conn.execute("PRAGMA table_info(runs)")}:
+        return []
+    return [r[0] for r in conn.execute(
+        "SELECT DISTINCT COALESCE(r.provider,'claudeAgent') p FROM runs r "
+        "WHERE r.status='capped' AND r.started_at > datetime(?, '-90 minutes') "
+        "AND r.started_at > COALESCE((SELECT MAX(s.started_at) FROM runs s "
+        "WHERE s.status='succeeded' AND COALESCE(s.provider,'claudeAgent')=COALESCE(r.provider,'claudeAgent')), '') "
+        "ORDER BY p",
+        (now,),
+    )]
+
+
+def provider_health(root, conn):
+    """{provider: {status: 'capped'|'near', cause: 'cooling'|'budget'|'near', reason}}.
+    Healthy providers are absent; unreadable T3 telemetry counts as healthy (as before)."""
+    health = {}
+    try:
+        import t3_usage as T3U
+        for p, why in T3U.over_budget_providers(root).items():
+            health[p] = {"status": "capped", "cause": "budget", "reason": why}
+        for p, why in T3U.near_limit_providers(root).items():
+            health.setdefault(p, {"status": "near", "cause": "near", "reason": why})
+    except Exception:
+        pass
+    for p in cooling_providers(conn):
+        health[p] = {"status": "capped", "cause": "cooling", "reason": "%s hit cap <90m" % p}
+    return health
+
+
+def resolve_failover(setup, health):
+    """Apply provider failover to a resolved role setup, in memory only.
+
+    Returns (setup, failover). `failover` is None when the primary provider should be used
+    (healthy, not past `failover_at`, no usable fallback, or the fallback is capped too)."""
+    primary, fallback = setup["provider"], setup.get("fallback_provider")
+    state = health.get(primary)
+    if not state or not fallback or fallback == primary:
+        return setup, None
+    if state["status"] == "near" and setup.get("failover_at") != "near":
+        return setup, None
+    if (health.get(fallback) or {}).get("status") == "capped":
+        return setup, None
+
+    model = setup.get("fallback_model") or ""
+    effort = setup.get("fallback_effort") or setup.get("effort") or ""
+    # The primary's other `options` are provider-specific, so only effort carries over.
+    out = dict(setup, provider=fallback, model=model, effort=effort,
+               options={effort_option_key(fallback): effort} if effort else {})
+    return out, {
+        "from": {"provider": primary, "model": setup["model"], "status": state["status"]},
+        "to": {"provider": fallback, "model": model, "effort": effort},
+        "reason": state["reason"],
+        "summary": "failover: %s(%s) -> %s/%s" % (primary, state["status"], fallback, model or "default"),
+    }
 
 
 def cast(root, project):
@@ -705,6 +812,25 @@ def dispatch_set(root, project, role, conn=None):
 # --------------------------------------------------------------------------- #
 # linter (T3-native, repo-optional for non-code departments)
 # --------------------------------------------------------------------------- #
+def _lint_fallback(get, where):
+    """(errors, warnings) for the fallback_* / failover_at values of one config layer."""
+    errors, warnings = [], []
+    prov = get("fallback_provider")
+    if prov and prov.lower() not in NO_FALLBACK:
+        from t3_usage import PROVIDER_LABELS
+        if not re.match(r"^[A-Za-z0-9][\w.:-]*$", prov):
+            errors.append("%s: invalid fallback_provider '%s'" % (where, prov))
+        elif normalize_provider(prov) not in PROVIDER_LABELS:
+            # T3 allows custom provider instance ids, so an unknown one is not an error.
+            warnings.append("%s: fallback_provider '%s' is not a built-in T3 provider (%s)"
+                            % (where, prov, ", ".join(sorted(PROVIDER_LABELS))))
+    for key, valid in (("fallback_effort", VALID_EFFORT), ("failover_at", VALID_FAILOVER_AT)):
+        v = get(key)
+        if v and v.lower() not in valid:
+            errors.append("%s: invalid %s '%s' (use %s)" % (where, key, v, " | ".join(valid)))
+    return errors, warnings
+
+
 def lint_project(root, project):
     errors, warnings = [], []
     projyaml = os.path.join(root, "projects", project, "project.yaml")
@@ -719,6 +845,9 @@ def lint_project(root, project):
         m = re.search(r"(?m)^playbook:[ \t]*(\S+)", text)
         if m and not _playbook_file(root, project, m.group(1)):
             warnings.append("project.yaml playbook '%s' has no file" % m.group(1))
+        fe, fw = _lint_fallback(lambda k: _yaml_line(text, k), "project.yaml")
+        errors += fe
+        warnings += fw
         if re.search(r"\bsk-(ant|proj)?-?[A-Za-z0-9_-]{16,}", text):
             warnings.append("possible secret in project.yaml — credentials belong in T3, never in config files")
 
@@ -745,7 +874,15 @@ def lint_project(root, project):
             warnings.append("role '%s': unrecognized trigger '%s'" % (r["name"], s["trigger"]))
         if s["playbook"] and not s["playbook_file"]:
             warnings.append("role '%s': playbook '%s' has no file" % (r["name"], s["playbook"]))
-        raw_conc = str(frontmatter(persona).get("concurrency") or "").strip()
+        fm = frontmatter(persona)
+        fe, fw = _lint_fallback(lambda k: fm.get(k) or "", "role '%s'" % r["name"])
+        errors += fe
+        warnings += fw
+        if fm.get("fallback_provider") and s["fallback_provider"] == s["provider"]:
+            warnings.append("role '%s': fallback_provider is the same as its provider — it can never fail over" % r["name"])
+        if not s["fallback_provider"] and (fm.get("fallback_model") or fm.get("fallback_effort") or fm.get("failover_at")):
+            warnings.append("role '%s': fallback settings have no effect without a fallback_provider" % r["name"])
+        raw_conc = str(fm.get("concurrency") or "").strip()
         if raw_conc and s["concurrency"] == "1" and raw_conc != "1":
             warnings.append("role '%s': concurrency '%s' is not 1..5 — treated as 1" % (r["name"], raw_conc))
         if int(s["concurrency"]) > 1 and s["trigger"].startswith("every:"):
@@ -788,6 +925,13 @@ def lint(root, project=""):
             n = sum(1 for _ in fh)
         if n > WORKSPACE_CONTEXT_MAX_LINES:
             print("• workspace: warn   workspace CONTEXT.md is %d lines — keep it tight" % n)
+    wstext = _read_text(os.path.join(root, "dais.yaml"))
+    errors, warnings = _lint_fallback(lambda k: _yaml_line(wstext, k), "dais.yaml")
+    for e in errors:
+        print("✗ workspace: ERROR  %s" % e)
+        any_err = True
+    for w in warnings:
+        print("• workspace: warn   %s" % w)
     for proj in projects:
         errors, warnings = lint_project(root, proj)
         if not errors and not warnings:

@@ -992,6 +992,32 @@ def over_budget_providers(root=None, udir=None):
     return over
 
 
+def near_limit_providers(root=None, udir=None):
+    """Return {provider_id: reason} for providers approaching (but not over) a live quota floor
+    or a 5h/daily budget."""
+    snap = read_usage(root=root, days=1, udir=udir, use_cache=True)
+    if not snap.get("available"):
+        return {}
+    near = {}
+    for p in snap.get("providers", []):
+        if p.get("status") != "near":
+            continue
+        label = p.get("label") or p["id"]
+        q = p.get("quota") or {}
+        hit = next((b for b in (q.get("buckets") or []) if b.get("status") == "near" and not b.get("expired")), None)
+        if hit:
+            near[p["id"]] = f"{label} {hit['label']} quota at {hit['remaining_pct']:.0f}% remaining"
+            continue
+        for blabel, key in (("5h", "w5h"), ("daily", "today")):
+            b = (p.get(key) or {}).get("budget")
+            if b and b.get("status") == "near":
+                near[p["id"]] = f"{label} {blabel} budget {b['pct']:.0f}% used"
+                break
+        else:
+            near[p["id"]] = f"{label} near its usage limit"
+    return near
+
+
 def thread_usage(thread_id, udir=None):
     """Aggregate exact token usage & API-equivalent USD cost for a single T3 thread_id."""
     if not thread_id:

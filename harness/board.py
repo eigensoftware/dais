@@ -719,22 +719,10 @@ def load_snapshot(conn, root=HOME, now=None, recent=8, now_local=None):
     recent_runs = [_run_from_row(r, project=None, cols=r_cols) for r in grows]
     attach_run_tasks(conn, recent_runs)
 
-    cooling = []
-    if "provider" in r_cols:
-        try:
-            cooling = [
-                r["p"]
-                for r in conn.execute(
-                    "SELECT DISTINCT COALESCE(r.provider,'claudeAgent') p FROM runs r "
-                    "WHERE r.status='capped' AND r.started_at > datetime(?, '-90 minutes') "
-                    "AND r.started_at > COALESCE((SELECT MAX(s.started_at) FROM runs s "
-                    "WHERE s.status='succeeded' AND COALESCE(s.provider,'claudeAgent')=COALESCE(r.provider,'claudeAgent')), '') "
-                    "ORDER BY p",
-                    (now,),
-                )
-            ]
-        except sqlite3.OperationalError:
-            cooling = []
+    try:
+        cooling = router.cooling_providers(conn, now=now)
+    except sqlite3.OperationalError:
+        cooling = []
 
     try:
         links = [

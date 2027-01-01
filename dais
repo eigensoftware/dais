@@ -71,6 +71,9 @@ agent_repos: $(dirname "$target")
 parallel: 3
 # daily_budget: 5M
 # quiet_hours: 23-7
+# fallback_provider: codex     # spill over here when a role's provider hits its quota
+# fallback_model: <model-id>
+# failover_at: capped          # capped | near
 # t3_webhook_url: https://...
 YAML
     fi
