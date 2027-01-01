@@ -3,6 +3,7 @@ import { fetchSnapshot, isEmptySnapshot, LiveSource } from '../api/live';
 import { DemoSource } from '../demo/demoSource';
 import { allTasks, buildCompany, companyOfProject, diffTransitions, findTask, type Company, type Transition } from '../model/company';
 import { compact, money, parseTs, roleName, safeLink, words } from '../model/format';
+import type { CelebrationReason } from '../model/celebration';
 import { MomentBus } from '../model/moments';
 import { withQuota } from '../model/quota';
 import { missed, type DirectorView } from '../scene/director';
@@ -123,6 +124,7 @@ export class App {
       analytics: () => this.stats.toggle(true),
       accepted: (task: string, visit: string) => this.triage.accepted(task, visit),
       get testGong() { return app.world && (app.source?.kind === 'demo' || new URLSearchParams(location.search).has('debug')) ? (company?: string) => { app.world?.testGong(company); } : null; },
+      get testCelebrate() { return app.company?.campus && app.world && (app.source?.kind === 'demo' || new URLSearchParams(location.search).has('debug')) ? (company: string) => { app.testCelebrate(company); } : null; },
     };
     this.ops = new OpsDrawer({ company: host.company, selection: () => this.selection, theme: () => this.theme, log: this.log, select: (s) => this.pick(s), close: () => this.toggleOps(false) });
     this.inspector = new Inspector(host);
@@ -298,6 +300,11 @@ export class App {
     const g = this.company?.companies.find((x) => x.name === company);
     if (this.audio.enabled) this.audio.playGong(g?.wings[0] ? this.world?.panOf(g.wings[0].name) ?? 0 : 0);
     this.banner.show(company, label, companyColor(this.theme, g?.index ?? 0));
+  }
+
+  /** For the debug console too: `dais.testCelebrate('Acme', 'goal')`. Returns the company, or null without a monument. */
+  testCelebrate(company?: string, reason?: CelebrationReason): string | null {
+    return this.world?.testCelebrate(company, reason) ?? null;
   }
 
   // ------------------------------------------------------------------ selection

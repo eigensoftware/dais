@@ -20,6 +20,7 @@ DAIS_URL=http://127.0.0.1:8791/<token> npm run dev     # dev server with the liv
 | `src/scene/growth.ts` | Permanent shipped-work forest (Loft) and circuit traces (Obsidian) from `/api/shipped`, hoverable and clickable |
 | `src/scene/gong.ts` | Ceremonial Milestone Gong beside the central dais plaza, struck by an agent when a metric, goal, or shipped milestone crosses |
 | `src/scene/jars.ts` | The quota jars on the espresso bar, one per provider. A click opens the close-up and the provider quotas in the inspector. The quota pill in the top bar goes there too |
+| `src/scene/monuments.ts`, `shine.ts` | The monument of each company and its own celebration. It plays when work ships, when a stage or the whole goal is met, and when a bet worked (`src/model/celebration.ts`). In the demo and with `?debug`, a button in the inspector of a company plays it |
 | `src/scene/atrium.ts` | The inner courtyard of a large company deck: one floor, one set of furniture and one GM island for each theme |
 | `src/scene/campus.ts` | The founder hub, the company decks and the bridges |
 | `src/scene/grounds.ts` | The floor of a workspace with one company |
@@ -47,7 +48,7 @@ The overlay on the map has three modes. `Auto` shows company cards from far, and
 
 The step-by-step views read `running[].events`, `recent_feed`, `GET api/run/<id>` and `GET api/feed?limit=<n>`. An older server without them still works, with less detail.
 
-Query flags: `?demo=atriums` shows one demo company for each atrium theme. `?quality=low` turns off reflections and anti-aliasing. `?debug` exposes `window.dais`. There, `dais.world.testLaunch()` shows a release, `dais.world.testBounce(1)` to `testBounce(3)` shows work that comes back, `dais.world.testGong()` strikes the Milestone Gong, and `dais.world.setHour(h)` previews daylight and quiet-hours desk lamps.
+Query flags: `?demo=atriums` shows one demo company for each atrium theme, and `?demo=emblems` one for each monument. `?quality=low` turns off reflections and anti-aliasing. `?debug` exposes `window.dais`. There, `dais.world.testLaunch()` shows a release, `dais.world.testBounce(1)` to `testBounce(3)` shows work that comes back, `dais.world.testGong()` strikes the Milestone Gong, `dais.testCelebrate('Atlas Labs')` plays the celebration of the monument of one company, and `dais.world.setHour(h)` previews daylight and quiet-hours desk lamps.
 
 | Key | Action |
 |---|---|

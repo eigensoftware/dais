@@ -208,7 +208,7 @@ export interface LaunchHost {
   layout: Layout;
   colors: string[];
   /** The monument of the company joins in. */
-  celebrate(company: string): void;
+  cheer(company: string): void;
   /** No particles at the lowest quality. */
   sparkle(): boolean;
 }
@@ -552,7 +552,7 @@ export class LaunchDay {
   }
 
   private takeoff(bay: Bay): void {
-    this.host.celebrate(bay.pad.company);
+    this.host.cheer(bay.pad.company);
     if (this.calm) return;
     this.gather(bay);
     this.burst(bay, 70, 0.3, 1.5);

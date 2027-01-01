@@ -1,5 +1,6 @@
-import type { PendingApproval, TaskItem } from '../types';
-import { allTasks, diffTransitions, edgeBetween, edgeOf, sendsBack, type Company, type Wing } from './company';
+import type { GoalStage, PendingApproval, TaskItem } from '../types';
+import { allTasks, diffTransitions, edgeBetween, edgeOf, sendsBack, type Company, type CompanyGroup, type Wing } from './company';
+import { gmWing, verdictOf } from './goal';
 
 /**
  * What just happened in the company, as named moments. The scene, the camera and the sound all
@@ -8,9 +9,10 @@ import { allTasks, diffTransitions, edgeBetween, edgeOf, sendsBack, type Company
 
 /** The founder closed a gate. `auto-approved` is yolo mode: nobody decided. */
 export type DecisionKind = 'approved' | 'greenlit' | 'returned' | 'rejected' | 'auto-approved';
-export type TransitionKind = 'handoff' | DecisionKind | 'bounced' | 'escalated' | 'shipped' | 'release-failed';
+export type TransitionKind = 'handoff' | DecisionKind | 'bounced' | 'escalated' | 'shipped' | 'release-failed' | 'bet-won';
+export type GoalKind = 'stage-met' | 'goal-met';
 export type RunKind = 'run-started' | 'run-ok' | 'run-failed' | 'capped';
-export type MomentKind = TransitionKind | 'gate-opened' | RunKind | 'step' | 'tick';
+export type MomentKind = TransitionKind | 'gate-opened' | RunKind | GoalKind | 'step' | 'tick';
 
 interface Base {
   /** UTC stamp. A run result and a tick carry the time of the snapshot that showed them. */
@@ -62,6 +64,13 @@ export interface StepMoment extends Base {
   message: string;
 }
 
+/** A stage of the goal of a company is met, or the whole goal. `project` is the department of the GM, or else the first one. */
+export interface GoalMoment extends Base {
+  kind: GoalKind;
+  company: string;
+  label: string;
+}
+
 /** The scheduler went round once. It belongs to no project. */
 export interface TickMoment {
   kind: 'tick';
@@ -71,7 +80,7 @@ export interface TickMoment {
   message: string;
 }
 
-export type Moment = TransitionMoment | GateMoment | RunMoment | StepMoment | TickMoment;
+export type Moment = TransitionMoment | GateMoment | RunMoment | StepMoment | GoalMoment | TickMoment;
 export type MomentListener = (m: Moment) => void;
 
 const FOUNDER_KINDS: readonly MomentKind[] = ['approved', 'greenlit', 'returned', 'rejected'];
@@ -124,6 +133,8 @@ export class MomentTracker {
   private results = new Seen();
   private prompts = new Seen();
   private tick: string | null = null;
+  /** By stage and target, if it was ever met. Old data makes a stage `stale`, and the next sample must not count as news. */
+  private goals = new Map<string, boolean>();
   /** The last state that this tracker reported for each task. */
   private told = new Map<string, string>();
 
@@ -132,7 +143,7 @@ export class MomentTracker {
     const first = !prev || !this.seeded;
     this.seeded = true;
     const known = new Set(first ? [] : prev.wings.map((w) => w.name));
-    const out = [...this.ticks(next), ...this.runStarts(next), ...this.newSteps(next), ...this.transitions(first ? null : prev, next), ...this.runResults(next), ...this.approvals(next)];
+    const out = [...this.ticks(next), ...this.runStarts(next), ...this.newSteps(next), ...this.transitions(first ? null : prev, next), ...this.runResults(next), ...this.goalSteps(next), ...this.approvals(next)];
     for (const w of next.wings) for (const t of allTasks(w.project)) if (!known.has(w.name) || !this.told.has(t.id)) this.told.set(t.id, t.status);
     return first ? [] : out.filter((m) => m.project === null || known.has(m.project));
   }
@@ -173,6 +184,31 @@ export class MomentTracker {
       })));
   }
 
+  // ------------------------------------------------------------------ goals
+  /** A goal that appears, or a target that moves, starts a new count: what is met at the first look is not news. */
+  private goalSteps(next: Company): Moment[] {
+    const out: Moment[] = [];
+    /** `before` tells if it was already there at the first look. */
+    const reach = (g: CompanyGroup, kind: GoalKind, id: string, label: string, met: boolean, before: boolean) => {
+      const key = `${g.name}|${kind}|${id}`;
+      const was = this.goals.get(key);
+      this.goals.set(key, met || (was ?? before));
+      if (was === false && met) out.push({ kind, ts: next.snapshot.ts, project: (gmWing(g) ?? g.wings[0]).name, agent: null, company: g.name, label });
+    };
+    for (const g of next.companies) {
+      const { goal } = g;
+      if (!goal || goal.error) continue;
+      const full = (s: GoalStage) => s.status === 'met' || (s.progress ?? 0) >= 1;
+      for (const s of goal.stages ?? []) reach(g, 'stage-met', `${s.id}|${s.target}`, s.label, s.status === 'met', full(s));
+      const o = goal.objective;
+      if (!o) continue;
+      const last = goal.stages?.find((s) => s.id === o.stage);
+      // With a focus on one stage, `goal_met` speaks of that stage. And a broken limit can hide that the goal is met.
+      reach(g, 'goal-met', `${o.name}|${o.target}`, o.name, goal.kind === 'goal_met' && (!last || full(last)), last ? full(last) : goal.kind === 'goal_met');
+    }
+    return out;
+  }
+
   // ------------------------------------------------------------------ gates and state changes
   private approvals(next: Company): Moment[] {
     const inRuns = next.wings.flatMap((w) => (w.project.running ?? []).flatMap((r): PendingApproval[] =>
@@ -196,7 +232,8 @@ export class MomentTracker {
     const tell = (wing: Wing, m: Move) => {
       this.told.set(m.taskId, m.to);
       told.add(`${m.taskId}>${m.to}`);
-      out.push(...describe(wing, prev?.wings.find((w) => w.name === wing.name), m));
+      const bets = next.companies.find((g) => g.name === wing.company)?.goal?.bets?.recent_closed;
+      out.push(...describe(wing, prev?.wings.find((w) => w.name === wing.name), m, bets?.find((b) => b.id === m.taskId)?.verdict ?? null));
     };
 
     // Newest first on the wire. Reverse it, so that the hops of one task stay in order.
@@ -223,7 +260,7 @@ export class MomentTracker {
 }
 
 /** One state change as moments: the `handoff` first, then what it means, then the gate that it opens. */
-function describe(wing: Wing, before: Wing | undefined, m: Move): Moment[] {
+function describe(wing: Wing, before: Wing | undefined, m: Move, closedVerdict: string | null): Moment[] {
   const { project: p } = wing;
   const find = (w: Wing | undefined) => (w ? allTasks(w.project).find((t) => t.id === m.taskId) : undefined);
   const task = find(wing);
@@ -242,6 +279,8 @@ function describe(wing: Wing, before: Wing | undefined, m: Move): Moment[] {
   }
   if (m.to === 'release_failed') kinds.push('release-failed');
   else if (edge?.effect?.script?.outward || m.verb === 'shipped') kinds.push('shipped');
+  // The board can drop the task at once, and then the list of closed bets still has it.
+  if (wing.kind === 'gm' && m.to === 'done' && (verdictOf(task?.verdict) ?? closedVerdict)?.trim().toLowerCase() === 'worked') kinds.push('bet-won');
 
   const out: Moment[] = kinds.map((kind) => ({ ...base, kind, from: m.from, to: m.to, verb: m.verb }));
   if (gates.includes(m.to)) out.push({ ...base, kind: 'gate-opened', state: m.to, approval: null });

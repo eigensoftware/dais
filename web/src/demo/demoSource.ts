@@ -5,7 +5,7 @@ import type {
 import { sendsBack } from '../model/company';
 import { inQuietHours } from '../scene/themes';
 import {
-  activities, atriumCompanies, buildAtriumProjects, buildGoals, buildHistory, buildLargeProjects, buildProjects, buildShipped, CLIMB, gateStats, historicDetail, metricNumber, openingLinks, openingMilestones, openingRuns, SHIPPED_STEPS, spendHistory, stamp, stepsFor,
+  activities, atriumCompanies, buildAtriumProjects, buildEmblemProjects, buildGoals, buildHistory, buildLargeProjects, buildProjects, buildShipped, CLIMB, emblemCompanies, gateStats, historicDetail, metricNumber, openingLinks, openingMilestones, openingRuns, SHIPPED_STEPS, spendHistory, stamp, stepsFor,
   summaries, type DemoProject,
 } from './demoData';
 import { DemoUsage } from './demoUsage';
@@ -134,9 +134,10 @@ export class DemoSource implements DataSource {
     const now = Date.now();
     const fixture = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('demo') : null;
     const atriums = fixture === 'atriums';
+    const emblems = fixture === 'emblems';
     const large = atriums || fixture === 'large';
-    this.projects = atriums ? buildAtriumProjects(now) : large ? buildLargeProjects(now) : buildProjects(now);
-    if (atriums) this.branding = Object.fromEntries(atriumCompanies.flatMap(({ name, look }) => (look ? [[name.toLowerCase().replace(/ /g, '-'), look]] : [])));
+    this.projects = emblems ? buildEmblemProjects(now) : atriums ? buildAtriumProjects(now) : large ? buildLargeProjects(now) : buildProjects(now);
+    if (atriums || emblems) this.branding = Object.fromEntries((emblems ? emblemCompanies : atriumCompanies).flatMap(({ name, look }) => (look ? [[name.toLowerCase().replace(/ /g, '-'), look]] : [])));
     this.history = buildHistory(this.projects, now, this.rnd);
     this.done = buildShipped(this.projects, now);
     this.usage = new DemoUsage(now);

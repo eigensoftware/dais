@@ -1,16 +1,22 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { EmblemKind } from '../model/emblem';
 import type { ProsperityLevel } from '../model/prosperity';
 import { Batch, sector, sectorSlab } from './batch';
 import { BRASS, PROP_LAYER, WALNUT } from './furniture';
 import type { Kit } from './kit';
+import { HOME_AZIMUTH } from './rig';
+import { keys, Lock, mix, ramp, Shine, swell, TAU } from './shine';
 import { rng } from './textures';
 
 export { emblemOf, type EmblemKind } from '../model/emblem';
 
 export interface Monument {
   group: THREE.Group;
-  tick(time: number, level: number, pulse: number, hover: number): void;
+  /** How long its celebration takes, in seconds. */
+  seconds: number;
+  /** `show` is the progress of a celebration from 0 to 1, or null. The pose follows from it alone, so null is always a clean reset. */
+  tick(time: number, level: number, pulse: number, hover: number, show: number | null): void;
   /** How well the company does. Only a monument with an aura has it. */
   setTier?(level: ProsperityLevel): void;
 }
@@ -73,20 +79,28 @@ function buildGolfMonument(kit: Kit, accent: string, status: THREE.MeshBasicMate
   b.cyl('matte', '#070c10', 0.135, 0.135, 0.02, { x: cupX, y: greenY + 0.002, z: cupZ }, 32);
   b.torus('metal', loft ? '#f5efe3' : '#d8e3f2', 0.142, 0.014, { x: cupX, y: greenY + 0.012, z: cupZ, rx: Math.PI / 2 }, Math.PI * 2, 32);
 
-  // White/chrome flagstick rising cleanly out of the cup + golden finial
+  // White/chrome flagstick rising cleanly out of the cup + golden finial. It pops up when the ball drops, so it reaches below the green.
   const poleH = 2.48;
-  b.cyl('satin', loft ? '#fbf8f2' : '#e6eef9', 0.022, 0.026, poleH, { x: cupX, y: greenY + poleH / 2, z: cupZ }, 14);
-  b.ball('metal', BRASS, 0.052, { x: cupX, y: greenY + poleH + 0.03, z: cupZ }, 14);
+  const sunk = 0.14;
+  const stick = new THREE.Group();
+  const sb = new Batch();
+  sb.cyl('satin', loft ? '#fbf8f2' : '#e6eef9', 0.022, 0.026, poleH + sunk, { x: cupX, y: greenY + (poleH - sunk) / 2, z: cupZ }, 14);
+  sb.ball('metal', BRASS, 0.052, { x: cupX, y: greenY + poleH + 0.03, z: cupZ }, 14);
   // Subtle red/gold collar accent near the base of the stick
-  b.cyl('satin', '#d93829', 0.03, 0.03, 0.14, { x: cupX, y: greenY + 0.34, z: cupZ }, 14);
+  sb.cyl('satin', '#d93829', 0.03, 0.03, 0.14, { x: cupX, y: greenY + 0.34, z: cupZ }, 14);
+  stick.add(sb.build(kit.mats));
+  group.add(stick);
 
   // Crisp white golf ball poised on the opposite edge of the green
   const ballX = -0.54;
   const ballZ = 0.38;
   b.cyl('matte', '#0b2214', 0.115, 0.12, 0.006, { x: ballX, y: greenY + 0.004, z: ballZ }, 24);
-  b.ball('gloss', '#ffffff', 0.115, { x: ballX, y: greenY + 0.115, z: ballZ }, 24);
-
   group.add(b.build(kit.mats));
+  // The red line shows that the ball rolls.
+  const ballR = 0.115;
+  const ball = new Batch().ball('gloss', '#ffffff', ballR, {}, 24).torus('gloss', '#d93829', ballR - 0.002, 0.005, { rz: 0.5 }, TAU, 32).build(kit.mats);
+  ball.position.set(ballX, greenY + ballR, ballZ);
+  group.add(ball);
 
   // Glowing cup rim accent (live status)
   const cupGlow = new THREE.Mesh(new THREE.TorusGeometry(0.175, 0.014, 8, 36), status);
@@ -119,7 +133,7 @@ function buildGolfMonument(kit: Kit, accent: string, status: THREE.MeshBasicMate
   const stripe = new THREE.Mesh(stripeGeo, new THREE.MeshStandardMaterial({ color: '#fffaf0', roughness: 0.4 }));
   stripe.position.set(0.24, 0.02, 0);
   flagPivot.add(stripe);
-  group.add(flagPivot);
+  stick.add(flagPivot);
 
   // Curved glowing dotted aiming line from golf ball -> cup (animated light-wave!)
   const dotGeo = new THREE.SphereGeometry(0.028, 12, 10);
@@ -128,14 +142,13 @@ function buildGolfMonument(kit: Kit, accent: string, status: THREE.MeshBasicMate
   const p2 = new THREE.Vector2(cupX, cupZ);
   // Gentle breaking curve midpoint
   const p1 = new THREE.Vector2(-0.24, -0.14);
+  const line = new THREE.QuadraticBezierCurve(p0, p1, p2);
+  const putt = line.getLength();
   const dotCount = 7;
   for (let i = 1; i <= dotCount; i++) {
-    const t = i / (dotCount + 1);
-    const inv = 1 - t;
-    const x = inv * inv * p0.x + 2 * inv * t * p1.x + t * t * p2.x;
-    const z = inv * inv * p0.y + 2 * inv * t * p1.y + t * t * p2.y;
     const dot = new THREE.Mesh(dotGeo, status);
-    dot.position.set(x, greenY + 0.028, z);
+    const at = line.getPoint(i / (dotCount + 1));
+    dot.position.set(at.x, greenY + 0.028, at.y);
     group.add(dot);
     aimDots.push(dot);
   }
@@ -146,7 +159,7 @@ function buildGolfMonument(kit: Kit, accent: string, status: THREE.MeshBasicMate
   const ring = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.014, 8, 36), status);
   ring.rotation.x = Math.PI / 2 + 0.28;
   crownHalo.add(ring);
-  group.add(crownHalo);
+  stick.add(crownHalo);
 
   // Subtle status ring in the green collar
   const accentCollar = new THREE.Mesh(sectorSlab(1.16, 1.21, 0, Math.PI * 1.9999, 0.025, 0.005), status);
@@ -154,9 +167,52 @@ function buildGolfMonument(kit: Kit, accent: string, status: THREE.MeshBasicMate
   group.add(accentCollar);
   void accent;
 
+  // The putt drops, the stick pops up, and two ripples sweep over the green.
+  const shine = new Shine(group, kit, loft);
+  const flare = shine.flare([[cupX, greenY + poleH + 0.03, cupZ]], 2.6, shine.gold, stick);
+  const splash = shine.flare([[cupX, greenY + 0.12, cupZ]], 1.5);
+  const green = shine.ripple(loft ? '#b9f5a4' : '#4dffa0', 0.12);
+  const gold = shine.ripple();
+  green.obj.position.y = greenY + 0.014;
+  gold.obj.position.y = greenY + 0.03;
+  const spin = new THREE.Vector3();
+  const celebrate = (p: number) => {
+    const t = ramp(p, 0.02, 0.42);
+    const back = ramp(p, 0.86, 0.97);
+    const at = line.getPoint(t);
+    const way = line.getTangent(t);
+    // A tiny hop on the lip, and then down. The green hides the ball below its surface.
+    const fall = p < 0.42 ? 0 : p < 0.47 ? Math.sin(((p - 0.42) / 0.05) * Math.PI) * 0.05 : -ramp(p, 0.47, 0.54) * ballR * 2.4;
+    ball.visible = p < 0.54 || back > 0;
+    if (back > 0) {
+      ball.position.set(ballX, greenY + ballR * back, ballZ);
+      ball.quaternion.identity();
+      ball.scale.setScalar(back);
+    } else {
+      ball.position.set(at.x, greenY + ballR + fall, at.y);
+      ball.quaternion.setFromAxisAngle(spin.set(way.y, 0, -way.x), (t * putt) / ballR);
+    }
+    // The ball takes the dots that it rolls over, and they come back with it.
+    aimDots.forEach((dot, i) => { dot.scale.multiplyScalar(Math.max(0.001, back, 1 - ramp(t * (dotCount + 1), i, i + 1))); });
+    stick.position.y = keys(p, [[0.48, 0], [0.54, 0.3], [0.6, 0.2], [0.66, 0.26], [0.78, 0]]);
+    flagPivot.rotation.y += Math.sin(p * 90) * 0.16 * swell(p, 0.48, 0.52, 0.6, 0.78);
+    flare.set(swell(p, 0.48, 0.55, 0.62, 0.84));
+    splash.set(swell(p, 0.46, 0.5, 0.52, 0.66) * 0.9);
+    // A ripple starts at the cup and fills the round green.
+    const spread = (light: { obj: THREE.Object3D }, to: number, k: number) => {
+      light.obj.scale.setScalar(mix(0.12, to, k));
+      light.obj.position.setX(cupX * (1 - k)).setZ(cupZ * (1 - k));
+    };
+    spread(green, 1.06, ramp(p, 0.48, 0.74));
+    green.set(swell(p, 0.48, 0.52, 0.62, 0.76) * 0.85);
+    spread(gold, 1.42, ramp(p, 0.54, 0.92));
+    gold.set(swell(p, 0.54, 0.6, 0.72, 0.92) * 0.9);
+  };
+
   return {
     group,
-    tick(time, level, pulse, hover) {
+    seconds: 3.8,
+    tick(time, level, pulse, hover, show) {
       // Gentle breeze flutter on the red flag
       flagPivot.rotation.y = 0.35 + Math.sin(time * 2.1) * 0.14 + Math.sin(time * 3.7) * 0.05;
       // Shimmering aim-dot wave flowing from golf ball -> cup
@@ -167,6 +223,13 @@ function buildGolfMonument(kit: Kit, accent: string, status: THREE.MeshBasicMate
       }
       crownHalo.rotation.y = time * 0.7;
       crownHalo.scale.setScalar(1 + level * (pulse - 0.7) * 0.45 + hover * 0.14);
+      ball.scale.setScalar(1);
+      if (show !== null) return celebrate(show);
+      ball.visible = true;
+      ball.position.set(ballX, greenY + ballR, ballZ);
+      ball.quaternion.identity();
+      stick.position.y = 0;
+      shine.rest();
     },
   };
 }
@@ -254,14 +317,38 @@ function buildScalesMonument(kit: Kit, accent: string, status: THREE.MeshBasicMa
   seal.add(sealMesh, sealRim);
   group.add(seal);
 
+  // The beam tips far to both sides, snaps level, and stands still in gold light while a ring rises around it.
+  const shine = new Shine(group, kit, loft);
+  const gilt = shine.mesh(mergeGeometries([
+    new THREE.CylinderGeometry(0.045, 0.045, 1.74, 12).rotateZ(Math.PI / 2),
+    ...[-1, 1].map((s) => new THREE.TorusGeometry(0.345, 0.03, 8, 36).rotateX(Math.PI / 2).translate(s * 0.8, -0.88, 0)),
+  ]), shine.gold, 0.45, beamGroup);
+  const flare = shine.flare([[0, 0.5, 0], [-0.8, -0.86, 0], [0.8, -0.86, 0]], 1.9, shine.gold, beamGroup);
+  const rings = [shine.hoop(shine.gold, 0.022), shine.hoop(shine.gold, 0.012)];
+
   return {
     group,
-    tick(time, level, pulse, hover) {
+    seconds: 3.6,
+    tick(time, level, pulse, hover, show) {
       // Gentle living balance motion (weighs slightly deeper when a founder gate awaits!)
       const sway = 0.055 + level * 0.065;
-      const tilt = Math.sin(time * 0.9) * sway;
+      let tilt = Math.sin(time * 0.9) * sway;
+      if (show === null) shine.rest();
+      else {
+        tilt = mix(tilt, keys(show, [[0, 0], [0.15, 0.38], [0.31, -0.3], [0.41, 0.07], [0.46, 0]]), swell(show, 0, 0.08, 0.84, 1));
+        const still = swell(show, 0.42, 0.5, 0.74, 0.94);
+        gilt.set(still * 0.85);
+        flare.set(still * 0.8);
+        rings.forEach((r, i) => {
+          const at = show - i * 0.1;
+          r.obj.position.y = mix(0.5, 3.15, ramp(at, 0.42, 0.86));
+          r.obj.scale.setScalar(mix(1.3, 1.12, ramp(at, 0.42, 0.86)));
+          r.set(swell(at, 0.42, 0.5, 0.68, 0.88) * (i ? 0.6 : 1));
+        });
+      }
       beamGroup.rotation.z = tilt;
-      beamGroup.rotation.y = Math.sin(time * 0.28) * 0.22;
+      // Level looks level only from the front, so it turns to the home view of the camera.
+      beamGroup.rotation.y = mix(Math.sin(time * 0.28) * 0.22, HOME_AZIMUTH, show === null ? 0 : swell(show, 0.1, 0.42, 0.84, 1));
       for (const pan of pans) pan.rotation.z = -tilt;
       seal.rotation.y = time * 0.55;
       seal.position.y = 2.94 + Math.sin(time * 1.6) * 0.035;
@@ -343,9 +430,20 @@ function buildOrreryMonument(kit: Kit, accent: string, status: THREE.MeshBasicMa
 
   group.add(center);
 
+  // The rings speed up, fall into one plane with all three satellites in a row, and then go their own ways again.
+  const shine = new Shine(center, kit, loft);
+  const cyan = loft ? '#1c9fc4' : '#57dcff';
+  const flare = shine.flare([[0, 0, 0]], 3.6);
+  const spark = shine.flare([[0, 0, 0]], 1.8, cyan);
+  const wave = shine.hoop(cyan, 0.014);
+  const IN_LINE = -Math.PI / 4;
+  const ray = shine.mesh(new THREE.CylinderGeometry(0.014, 0.014, 1.06, 8).rotateZ(Math.PI / 2).translate(0.53, 0, 0).rotateY(IN_LINE), cyan, 1);
+  const locks = [new Lock(), new Lock(), new Lock()];
+
   return {
     group,
-    tick(time, level, pulse, hover) {
+    seconds: 3.9,
+    tick(time, level, pulse, hover, show) {
       const speed = 1 + level * 0.45;
       outerGimbal.rotation.y = time * 0.35 * speed;
       midGimbal.rotation.y = -time * 0.58 * speed;
@@ -353,7 +451,31 @@ function buildOrreryMonument(kit: Kit, accent: string, status: THREE.MeshBasicMa
       innerGimbal.rotation.y = time * 0.92 * speed;
       innerGimbal.rotation.z = 0.52 + Math.cos(time * 0.65) * 0.16;
       core.rotation.y = -time * 0.7;
-      core.scale.setScalar(1 + level * (pulse - 0.7) * 0.45 + hover * 0.16);
+      const size = 1 + level * (pulse - 0.7) * 0.45 + hover * 0.16;
+      const p = show ?? 0;
+      const held = swell(p, 0.1, 0.44, 0.6, 0.94);
+      // Each ring has its satellite at another place, so each one locks at its own angle.
+      [outerGimbal, midGimbal, innerGimbal].forEach((g, i) => {
+        // Whole turns only, so the end is the start.
+        const turns = [1, -2, 3][i] * ramp(p, 0, 0.44) + [1, -1, 2][i] * ramp(p, 0.58, 1);
+        g.rotation.y = locks[i].at(g.rotation.y, IN_LINE + [0, Math.PI, Math.PI / 2][i], held) + turns * TAU;
+      });
+      outerGimbal.rotation.z = 0.42 * (1 - held);
+      midGimbal.rotation.x *= 1 - held;
+      midGimbal.rotation.z = -0.35 * (1 - held);
+      innerGimbal.rotation.x = -0.62 * (1 - held);
+      innerGimbal.rotation.z *= 1 - held;
+      if (show === null) {
+        core.scale.setScalar(size);
+        return shine.rest();
+      }
+      const flash = swell(p, 0.38, 0.47, 0.56, 0.84);
+      core.scale.setScalar(size + flash * 0.55);
+      flare.set(flash);
+      spark.set(flash);
+      ray.set(swell(p, 0.42, 0.47, 0.56, 0.68));
+      wave.obj.scale.setScalar(mix(0.2, 1.5, ramp(p, 0.46, 0.84)));
+      wave.set(swell(p, 0.46, 0.5, 0.64, 0.84));
     },
   };
 }
@@ -384,14 +506,60 @@ function buildFilmMonument(kit: Kit, accent: string, status: THREE.MeshBasicMate
   prism.add(play, halo);
   group.add(prism);
 
+  // Two reels feed the strips, and the top bar is the lower half of a clapper.
+  const reels = [-1, 1].map((s) => {
+    const reel = new THREE.Group();
+    reel.position.set(s * 0.62, 1.97, 0.185);
+    reel.add(new Batch().add(reelShape(), 'metal', trim).build(kit.mats));
+    group.add(reel);
+    return reel;
+  });
+  const clapper = new THREE.Group();
+  clapper.position.set(-0.74, 2.3, 0);
+  const cb = new Batch().box('satin', frameCol, 1.48, 0.1, 0.2, { x: 0.74, y: 0.05 }, 0.01);
+  for (let i = 0; i < 4; i++) cb.box('satin', '#f4efe4', 0.15, 0.104, 0.206, { x: 0.24 + i * 0.34, y: 0.05 });
+  clapper.add(cb.build(kit.mats));
+  group.add(clapper);
+
+  const shine = new Shine(group, kit, loft);
+  const shaft = shine.beam(2.8, 0.1, 0.95);
+  shaft.obj.position.y = 1.45;
+  shaft.obj.rotation.x = -0.3;
+  const lens = shine.flare([[0, 1.45, 0.1]], 2.2);
+  const snap = shine.flare([[0.5, 2.36, 0]], 1.5);
+
   return {
     group,
-    tick(time, level, pulse, hover) {
-      prism.rotation.y = time * 0.55;
+    seconds: 3.2,
+    tick(time, level, pulse, hover, show) {
+      // Whole turns, so the end is the start.
+      const p = show ?? 0;
+      const turn = ramp(p, 0, 0.9) * TAU;
+      prism.rotation.y = time * 0.55 + turn * 2;
+      reels.forEach((r, i) => { r.rotation.z = -time * 0.3 * (i ? 1 : 1.2) - turn * 5; });
+      clapper.rotation.z = keys(p, [[0.3, 0], [0.5, 0.5], [0.56, 0], [0.6, 0.06], [0.64, 0]]);
+      if (show === null) shine.rest();
+      else {
+        // The light of a projector flickers a little.
+        const light = swell(p, 0.08, 0.24, 0.72, 0.94);
+        shaft.set(light * (0.72 + Math.sin(p * 70) * 0.1));
+        lens.set(light);
+        snap.set(swell(p, 0.54, 0.57, 0.6, 0.72));
+      }
       prism.position.y = 1.45 + Math.sin(time * 1.5) * 0.04;
       prism.scale.setScalar(1 + level * (pulse - 0.7) * 0.45 + hover * 0.14);
     },
   };
+}
+
+/** A film reel: a thin disc with five holes. */
+function reelShape(): THREE.BufferGeometry {
+  const s = new THREE.Shape().absarc(0, 0, 0.25, 0, TAU, false);
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * TAU;
+    s.holes.push(new THREE.Path().absarc(Math.cos(a) * 0.145, Math.sin(a) * 0.145, 0.058, 0, TAU, true));
+  }
+  return new THREE.ExtrudeGeometry(s, { depth: 0.04, bevelEnabled: false, curveSegments: 10 }).translate(0, 0, -0.02);
 }
 
 // ------------------------------------------------------------------ music (Sculptural Chord / Soundwave Monolith)
@@ -406,7 +574,6 @@ function buildMusicMonument(kit: Kit, accent: string, status: THREE.MeshBasicMat
   for (let i = 0; i < 6; i++) {
     b.box('metal', loft ? BRASS : '#8d9cb2', 0.35, 0.016, 0.016, { y: 0.55 + i * 0.32, z: 0.062 });
   }
-  void accent;
   group.add(b.build(kit.mats));
 
   const rings: THREE.Mesh[] = [];
@@ -420,13 +587,29 @@ function buildMusicMonument(kit: Kit, accent: string, status: THREE.MeshBasicMat
   }
   group.add(wave);
 
+  // A chord: waves go out from the strings, one after the other.
+  const shine = new Shine(group, kit, loft);
+  const waves = [shine.gold, accent, shine.gold, accent].map((c, i) => shine.hoop(c, i % 2 ? 0.01 : 0.016));
+  const strum = shine.flare([[0, 1.1, 0.1], [0, 1.75, 0.1], [0, 2.3, 0.1]], 1.3);
+
   return {
     group,
-    tick(time, level, pulse, hover) {
-      wave.rotation.y = time * 0.45;
+    seconds: 3.2,
+    tick(time, level, pulse, hover, show) {
+      const p = show ?? 0;
+      const loud = swell(p, 0, 0.12, 0.6, 0.95);
+      wave.rotation.y = time * 0.45 + ramp(p, 0, 0.95) * TAU;
       rings.forEach((r, i) => {
         const s = 0.94 + Math.sin(time * 2.2 - i * 0.7) * 0.08 + level * (pulse - 0.7) * 0.3 + hover * 0.1;
-        r.scale.setScalar(s);
+        r.scale.setScalar(s + loud * Math.sin(p * 32 - i * 1.3) * 0.14);
+      });
+      if (show === null) return shine.rest();
+      strum.set(loud * (0.5 + Math.sin(p * 32) * 0.2));
+      waves.forEach((w, i) => {
+        const from = 0.04 + i * 0.15;
+        w.obj.position.y = 1.75 + Math.sin(i * 2.1) * 0.22;
+        w.obj.scale.setScalar(mix(0.3, 1.95, ramp(p, from - 0.1, from + 0.44)));
+        w.set(swell(p, from, from + 0.07, from + 0.18, from + 0.44) * 0.95);
       });
     },
   };
@@ -437,13 +620,19 @@ function buildChartMonument(kit: Kit, accent: string, status: THREE.MeshBasicMat
   const group = new THREE.Group();
   const b = new Batch();
   addBaseSteps(b, loft, true);
+  const foot = 0.24;
+  const bars = new Batch();
   const heights = [0.65, 1.05, 0.88, 1.48, 1.95];
   heights.forEach((h, i) => {
     const x = (i - 2) * 0.26;
-    b.box(loft ? 'satin' : 'glass', loft ? ['#d9c7aa', '#ccb38d', '#d9c7aa', '#c9a978', accent][i] : '#89c4f4', 0.17, h, 0.17, { x, y: 0.24 + h / 2 }, 0.02);
-    b.box('metal', loft ? BRASS : '#9db0c8', 0.18, 0.03, 0.18, { x, y: 0.24 + h + 0.015 });
+    bars.box(loft ? 'satin' : 'glass', loft ? ['#d9c7aa', '#ccb38d', '#d9c7aa', '#c9a978', accent][i] : '#89c4f4', 0.17, h, 0.17, { x, y: h / 2 }, 0.02);
+    bars.box('metal', loft ? BRASS : '#9db0c8', 0.18, 0.03, 0.18, { x, y: h + 0.015 });
   });
   group.add(b.build(kit.mats));
+  // They grow from the foot.
+  const columns = bars.build(kit.mats);
+  columns.position.y = foot;
+  group.add(columns);
 
   const crest = new THREE.Group();
   crest.position.set(0.52, 2.55, 0);
@@ -453,12 +642,39 @@ function buildChartMonument(kit: Kit, accent: string, status: THREE.MeshBasicMat
   crest.add(arrow, ring);
   group.add(crest);
 
+  // The bars surge, a light runs up each of them in turn, and the peak flares.
+  const shine = new Shine(group, kit, loft);
+  const glows = new THREE.InstancedMesh(new THREE.BoxGeometry(0.2, 1, 0.2).translate(0, 0.5, 0), undefined, heights.length);
+  glows.position.y = foot;
+  glows.frustumCulled = false;
+  const glow = shine.wrap(glows, shine.gold, 0.22);
+  const m = new THREE.Matrix4();
+  const peak = shine.flare([[0, 0, 0]], 2.8, shine.gold, crest);
+  const ripple = shine.hoop();
+
   return {
     group,
-    tick(time, level, pulse, hover) {
+    seconds: 3.2,
+    tick(time, level, pulse, hover, show) {
       crest.rotation.y = time * 0.6;
-      crest.position.y = 2.55 + Math.sin(time * 1.8) * 0.04;
-      crest.scale.setScalar(1 + level * (pulse - 0.7) * 0.45 + hover * 0.14);
+      const p = show ?? 0;
+      const surge = keys(p, [[0, 1], [0.14, 0.72], [0.48, 1.24], [0.56, 1.18], [0.72, 1.2], [1, 1]]);
+      columns.scale.y = surge;
+      // The crest rides on the tallest bar.
+      crest.position.y = 2.55 + Math.sin(time * 1.8) * 0.04 + (surge - 1) * heights[4];
+      crest.scale.setScalar(1 + level * (pulse - 0.7) * 0.45 + hover * 0.14 + swell(p, 0.44, 0.52, 0.64, 0.9) * 0.3);
+      if (show === null) return shine.rest();
+      heights.forEach((h, i) => {
+        const up = ramp(p, 0.16 + i * 0.07, 0.34 + i * 0.07);
+        glows.setMatrixAt(i, m.makeScale(1, Math.max(0.001, h * surge * up), 1).setPosition((i - 2) * 0.26, 0, 0));
+      });
+      glows.instanceMatrix.needsUpdate = true;
+      glow.set(swell(p, 0.16, 0.24, 0.66, 0.9) * 0.55);
+      peak.set(swell(p, 0.44, 0.52, 0.64, 0.9));
+      ripple.obj.position.y = crest.position.y;
+      ripple.obj.position.x = crest.position.x;
+      ripple.obj.scale.setScalar(mix(0.3, 1.5, ramp(p, 0.48, 0.84)));
+      ripple.set(swell(p, 0.48, 0.54, 0.66, 0.84) * 0.9);
     },
   };
 }
@@ -493,11 +709,34 @@ function buildBeaconMonument(kit: Kit, accent: string, status: THREE.MeshBasicMa
   }
   group.add(beacon);
 
+  // A lighthouse: the crystal flares, and two beams sweep over the deck.
+  const shine = new Shine(group, kit, loft);
+  const sweep = new THREE.Group();
+  sweep.position.y = beacon.position.y;
+  group.add(sweep);
+  const beams = [0, Math.PI].map((turn) => {
+    const light = shine.beam(4.6, 0.1, 0.62, shine.gold, sweep);
+    light.obj.rotation.set(0.12, turn, 0, 'YXZ');
+    return light;
+  });
+  const flare = shine.flare([[0, 0, 0]], 3.4, shine.gold, sweep);
+  const ripple = shine.hoop(accent);
+  ripple.obj.position.y = beacon.position.y;
+
   return {
     group,
-    tick(time, level, pulse, hover) {
-      beacon.rotation.y = time * 0.5;
-      beacon.scale.setScalar(1 + level * (pulse - 0.7) * 0.5 + hover * 0.15);
+    seconds: 3.6,
+    tick(time, level, pulse, hover, show) {
+      const p = show ?? 0;
+      const bright = swell(p, 0, 0.16, 0.74, 1);
+      beacon.rotation.y = time * 0.5 + ramp(p, 0, 1) * TAU;
+      beacon.scale.setScalar(1 + level * (pulse - 0.7) * 0.5 + hover * 0.15 + bright * 0.28);
+      if (show === null) return shine.rest();
+      sweep.rotation.y = ramp(p, 0.04, 0.98) * TAU * 1.25;
+      for (const b of beams) b.set(bright * 0.8);
+      flare.set(bright);
+      ripple.obj.scale.setScalar(mix(0.3, 1.7, ramp(p, 0.1, 0.5)));
+      ripple.set(swell(p, 0.1, 0.16, 0.3, 0.5) * 0.9);
     },
   };
 }
@@ -571,9 +810,10 @@ export function attachProsperityAura(monument: Monument, kit: Kit, accent: strin
 
   return {
     group: monument.group,
+    seconds: monument.seconds,
     setTier,
-    tick(time, level, pulse, hover) {
-      monument.tick(time, level, pulse, hover);
+    tick(time, level, pulse, hover, show) {
+      monument.tick(time, level, pulse, hover, show);
       if (halo.visible) {
         ring.position.y = 2.36 + Math.sin(time * 0.9) * 0.05;
         ring.scale.setScalar(1 + hover * 0.05);
