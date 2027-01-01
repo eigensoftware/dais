@@ -12,6 +12,7 @@ import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from unittest import mock
 
 HARNESS = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 REPO = os.path.dirname(HARNESS)
@@ -19,11 +20,25 @@ sys.path.insert(0, HARNESS)
 
 import mcp_server as MCP
 import scheduler as SC
+import t3_usage as T3U
+
+
+def _iso_env(root):
+    iso = os.path.join(root, "_iso")
+    return {
+        "DAIS_DISPATCH_DIR": os.path.join(iso, "dispatch"),
+        "DAIS_T3_CONFIG": os.path.join(iso, "t3.json"),
+        "DAIS_WEB_TOKEN_FILE": os.path.join(iso, "web-token"),
+        "DAIS_CLAUDE_QUOTA_FILE": os.path.join(iso, "claude-quota.json"),
+        "DAIS_T3_USERDATA": os.path.join(iso, "t3-userdata"),
+        "DAIS_AGY_DISABLE": "1",
+        "DAIS_CLAUDE_PROBE_DISABLE": "1",
+    }
 
 
 def _sandbox():
     root = tempfile.mkdtemp(prefix="dais-t3-")
-    env = dict(os.environ, DAIS_HOME=root, NO_COLOR="1")
+    env = dict(os.environ, **_iso_env(root), DAIS_HOME=root, NO_COLOR="1")
     subprocess.run([os.path.join(REPO, "dais"), "init", root], env=env, check=True, capture_output=True)
     subprocess.run([os.path.join(REPO, "dais"), "scaffold", "app"], env=env, check=True, capture_output=True)
     subprocess.run([os.path.join(REPO, "dais"), "scaffold", "desk", "--template", "support"],
@@ -34,6 +49,16 @@ def _sandbox():
 class TestMcpServer(unittest.TestCase):
     def setUp(self):
         self.root = _sandbox()
+        iso = _iso_env(self.root)
+        for p in (
+            mock.patch.dict(os.environ, iso),
+            mock.patch.object(SC, "DISPATCH_DIR", iso["DAIS_DISPATCH_DIR"]),
+            mock.patch.object(SC, "T3_CONFIG_PATH", iso["DAIS_T3_CONFIG"]),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+        T3U.clear_cache()
+        self.addCleanup(T3U.clear_cache)
 
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
@@ -162,8 +187,18 @@ class TestMcpServer(unittest.TestCase):
 class TestSchedulerWebhook(unittest.TestCase):
     def setUp(self):
         self.root = _sandbox()
-        self._orig_dispatch_dir = SC.DISPATCH_DIR
-        SC.DISPATCH_DIR = os.path.join(self.root, "_dispatch")
+        iso = _iso_env(self.root)
+        self.dispatch_dir = os.path.join(self.root, "_dispatch")
+        iso["DAIS_DISPATCH_DIR"] = self.dispatch_dir
+        for p in (
+            mock.patch.dict(os.environ, iso),
+            mock.patch.object(SC, "DISPATCH_DIR", self.dispatch_dir),
+            mock.patch.object(SC, "T3_CONFIG_PATH", iso["DAIS_T3_CONFIG"]),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+        T3U.clear_cache()
+        self.addCleanup(T3U.clear_cache)
         self.received = []
 
         parent = self
@@ -190,8 +225,8 @@ class TestSchedulerWebhook(unittest.TestCase):
         self.thr.start()
 
     def tearDown(self):
-        SC.DISPATCH_DIR = self._orig_dispatch_dir
         self.srv.shutdown()
+        self.srv.server_close()
         shutil.rmtree(self.root, ignore_errors=True)
 
     def test_signed_webhook_push_and_non_repo_scratch_strategy(self):
@@ -213,6 +248,46 @@ class TestSchedulerWebhook(unittest.TestCase):
         self.assertEqual(asgn["role"], "support")
         self.assertTrue(asgn["scratch"])
         self.assertEqual(asgn["modelSelection"]["instanceId"], "claudeAgent")
+        # Packet was written strictly inside the isolated dispatch directory
+        pending = os.path.join(self.dispatch_dir, "pending")
+        self.assertTrue(os.path.isdir(pending))
+        pkts = [f for f in os.listdir(pending) if f.endswith(".json")]
+        self.assertEqual(len(pkts), 1)
+        claimed = SC.claim_dispatch_packet()
+        self.assertIsNotNone(claimed)
+        self.assertEqual(claimed["assignment"]["project"], "desk")
+
+    def test_env_overrides_isolate_dispatch_dir_and_t3_config_in_subprocesses(self):
+        env_ddir = os.path.join(self.root, "env-dispatch")
+        env_t3cfg = os.path.join(self.root, "env-t3.json")
+        env = {
+            **os.environ,
+            **_iso_env(self.root),
+            "DAIS_HOME": self.root,
+            "DAIS_DISPATCH_DIR": env_ddir,
+            "DAIS_T3_CONFIG": env_t3cfg,
+            "NO_COLOR": "1",
+        }
+
+        # dais t3 connect / status / disconnect operate strictly on DAIS_T3_CONFIG
+        r = subprocess.run([os.path.join(REPO, "dais"), "t3", "connect", f"http://127.0.0.1:{self.port}/hook",
+                            "--secret", "s3cr3t"], env=env, check=True, capture_output=True, text=True)
+        self.assertTrue(os.path.isfile(env_t3cfg))
+        st = subprocess.run([os.path.join(REPO, "dais"), "t3", "status"], env=env, check=True, capture_output=True, text=True)
+        self.assertIn(f"http://127.0.0.1:{self.port}/hook", st.stdout)
+
+        # Write a packet via subprocess and claim it strictly from DAIS_DISPATCH_DIR
+        os.makedirs(os.path.join(env_ddir, "pending"), exist_ok=True)
+        pkt_path = os.path.join(env_ddir, "pending", "run-00000001.json")
+        with open(pkt_path, "w", encoding="utf-8") as fh:
+            json.dump({"id": "run-1", "test": True}, fh)
+        cl = subprocess.run([sys.executable, os.path.join(HARNESS, "scheduler.py"), "claim"],
+                            env=env, check=True, capture_output=True, text=True)
+        self.assertEqual(json.loads(cl.stdout), {"id": "run-1", "test": True})
+        self.assertTrue(os.path.isfile(os.path.join(env_ddir, "claimed", "run-00000001.json")))
+
+        subprocess.run([os.path.join(REPO, "dais"), "t3", "disconnect"], env=env, check=True, capture_output=True, text=True)
+        self.assertFalse(os.path.exists(env_t3cfg))
 
     def test_company_context_auto_injected_for_company_wings(self):
         # Set company: Acme on `app` and create companies/acme/CONTEXT.md

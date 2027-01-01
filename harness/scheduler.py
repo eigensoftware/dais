@@ -34,13 +34,41 @@ import router
 
 CTX_CAP = 24000
 DEFAULT_STALE_MINUTES = 45
-T3_CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".dais", "t3.json")
-DISPATCH_DIR = os.path.join(os.path.expanduser("~"), ".dais", "dispatch")
+T3_CONFIG_PATH = (
+    os.path.expanduser(os.environ.get("DAIS_T3_CONFIG", "").strip())
+    or os.path.join(os.path.expanduser("~"), ".dais", "t3.json")
+)
+DISPATCH_DIR = (
+    os.path.expanduser(os.environ.get("DAIS_DISPATCH_DIR", "").strip())
+    or os.path.join(os.path.expanduser("~"), ".dais", "dispatch")
+)
+_INIT_T3_CONFIG_PATH = T3_CONFIG_PATH
+_INIT_DISPATCH_DIR = DISPATCH_DIR
+
+
+def _t3_config_path():
+    """Resolve T3 webhook config path (module override > DAIS_T3_CONFIG > ~/.dais/t3.json)."""
+    if T3_CONFIG_PATH != _INIT_T3_CONFIG_PATH:
+        return T3_CONFIG_PATH
+    env = os.environ.get("DAIS_T3_CONFIG", "").strip()
+    if env:
+        return os.path.expanduser(env)
+    return T3_CONFIG_PATH
+
+
+def _dispatch_dir():
+    """Resolve dispatch packet dir (module override > DAIS_DISPATCH_DIR > ~/.dais/dispatch)."""
+    if DISPATCH_DIR != _INIT_DISPATCH_DIR:
+        return DISPATCH_DIR
+    env = os.environ.get("DAIS_DISPATCH_DIR", "").strip()
+    if env:
+        return os.path.expanduser(env)
+    return DISPATCH_DIR
 
 
 def _write_dispatch_packet(run_id, payload):
-    """Write the full dispatch packet atomically to ~/.dais/dispatch/pending/run-<id>.json."""
-    pending = os.path.join(DISPATCH_DIR, "pending")
+    """Write the full dispatch packet atomically to <DISPATCH_DIR>/pending/run-<id>.json."""
+    pending = os.path.join(_dispatch_dir(), "pending")
     os.makedirs(pending, exist_ok=True)
     final_path = os.path.join(pending, f"run-{run_id:08d}.json")
     tmp_path = final_path + ".tmp"
@@ -52,8 +80,9 @@ def _write_dispatch_packet(run_id, payload):
 
 def claim_dispatch_packet(target_path=None):
     """Atomically claim one pending dispatch packet (POSIX rename: safe across concurrent threads)."""
-    pending = os.path.join(DISPATCH_DIR, "pending")
-    claimed = os.path.join(DISPATCH_DIR, "claimed")
+    ddir = _dispatch_dir()
+    pending = os.path.join(ddir, "pending")
+    claimed = os.path.join(ddir, "claimed")
     os.makedirs(claimed, exist_ok=True)
     if target_path and os.path.isfile(target_path):
         dst = os.path.join(claimed, os.path.basename(target_path))
@@ -81,11 +110,12 @@ def claim_dispatch_packet(target_path=None):
 # T3 bridge configuration (webhook URL + optional HMAC secret)
 # --------------------------------------------------------------------------- #
 def load_t3_config(root=None):
-    """Read T3 webhook config from workspace dais.yaml (override) or ~/.dais/t3.json."""
+    """Read T3 webhook config from workspace dais.yaml (override) or DAIS_T3_CONFIG / ~/.dais/t3.json."""
     cfg = {"webhook_url": "", "webhook_secret": "", "environment_id": ""}
-    if os.path.exists(T3_CONFIG_PATH):
+    cfg_path = _t3_config_path()
+    if os.path.exists(cfg_path):
         try:
-            data = json.load(open(T3_CONFIG_PATH, encoding="utf-8"))
+            data = json.load(open(cfg_path, encoding="utf-8"))
             if isinstance(data, dict):
                 cfg.update({k: str(v or "") for k, v in data.items() if k in cfg})
         except (OSError, ValueError):
@@ -110,16 +140,17 @@ def load_t3_config(root=None):
 
 
 def save_t3_config(webhook_url, webhook_secret="", environment_id=""):
-    os.makedirs(os.path.dirname(T3_CONFIG_PATH), exist_ok=True)
+    cfg_path = _t3_config_path()
+    os.makedirs(os.path.dirname(cfg_path), exist_ok=True)
     data = {
         "webhook_url": webhook_url.strip(),
         "webhook_secret": webhook_secret.strip(),
         "environment_id": environment_id.strip(),
     }
-    with open(T3_CONFIG_PATH, "w", encoding="utf-8") as fh:
+    with open(cfg_path, "w", encoding="utf-8") as fh:
         json.dump(data, fh, indent=2)
     try:
-        os.chmod(T3_CONFIG_PATH, 0o600)
+        os.chmod(cfg_path, 0o600)
     except OSError:
         pass
     return data
@@ -127,7 +158,7 @@ def save_t3_config(webhook_url, webhook_secret="", environment_id=""):
 
 def clear_t3_config():
     try:
-        os.remove(T3_CONFIG_PATH)
+        os.remove(_t3_config_path())
     except FileNotFoundError:
         pass
 
@@ -701,7 +732,7 @@ def launch_task_chat(root, task_id):
             "prompt": prompt,
         },
     }
-    pending = os.path.join(DISPATCH_DIR, "pending")
+    pending = os.path.join(_dispatch_dir(), "pending")
     os.makedirs(pending, exist_ok=True)
     pkt_path = os.path.join(pending, f"{cid}.json")
     tmp_path = pkt_path + ".tmp"

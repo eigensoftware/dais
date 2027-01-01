@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HARNESS = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 REPO = os.path.dirname(HARNESS)
@@ -26,11 +27,25 @@ import machine as MC
 import mcp_server as MCP
 import router
 import scheduler as SC
+import t3_usage as T3U
 import web as W
 
 
+def _iso_env(root):
+    iso = os.path.join(root, "_iso")
+    return {
+        "DAIS_DISPATCH_DIR": os.path.join(iso, "dispatch"),
+        "DAIS_T3_CONFIG": os.path.join(iso, "t3.json"),
+        "DAIS_WEB_TOKEN_FILE": os.path.join(iso, "web-token"),
+        "DAIS_CLAUDE_QUOTA_FILE": os.path.join(iso, "claude-quota.json"),
+        "DAIS_T3_USERDATA": os.path.join(iso, "t3-userdata"),
+        "DAIS_AGY_DISABLE": "1",
+        "DAIS_CLAUDE_PROBE_DISABLE": "1",
+    }
+
+
 def _run_dais(root, *args, check=True):
-    env = dict(os.environ, DAIS_HOME=root, NO_COLOR="1")
+    env = dict(os.environ, **_iso_env(root), DAIS_HOME=root, NO_COLOR="1")
     return subprocess.run(
         [os.path.join(REPO, "dais"), *args],
         env=env,
@@ -342,6 +357,16 @@ class TestCoreMachinePrimitives(unittest.TestCase):
 class TestGoalEngineEndToEnd(unittest.TestCase):
     def setUp(self):
         self.root = _sandbox()
+        iso = _iso_env(self.root)
+        for p in (
+            mock.patch.dict(os.environ, iso),
+            mock.patch.object(SC, "DISPATCH_DIR", iso["DAIS_DISPATCH_DIR"]),
+            mock.patch.object(SC, "T3_CONFIG_PATH", iso["DAIS_T3_CONFIG"]),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+        T3U.clear_cache()
+        self.addCleanup(T3U.clear_cache)
         self.conn = MC.open_db(os.path.join(self.root, "dais.db"))
 
     def tearDown(self):
