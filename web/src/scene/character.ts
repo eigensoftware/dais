@@ -145,15 +145,15 @@ export class Character {
 
   protected joints = {} as Record<JointName, THREE.Group>;
   protected body = new THREE.Group();
-  private eyes!: THREE.Mesh;
+  protected eyes: THREE.Mesh | null = null;
   private props: Partial<Record<'mug' | 'dossier' | 'carry', THREE.Object3D>> = {};
   /** Built when it is needed the first time. Most people never carry one. */
   private folder: TaggedFolder | null = null;
   /** The errand of the moment. The next ones wait in `queue`. */
   private trip: { errand: Errand; phase: 'out' | 'there' | 'back'; age: number; full: boolean } | null = null;
   private queue: Errand[] = [];
-  private material: THREE.MeshStandardMaterial;
-  private rim: { value: THREE.Vector4 };
+  protected material: THREE.MeshStandardMaterial;
+  protected rim: { value: THREE.Vector4 };
   protected ringArcs: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   protected ringFull: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   private marker: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
@@ -339,20 +339,26 @@ export class Character {
     for (const [, k] of limbs) {
       h.ball(S, skin, 0.045, { x: 0.222 * k, y: cy - 0.02, sx: 0.5 }, 12);
       h.ball(S, new THREE.Color(skin).lerp(new THREE.Color('#e8654f'), 0.3).getStyle(), 0.036, { x: 0.128 * k, y: cy - 0.058, z: 0.163, sz: 0.35, ry: 0.65 * k }, 10);
-      h.box(S, hair, 0.07, 0.016, 0.018, { x: 0.082 * k, y: cy + 0.075, z: 0.2, rz: -0.1 * k, ry: 0.35 * k }, 0.007);
+      if (look.top !== 'founder') {
+        h.box(S, hair, 0.07, 0.016, 0.018, { x: 0.082 * k, y: cy + 0.075, z: 0.2, rz: -0.1 * k, ry: 0.35 * k }, 0.007);
+      }
     }
-    h.add(new THREE.TorusGeometry(0.05, 0.0085, 6, 14, Math.PI * 0.8), S, '#7a2f28', { y: cy - 0.07, z: 0.198, rz: Math.PI + Math.PI * 0.1, rx: 0.2 });
+    if (look.top !== 'founder') {
+      h.add(new THREE.TorusGeometry(0.05, 0.0085, 6, 14, Math.PI * 0.8), S, '#7a2f28', { y: cy - 0.07, z: 0.198, rz: Math.PI + Math.PI * 0.1, rx: 0.2 });
+    }
     this.addHair(h, look, hair, cy);
     this.addGear(h, look, cy);
 
-    const eyes = new Batch();
-    for (const [, k] of limbs) {
-      eyes.ball(S, '#1e1a1f', 0.027, { x: 0.08 * k, sy: 1.35, sz: 0.5, ry: 0.3 * k }, 12);
-      eyes.ball(S, '#ffffff', 0.008, { x: 0.08 * k + 0.008, y: 0.014, z: 0.0125 }, 8);
+    if (look.top !== 'founder') {
+      const eyes = new Batch();
+      for (const [, k] of limbs) {
+        eyes.ball(S, '#1e1a1f', 0.027, { x: 0.08 * k, sy: 1.35, sz: 0.5, ry: 0.3 * k }, 12);
+        eyes.ball(S, '#ffffff', 0.008, { x: 0.08 * k + 0.008, y: 0.014, z: 0.0125 }, 8);
+      }
+      this.eyes = new THREE.Mesh([...eyes.geometries().values()][0], this.material);
+      this.eyes.position.set(0, cy + 0.01, 0.2);
+      head.add(this.eyes);
     }
-    this.eyes = new THREE.Mesh([...eyes.geometries().values()][0], this.material);
-    this.eyes.position.set(0, cy + 0.01, 0.2);
-    head.add(this.eyes);
 
     for (const name of Object.keys(parts) as JointName[]) {
       for (const geo of parts[name].geometries().values()) {
@@ -396,23 +402,30 @@ export class Character {
     }
   }
 
-  /** A long tailored coat: gold lining, standing collar, broad lapels and the emblem of the house. */
+  /** A long tailored sovereign coat: royal crimson lining, high standing collar, sculpted lapels and cravat. */
   private founderCoat(t: Batch, look: Look): void {
     const S = 'skin' as const;
-    const gold = '#e9b347';
+    const lining = '#7b192d';
+    const trim = '#d9a43e';
     const gap = 0.36;
-    const line = [[0.3, -0.6], [0.236, -0.24], [0.192, 0.0], [0.178, 0.17], [0.214, 0.36], [0.202, 0.455], [0.12, 0.545]];
+    const line = [[0.305, -0.62], [0.242, -0.25], [0.195, 0.0], [0.18, 0.17], [0.218, 0.36], [0.205, 0.46], [0.122, 0.55]];
     const shell = (grow: number, color: string) => t.add(new THREE.LatheGeometry(line.map(([x, y]) => new THREE.Vector2(x + grow, y)), 40, gap, Math.PI * 2 - gap * 2), S, color, { sz: 0.86 });
     shell(0, look.main);
-    shell(-0.012, gold);
-    t.add(new THREE.LatheGeometry([[0.108, 0.5], [0.128, 0.56], [0.152, 0.645], [0.142, 0.648], [0.112, 0.56]].map(([x, y]) => new THREE.Vector2(x, y)), 32, 0.75, Math.PI * 2 - 1.5), S, look.main, {});
+    shell(-0.012, lining);
+    // High architectural standing collar with royal crimson inner facing.
+    t.add(new THREE.LatheGeometry([[0.11, 0.5], [0.132, 0.565], [0.158, 0.658], [0.146, 0.66], [0.114, 0.565]].map(([x, y]) => new THREE.Vector2(x, y)), 32, 0.78, Math.PI * 2 - 1.56), S, look.main, {});
+    t.add(new THREE.LatheGeometry([[0.106, 0.51], [0.125, 0.568], [0.146, 0.65], [0.141, 0.65], [0.11, 0.565]].map(([x, y]) => new THREE.Vector2(x, y)), 32, 0.8, Math.PI * 2 - 1.6), S, lining, {});
+    // Crisp sculpted cravat / royal throat collar accent.
+    t.box(S, look.under, 0.09, 0.08, 0.03, { y: 0.47, z: 0.14 }, 0.012);
+    t.box(S, lining, 0.045, 0.11, 0.024, { y: 0.415, z: 0.148 }, 0.008);
+    // Broad sculpted lapels and tailored shoulder foundations.
     for (const k of [-1, 1]) {
-      t.box(S, gold, 0.078, 0.31, 0.014, { x: 0.083 * k, y: 0.365, z: 0.158, rz: -0.24 * k, ry: 0.3 * k, rx: -0.06 }, 0.006);
-      t.box(S, look.main, 0.064, 0.3, 0.02, { x: 0.086 * k, y: 0.368, z: 0.16, rz: -0.24 * k, ry: 0.3 * k, rx: -0.06 }, 0.008);
-      t.ball(S, look.main, 0.092, { x: 0.2 * k, y: 0.455, sy: 0.66 }, 16);
-      t.box(S, gold, 0.1, 0.016, 0.075, { x: 0.2 * k, y: 0.515, rz: -0.24 * k }, 0.006);
-      for (let i = 0; i < 2; i++) t.ball(S, gold, 0.013, { x: 0.075 * k, y: 0.05 + i * 0.09, z: 0.168 }, 8);
+      t.box(S, trim, 0.082, 0.315, 0.014, { x: 0.085 * k, y: 0.365, z: 0.159, rz: -0.24 * k, ry: 0.3 * k, rx: -0.06 }, 0.006);
+      t.box(S, look.main, 0.066, 0.305, 0.022, { x: 0.088 * k, y: 0.368, z: 0.162, rz: -0.24 * k, ry: 0.3 * k, rx: -0.06 }, 0.008);
+      t.ball(S, look.main, 0.096, { x: 0.205 * k, y: 0.455, sy: 0.68 }, 16);
     }
+    // Imperial diagonal sovereign sash from left shoulder across chest to right hip.
+    t.box(S, '#8a1b32', 0.062, 0.52, 0.024, { x: 0.01, y: 0.255, z: 0.154, rz: -0.58, rx: -0.05 }, 0.008);
   }
 
   private addHair(h: Batch, look: Look, color: string, cy: number): void {
@@ -699,8 +712,10 @@ export class Character {
     this.apply();
 
     // Blink every few seconds.
-    if (time > this.blinkAt + 0.14) this.blinkAt = time + 1.6 + Math.abs(Math.sin(time * 7.7 + this.phase)) * 3.6;
-    this.eyes.scale.y = time > this.blinkAt ? 0.12 : 1;
+    if (this.eyes) {
+      if (time > this.blinkAt + 0.14) this.blinkAt = time + 1.6 + Math.abs(Math.sin(time * 7.7 + this.phase)) * 3.6;
+      this.eyes.scale.y = time > this.blinkAt ? 0.12 : 1;
+    }
 
     const status = this.agent.status;
     const still = !this.walking;

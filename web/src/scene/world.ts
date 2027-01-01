@@ -1204,9 +1204,11 @@ export class World implements Stage {
       w.tick(dt, this.time, this.rig.camera, (key) => this.characters.get(key)!.atDesk(this.desks.get(key)!));
     }
     const { founder } = this.dais!;
-    if (!founder.deciding) founder.attend(this.founderGaze());
+    const gaze = this.founderGaze();
+    if (!founder.deciding) founder.attend(gaze);
     founder.highlight = h?.type === 'dais';
     founder.selected = s?.type === 'dais';
+    founder.notice = rested && (founder.highlight || founder.selected) && !founder.deciding && !gaze ? this.rig.camera.position : null;
     founder.tick(dt, this.time, calm);
     if (this.campus) {
       this.campus.highlighted = h?.type === 'company' ? h.company : s?.type === 'company' ? s.company : null;
