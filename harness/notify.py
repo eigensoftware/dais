@@ -55,7 +55,7 @@ def current(root, conn, now=None):
     """{key: message} for everything that should have been announced as of now."""
     out = {}
     for p in _projects(root):
-        m = MC.load(MC.project_machine_path(root, p))
+        m = MC.load(MC.machine_for(root, p))
         # keyed on the ARRIVAL: the task's transition count (task_events, 0014) — a bounce out
         # and back is a new arrival even within the same second (a stamp at 1s resolution was
         # not); without the log, the state_entered_at stamp, else updated_at

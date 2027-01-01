@@ -35,8 +35,9 @@ dais — T3-native autonomous company control plane
   dais yolo <project> [on|off] [--for 48h] [--veto 30m]   honest confirm-only gate autopilot
   dais archive | unarchive <project>          hide / restore a project
   dais learn <project> "note" | --review | --accept N|all | --drop N
-  dais scaffold <project> [--template coding|lean|marketing|support|ops|advisory]
-  dais lint [project]                         validate project configs + machine coherence
+  dais scaffold <project> [--template coding|lean|marketing|support|ops|advisory|gm]
+  dais goal init|activate|show|lint|diagnose|score ...   company goals & closed-loop bet scoring
+  dais lint [project]                         validate project configs + machine coherence + goals
   dais cost [project] [--since 7d] [--by project|role|task]
   dais retro [--since 30d]                    gate waits, QA bounce rates, yolo candidates
   dais logs [project] [N]                     recent T3 runs + tokens/cost
@@ -162,7 +163,7 @@ MD
         python3 -c "import sys;sys.path.insert(0,'$DAIS_ROOT/harness');import machine as M, scheduler as S;print(S.format_task_record(M.open_db('$DB'), '$id'))" ;;
       add)
         proj="${1:?usage: dais task add <project> \"title\" [...]}"; shift
-        id=""; title=""; pri="medium"; st=""; asg=""; notes=""; dep=""; tm=""
+        id=""; title=""; pri="medium"; st=""; asg=""; notes=""; dep=""; tm=""; meta=""
         while [ $# -gt 0 ]; do case "$1" in
           --id)         id="$2"; shift 2;;
           --priority)   pri="$2"; shift 2;;
@@ -170,6 +171,7 @@ MD
           --assignee)   asg="$2"; shift 2;;
           --notes)      notes="$2"; shift 2;;
           --depends-on) dep="$2"; shift 2;;
+          --meta)       meta="$2"; shift 2;;
           --touches-migrations)
                         case "$2" in
                           true|1|yes) tm=1;;
@@ -189,6 +191,7 @@ MD
         [ -n "$notes" ] && args+=(--notes "$notes")
         [ -n "$dep" ]   && args+=(--blocked-on "$dep")
         [ -n "$tm" ]    && args+=(--touches-migrations "$tm")
+        [ -n "$meta" ]  && args+=(--meta "$meta")
         res="$(python3 "$DAIS_ROOT/harness/machine.py" "${args[@]}" 2>&1)" \
           || { echo "task add: $res"; exit 1; }
         id="${res%%|*}"; st="${res##*|}"
@@ -198,7 +201,7 @@ MD
       set)
         id="${1:?usage: dais task set <id> [...]}"; shift
         [ -n "$(db "SELECT 1 FROM tasks WHERE id='$(sqlesc "$id")';")" ] || { echo "task set: no task '$id'"; exit 1; }
-        sets=""; newst=""; dep=""; depset=0; notes_add=""
+        sets=""; newst=""; dep=""; depset=0; notes_add=""; meta_patch=""
         while [ $# -gt 0 ]; do case "$1" in
           --status)     newst="$2"; sets="$sets, status='$(sqlesc "$2")'"; shift 2;;
           --assignee)   sets="$sets, assignee='$(sqlesc "$2")'"; shift 2;;
@@ -207,6 +210,7 @@ MD
           --notes)      notes_add="$2"; shift 2;;
           --replace-notes) sets="$sets, notes='$(sqlesc "$2")'"; shift 2;;
           --title)      sets="$sets, title='$(sqlesc "$2")'"; shift 2;;
+          --meta)       meta_patch="$2"; shift 2;;
           --touches-migrations)
                         case "$2" in
                           true|1|yes) sets="$sets, touches_migrations=1";;
@@ -230,13 +234,20 @@ MD
           [ -z "$(db "SELECT 1 FROM tasks WHERE id='$(sqlesc "$dep")';")" ] && { echo "task set: no such predecessor task: $dep"; exit 1; }
         fi
         sets="${sets#, }"
-        [ -z "$sets" ] && { echo "nothing to set"; exit 1; }
+        [ -z "$sets" ] && [ -z "$meta_patch" ] && { echo "nothing to set"; exit 1; }
         if [ -n "$newst" ]; then
           proj="$(db "SELECT project FROM tasks WHERE id='$(sqlesc "$id")';")"
           valid_status "$proj" "$newst" || { echo "task set: invalid status '$newst'. valid: $(status_help "$proj")"; exit 1; }
         fi
-        db "UPDATE tasks SET $sets, updated_at=datetime('now') WHERE id='$(sqlesc "$id")';" \
-          && { verb=touch; [ "$newst" = doing ] && verb=claim; link_run_task "$id" "$verb"; echo "updated $id"; } ;;
+        if [ -n "$meta_patch" ]; then
+          proj="$(db "SELECT project FROM tasks WHERE id='$(sqlesc "$id")';")"
+          MP="$(machine_path "$proj")"
+          python3 "$DAIS_ROOT/harness/machine.py" set-meta "$DB" "$MP" "$id" "$meta_patch" || exit 1
+        fi
+        if [ -n "$sets" ]; then
+          db "UPDATE tasks SET $sets, updated_at=datetime('now') WHERE id='$(sqlesc "$id")';" \
+            && { verb=touch; [ "$newst" = doing ] && verb=claim; link_run_task "$id" "$verb"; echo "updated $id"; }
+        fi ;;
       *) usage ;;
     esac ;;
 
@@ -308,6 +319,10 @@ MD
         fi ;;
     esac ;;
 
+  goal)
+    [ -f "$DB" ] || db_init >/dev/null 2>&1
+    exec python3 "$DAIS_ROOT/harness/goal.py" "$@" ;;
+
   lint)
     python3 "$DAIS_ROOT/harness/router.py" --lint "$DAIS_HOME" "${1:-}"; rc=$?
     if [ -n "${1:-}" ]; then _projs=("$1"); else _projs=(); for p in "$DAIS_HOME"/projects/*/; do [ -d "$p" ] && _projs+=("$(basename "$p")"); done; fi
@@ -316,6 +331,9 @@ MD
       echo "machine[$pn]: $(basename "$_mp")"
       python3 "$DAIS_ROOT/harness/machine.py" lint "$_mp" || rc=1
     done
+    if [ -z "${1:-}" ] && [ -d "$DAIS_HOME/companies" ]; then
+      python3 "$DAIS_ROOT/harness/goal.py" lint || rc=1
+    fi
     exit $rc ;;
 
   fire)
