@@ -54,7 +54,9 @@ def _make_fake_t3(tmp_path):
         );
     """)
     now = datetime.now(timezone.utc)
-    t_recent = (now - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # Recent and also today: in the first minutes after 00:00 UTC, 20 minutes ago was yesterday.
+    utc_midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    t_recent = max(now - timedelta(minutes=20), utc_midnight).strftime("%Y-%m-%dT%H:%M:%SZ")
     t_earlier_today = now.replace(hour=0, minute=5, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
     t_two_days = (now - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
     t_running = (now - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%SZ")

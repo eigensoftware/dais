@@ -65,6 +65,8 @@ class Task:
     verdict: str = None
     check_results: str = None
     over_budget: dict = None
+    # How often an agent sent this work back, over the task and all of its fixes. 0 when it is closed.
+    bounces: int = 0
 
 
 def entered_at(t):
@@ -484,6 +486,12 @@ def _run_from_row(r, project=None, cols=frozenset()):
     )
 
 
+def _closed(m, state):
+    """Nobody works on a task in this state again."""
+    states = (m or {}).get("states") or {}
+    return bool((states.get(state) or {}).get("terminal")) if state in states else state in ("done", "cancelled")
+
+
 def load_snapshot(conn, root=HOME, now=None, recent=8, now_local=None):
     now = now or utc_now()
     projects = []
@@ -596,6 +604,12 @@ def load_snapshot(conn, root=HOME, now=None, recent=8, now_local=None):
         for ts in p.tasks_by_status.values()
         for t in ts
     }
+    bounces = MC.bounce_counts(conn, [
+        (t.id, p.machine)
+        for p in projects
+        for st, ts in p.tasks_by_status.items() if not _closed(p.machine, st)
+        for t in ts
+    ])
     import router
     for p in projects:
         over = router.over_budget_tasks(root, p.name, conn=conn)
@@ -604,6 +618,7 @@ def load_snapshot(conn, root=HOME, now=None, recent=8, now_local=None):
                 t.blocked = bool(t.blocked_on) and status_by_id.get(t.blocked_on) not in (None, "done")
                 t.blocked_status = status_by_id.get(t.blocked_on) if t.blocked else None
                 t.over_budget = over.get(t.id)
+                t.bounces = bounces.get(t.id, 0)
 
     budget = router.daily_budget_state(root, now=now, conn=conn)
     journal = tick_journal(root, [p.name for p in projects], now_local=now_local)

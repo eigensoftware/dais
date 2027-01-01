@@ -3,7 +3,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { silentMinutes, vetoOf, type Agent, type Company, type Transition } from '../model/company';
+import { escalationTags, isCalled, silentMinutes, vetoOf, type Agent, type Company, type Transition } from '../model/company';
 import { modelName, parseTs, roleName, sentence } from '../model/format';
 import { isFounderDecision, type Moment } from '../model/moments';
 import type { OverlayMode, ThemeName } from '../types';
@@ -12,6 +12,7 @@ import { Campus } from './campus';
 import { Character, type Mode, type Reaction } from './character';
 import { DaisView, type Seal, type VetoTimer } from './dais';
 import { Director, type Stage } from './director';
+import { Errands } from './errands';
 import type { Gesture } from './founder';
 import { PROP_LAYER } from './furniture';
 import { Grounds, type Scenery } from './grounds';
@@ -84,6 +85,7 @@ export class World implements Stage {
   private extras = new Map<string, Extra>();
   private launch: LaunchDay | null = null;
   private threads: Threads | null = null;
+  private errands: Errands | null = null;
   private desks = new Map<string, Spot>();
   private waits = new Map<string, Spot>();
   private idle = new IdleLife();
@@ -179,7 +181,9 @@ export class World implements Stage {
     this.director.setCompany(company);
     if (!this.layout || this.layout.key !== layoutKey(company)) this.rebuild();
     else this.sync(false);
-    for (const t of transitions) this.packets?.send(this.pointOf(t.from), this.pointOf(t.to), this.colorOf(t));
+    // First the folders: they take the place of the usual packet, and whoever walks does not react to the end of the run.
+    const brought = this.errands!.sync(company, moments, this.reduced.matches);
+    for (const t of transitions) if (!brought.has(t.task.id)) this.packets?.send(this.pointOf(t.from), this.pointOf(t.to), this.colorOf(t));
     if (decision) {
       const at = decision.kind === 'greenlit' ? this.floorOf(decision.project) ?? face : face;
       this.dais?.founder.decide(decision.kind as Gesture, at, this.reduced.matches);
@@ -192,6 +196,14 @@ export class World implements Stage {
   /** For the debug console: one whole launch, or with `failed` one that comes back. */
   testLaunch(company?: string, outcome?: 'shipped' | 'failed', cargo?: number): string | null {
     return this.launch?.testLaunch(company, outcome, cargo) ?? null;
+  }
+
+  /**
+   * For the debug console: send work back once. One or two tags go to the colleague, and three go to the founder.
+   * The board does not change. Returns who sent it to whom.
+   */
+  testBounce(count: 1 | 2 | 3 = 1): string | null {
+    return this.errands?.test(count) ?? null;
   }
 
   /** The middle of the company deck, or of the department when there is only one deck. */
@@ -556,7 +568,16 @@ export class World implements Stage {
     });
     const seats = new Map(layout.wings.flatMap((w) => w.stations.map((s) => [s.key, s] as const)));
     this.threads = new Threads(this.kit, ({ key, seat }) => { const s = seats.get(key); return (seat ? s?.overflow[seat - 1] : s?.spot) ?? null; });
-    this.stage.add(this.launch.group, this.threads.group);
+    this.errands = new Errands(this.kit, {
+      characters: this.characters, stations: seats, home: (c) => this.placeFor(c.agent, [], false),
+      release: (key) => { this.idle.release(key); this.launch?.leave(key); },
+      daisSpot: (project) => {
+        const mates = this.mates(project).length;
+        return this.waitSpot(project, mates ? (mates + 1) / 2 : 0);
+      },
+      packet: (from, to) => this.packets!.send(this.pointOf(from), this.pointOf(to), this.kit.spec.glow.danger),
+    });
+    this.stage.add(this.launch.group, this.threads.group, this.errands.group);
     this.companyOf = new Map(company.wings.map((w) => [w.name, w.company]));
     this.idle.stage([...this.wings.flatMap((w) => w.idleSpots()), ...(this.campus?.idleSpots() ?? []), ...hubSpots(layout)], layout.campus, company.agents);
     this.detailed.clear();
@@ -775,9 +796,13 @@ export class World implements Stage {
       if (!agent) continue;
       if (agent.status !== c.agent.status && (agent.status === 'running' || agent.status === 'gate')) c.settle();
       c.agent = agent;
+      // The floor is never behind the board: work and decisions end an errand on the spot.
+      if (isCalled(agent)) c.callOff();
+      c.redTags = escalationTags(agent, company.wings.find((w) => w.name === agent.project)?.project.machine);
       const quiet = agent.status === 'running' && agent.run ? silentMinutes(agent.run, company.snapshot.ts) : 0;
       c.silence = silenceOf(quiet);
       this.fillPill(c);
+      if (c.errands) continue;
       const [spot, mode] = this.placeFor(agent, waiting, jump);
       const timer = agent.status === 'gate' ? this.vetoTimer(c, spot) : null;
       if (timer) timers.push(timer);
@@ -862,23 +887,37 @@ export class World implements Stage {
     // Work or a decision ends the idle routine at once.
     this.idle.release(a.key);
     if (a.status === 'running') return [desk, 'type'];
-    const layout = this.layout!;
-    const deck = layout.decks.find((d) => d.wings.some((w) => w.name === a.project))!;
     if (a.status === 'gate') {
       // Whoever needs a decision walks to the founder. On a campus that means over the bridge.
-      const home = (x: Agent) => (layout.campus ? deck.wings.some((w) => w.name === x.project) : x.project === a.project);
-      const mates = waiting.filter(home);
-      const base = layout.campus ? deck.theta : layout.wings.find((w) => w.name === a.project)!.theta;
-      const theta = base + (mates.indexOf(a) - (mates.length - 1) / 2) * (layout.campus ? 0.36 : 0.3);
-      const id = `${a.key}@${theta.toFixed(2)}`;
-      let spot = this.waits.get(id);
-      if (!spot) {
-        const at = (r: number) => polar(theta, r, layout.hubY);
-        this.waits.set(id, (spot = { pos: at(WAIT_RADIUS), yaw: theta + Math.PI, sit: false, exit: [at(RING_RADIUS)], theta, ring: layout.hubRing }));
-      }
+      const mates = this.mates(a.project, waiting);
+      const spot = this.waitSpot(a.project, mates.indexOf(a) - (mates.length - 1) / 2, a.key);
       return [spot, 'present'];
     }
     return [desk, 'sit'];
+  }
+
+  private deckOf(project: string) {
+    return this.layout!.decks.find((d) => d.wings.some((w) => w.name === project))!;
+  }
+
+  /** Who waits at the dais on the same side as this department. */
+  private mates(project: string, waiting = [...this.company!.agents.values()].filter((a) => a.status === 'gate')): Agent[] {
+    const deck = this.deckOf(project);
+    return waiting.filter((x) => (this.layout!.campus ? deck.wings.some((w) => w.name === x.project) : x.project === project));
+  }
+
+  /** A place in the row at the dais. `offset` counts places from the middle. */
+  private waitSpot(project: string, offset: number, who = project): Spot {
+    const layout = this.layout!;
+    const base = layout.campus ? this.deckOf(project).theta : layout.wings.find((w) => w.name === project)!.theta;
+    const theta = base + offset * (layout.campus ? 0.36 : 0.3);
+    const id = `${who}@${theta.toFixed(2)}`;
+    let spot = this.waits.get(id);
+    if (!spot) {
+      const at = (r: number) => polar(theta, r, layout.hubY);
+      this.waits.set(id, (spot = { pos: at(WAIT_RADIUS), yaw: theta + Math.PI, sit: false, exit: [at(RING_RADIUS)], theta, ring: layout.hubRing }));
+    }
+    return spot;
   }
 
   private nearHub(c: Character): boolean {
@@ -1045,6 +1084,7 @@ export class World implements Stage {
       c.notice = rested && c.highlight ? this.rig.camera.position : null;
       c.tick(dt, this.time, calm);
     }
+    this.errands!.tick(dt, calm);
     this.tickExtras(dt, calm, rested ? this.rig.camera.position : null);
     this.launch!.tick(dt, this.time, calm);
     for (const w of this.wings) {

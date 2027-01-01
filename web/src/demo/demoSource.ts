@@ -2,6 +2,7 @@ import type {
   ActionResult, AddTaskBody, DataSource, Edge, EdgePrompt, EdgesResponse, FeedEvent, FireBody, Machine, MachineEdge, MachineResponse, ProjectSnapshot,
   ProjectStatsToday, RunDetail, RunItem, RunStep, Series, Settings, Snapshot, TaskItem,
 } from '../types';
+import { sendsBack } from '../model/company';
 import { activities, buildHistory, buildProjects, gateStats, historicDetail, openingLinks, openingRuns, spendHistory, stamp, stepsFor, summaries, type DemoProject } from './demoData';
 import { DemoUsage } from './demoUsage';
 
@@ -20,6 +21,12 @@ const CLAIMS = ['claim'];
 const TICK_MS = 2000;
 /** An idle scheduler still ticks this often. A tick that starts a run comes at once. */
 const HEARTBEAT_MS = 30_000;
+/** How often a review sends work back: the first time, and when the same work already came back. */
+const BOUNCE_CHANCE = [0.18, 0.5];
+/** Without a limit in the machine, a review accepts the work after this many bounces. */
+const MAX_BOUNCES = 3;
+/** Time for the reviewer to bring the work back before the next run. */
+const ERRAND_MS = 24_000;
 /** Two engineers of one team can work side by side. All other roles have one run at a time. */
 const SEATS: Record<string, number> = { engineer: 2 };
 /** The first release goes up soon after the start. The next ones follow at this distance. */
@@ -120,6 +127,8 @@ export class DemoSource implements DataSource {
         endsAt: now + 18_000 + i * 9000, step: i + 9, nextStepAt: now + 3000 + i * 900, events: stepsFor(o.role, task.title, startedAt, now - 20_000 - i * 7000, i),
       });
     });
+    // QA sent one piece of work back before the demo starts. Its fix waits in the queue.
+    for (const p of this.projects) for (const t of p.tasks) if (t.status === 'blocked') this.countFire(t, 'fail');
     this.nextTrain = now + TRAIN.first;
     this.log = this.openingLog();
     this.lastTick = { at: now - 12_000, text: this.idleText() };
@@ -165,7 +174,8 @@ export class DemoSource implements DataSource {
   /** Move a task along an edge, write it to the log and run the effects of the edge, as `dais fire` does. */
   private transition(p: DemoProject, task: TaskItem, e: MachineEdge, actor: string, now: number, run: LiveRun | null = null): void {
     const from = task.status;
-    const limit = !!e.bounce && this.countFire(task, e.verb) > e.bounce.after;
+    const fires = sendsBack(e) ? this.countFire(task, e.verb) : 0;
+    const limit = !!e.bounce && fires > e.bounce.after;
     const to = limit ? e.bounce!.to : e.to;
     this.move(task, to, now);
     const move = { verb: e.verb, from_state: from, to_state: to, actor };
@@ -194,16 +204,28 @@ export class DemoSource implements DataSource {
     return this.projects.flatMap((p) => p.tasks.filter((t) => ids.includes(t.id)).map((t) => ({ p, t })));
   }
 
-  /** Count a verb with a bounce limit. A task and all of its fixes share one count. */
+  /** Count a verb that sends work back. A task and all of its fixes share one count. */
   private countFire(task: TaskItem, verb: string): number {
-    let root = task.id;
-    for (let up: string | undefined = root; up; up = this.links.find(([, id, rel]) => id === up && rel === 'blocks_parent')?.[0]) root = up;
-    const key = `${root}|${verb}`;
-    const n = (this.fires.get(key) ?? 0) + 1;
-    this.fires.set(key, n);
+    const root = this.rootOf(task);
+    const by = this.fires.get(root) ?? new Map<string, number>();
+    const n = (by.get(verb) ?? 0) + 1;
+    this.fires.set(root, by.set(verb, n));
     return n;
   }
-  private fires = new Map<string, number>();
+  /** By the first task of a chain of fixes, and then by verb. */
+  private fires = new Map<string, Map<string, number>>();
+
+  private rootOf(task: TaskItem): string {
+    let root = task.id;
+    for (let up: string | undefined = root; up; up = this.links.find(([, id, rel]) => id === up && rel === 'blocks_parent')?.[0]) root = up;
+    return root;
+  }
+
+  /** The same number as `bounces` from the server. Closed work has none. */
+  private bouncesOf(p: DemoProject, task: TaskItem): number {
+    if (p.machine.states[task.status]?.terminal) return 0;
+    return [...(this.fires.get(this.rootOf(task))?.values() ?? [])].reduce((a, b) => a + b, 0);
+  }
 
   private beat(now: number, text: string): void {
     this.lastTick = { at: now, text };
@@ -244,8 +266,17 @@ export class DemoSource implements DataSource {
     const gates = this.gateCount();
     // Prefer the first (forward) edge. Hold back new gates when the founder already has enough.
     const allowed = options.filter((e) => bandOf(m, e.to) !== 'NEEDS YOU' || gates < MAX_GATES);
-    const edge = allowed.length > 1 && this.rnd() < 0.16 ? allowed[1] : allowed[0];
+    // A review sends work back only by chance. A full inbox of the founder is no reason for it.
+    const back = allowed.find(sendsBack);
+    const onward = allowed.filter((e) => e !== back);
+    const before = this.bouncesOf(r.project, r.task);
+    // At its limit, the work goes to the founder, and one such case per department is enough. This gate may pass
+    // `MAX_GATES`: the inbox is often full, and then nobody would ever see an escalation.
+    const limit = !!back?.bounce && before >= back.bounce.after;
+    const enough = limit ? r.project.tasks.some((t) => t.status === back.bounce!.to) : before >= MAX_BOUNCES;
+    const edge = back && !enough && this.rnd() < BOUNCE_CHANCE[before ? 1 : 0] ? back : onward.length > 1 && this.rnd() < 0.16 ? onward[1] : onward[0];
     if (edge) this.transition(r.project, r.task, edge, r.role, now, r);
+    if (edge && edge === back) this.away.set(`${r.project.name}/${r.role}`, now + ERRAND_MS);
     const tokens = Math.round((50 + this.rnd() * 190) * 1000);
     const cfg = r.project.roles[r.role];
     this.record(r.project, r.role, 'end', summaries[r.role], now, r.task, r);
@@ -298,8 +329,12 @@ export class DemoSource implements DataSource {
     this.startRun(p, t, 'engineer', now, TRAIN.run);
   }
 
+  /** Who brings work back now, and until when. */
+  private away = new Map<string, number>();
+
   /** Free seats of a role. */
   private seatsOf(p: DemoProject, role: string): number {
+    if ((this.away.get(`${p.name}/${role}`) ?? 0) > Date.now()) return 0;
     return (SEATS[role] ?? 1) - this.live.filter((r) => r.project === p && r.role === role).length;
   }
 
@@ -402,7 +437,7 @@ export class DemoSource implements DataSource {
     const tick = (text: string) => ({ ts: stamp(this.lastTick.at), text, age_min: Math.floor((now - this.lastTick.at) / 60_000) });
     const projects = this.projects.map((p): ProjectSnapshot => {
       const by: Record<string, TaskItem[]> = {};
-      for (const t of p.tasks) (by[t.status] ??= []).push({ ...t });
+      for (const t of p.tasks) (by[t.status] ??= []).push({ ...t, bounces: this.bouncesOf(p, t) });
       return {
         name: p.name, company: p.company, stage_goal: p.stage_goal, machine_name: p.machine.name!, roles: p.roles,
         running: this.live.filter((r) => r.project === p).map((r) => {

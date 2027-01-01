@@ -11,6 +11,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 
 HARNESS = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 REPO = os.path.dirname(HARNESS)
@@ -42,6 +43,13 @@ class WebTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.root = _init_sandbox()
+        # Never read the T3 state of the machine that runs the tests: its tokens would join the numbers here.
+        t3_env = mock.patch.dict(os.environ, {"DAIS_T3_USERDATA": os.path.join(cls.root, "no-t3-userdata")})
+        t3_env.start()
+        cls.addClassCleanup(t3_env.stop)
+        import t3_usage
+        t3_usage.clear_cache()
+        cls.addClassCleanup(t3_usage.clear_cache)
         _dais(cls.root, "task", "add", "demo", "Approve me", "--id", "d-1", "--status", "proposal_review",
               "--notes", "WHAT: a thing. WHY NOW: because.")
         _dais(cls.root, "task", "add", "demo", "Build it", "--id", "d-2", "--status", "ready")
@@ -337,6 +345,112 @@ class WebTest(unittest.TestCase):
         code, r = self._post("/api/loop", {"action": "resume"})
         self.assertEqual(code, 200, r)
         self.assertFalse(os.path.exists(os.path.join(self.root, "projects", ".paused")))
+
+    def _bounces(self):
+        """{task id: bounces} as the HQ gets it."""
+        demo = {p["name"]: p for p in self._get("/api/snapshot")["projects"]}["demo"]
+        return {t["id"]: t["bounces"] for ts in demo["tasks_by_status"].values() for t in ts}
+
+    def _move(self, tid, status):
+        conn = sqlite3.connect(os.path.join(self.root, "dais.db"))
+        conn.execute("UPDATE tasks SET status=? WHERE id=?", (status, tid))
+        conn.commit()
+        conn.close()
+
+    def test_bounces_follow_the_fix_lineage_up_to_the_escalation(self):
+        _dais(self.root, "task", "add", "demo", "Shaky work", "--id", "b-1", "--status", "qa_review")
+        _dais(self.root, "task", "add", "demo", "Calm work", "--id", "b-2", "--status", "qa_review")
+        self.assertEqual(self._bounces()["b-1"], 0)
+
+        chain = ["b-1"]
+        for n in (1, 2):
+            code, r = self._post("/api/fire", {"task": chain[-1], "verb": "fail", "actor": "qa"})
+            self.assertEqual((code, r["result"]["to"]), (200, "blocked"), r)
+            chain.append(r["result"]["spawned"][0]["id"])
+            # The task and each of its fixes share one count.
+            got = self._bounces()
+            self.assertEqual({t: got[t] for t in chain}, dict.fromkeys(chain, n))
+            self._move(chain[-1], "qa_review")
+
+        code, r = self._post("/api/fire", {"task": chain[-1], "verb": "fail", "actor": "qa"})
+        self.assertEqual((code, r["result"]["to"], r["result"]["spawned"]), (200, "escalated", []), r)
+        got = self._bounces()
+        self.assertEqual({t: got[t] for t in chain}, dict.fromkeys(chain, 3))
+        self.assertEqual(got["b-2"], 0)
+
+        # The number on the folder is the number that the engine holds against its limit.
+        conn = self.web._conn(self.root)
+        try:
+            self.assertEqual({self.web.MC._fires_of(conn, t, "fail") for t in chain}, {3})
+        finally:
+            conn.close()
+
+        # Closed work carries no tags.
+        self._move("b-1", "cancelled")
+        self.assertEqual(self._bounces()["b-1"], 0)
+
+    def test_bounces_count_agents_and_not_the_founder(self):
+        _dais(self.root, "task", "add", "demo", "Think again", "--id", "b-3", "--status", "proposal_review")
+        code, r = self._post("/api/fire", {"task": "b-3", "verb": "request_changes"})
+        self.assertEqual(code, 200, r)
+        self.assertEqual(self._bounces()["b-3"], 0)
+
+        # `request_changes` belongs to the founder on one edge of this machine and to the editor on another one.
+        _dais(self.root, "scaffold", "copy", "--template", "marketing")
+        _dais(self.root, "task", "add", "copy", "Draft", "--id", "c-1", "--status", "brief_review")
+        self.assertEqual(self._post("/api/fire", {"task": "c-1", "verb": "request_changes"})[0], 200)
+        self._move("c-1", "brand_review")
+        code, r = self._post("/api/fire", {"task": "c-1", "verb": "request_changes", "actor": "editor"})
+        self.assertEqual(code, 200, r)
+        copy = {p["name"]: p for p in self._get("/api/snapshot")["projects"]}["copy"]
+        self.assertEqual(copy["tasks_by_status"]["writing"][0]["bounces"], 1)
+
+
+class BounceCountTest(unittest.TestCase):
+    """`machine.bounce_counts` on its own: old databases, and the price of a big board."""
+
+    M = {"edges": [{"from": "qa", "to": "blocked", "by": "qa", "verb": "fail", "bounce": {"after": 2, "to": "up"}}]}
+
+    def _db(self, *ddl):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        for sql in ddl:
+            conn.execute(sql)
+        self.addCleanup(conn.close)
+        return conn
+
+    EVENTS = "CREATE TABLE task_events(id INTEGER PRIMARY KEY, task_id TEXT, verb TEXT, actor TEXT)"
+    LINKS = "CREATE TABLE task_links(id INTEGER PRIMARY KEY, parent_id TEXT, child_id TEXT, rel TEXT)"
+    RUNS = "CREATE TABLE run_tasks(id INTEGER PRIMARY KEY, run_id INTEGER, task_id TEXT, verb TEXT)"
+
+    def test_older_databases(self):
+        import machine as MC
+        self.assertEqual(MC.bounce_counts(self._db(), [("t", self.M)]), {})
+        runs_only = self._db(self.RUNS)
+        runs_only.execute("INSERT INTO run_tasks(run_id,task_id,verb) VALUES(1,'t','fail')")
+        self.assertEqual(MC.bounce_counts(runs_only, [("t", self.M), ("u", None)]), {"t": 1})
+
+    def test_a_verb_with_a_custom_name_counts_when_it_has_a_limit(self):
+        import machine as MC
+        conn = self._db(self.EVENTS)
+        conn.execute("INSERT INTO task_events(task_id,verb,actor) VALUES('t','reopen','checker')")
+        edge = {"from": "a", "to": "b", "by": "checker", "verb": "reopen"}
+        self.assertEqual(MC.bounce_counts(conn, [("t", {"edges": [edge]})]), {})
+        self.assertEqual(MC.bounce_counts(conn, [("t", {"edges": [dict(edge, bounce={"after": 1, "to": "c"})]})]), {"t": 1})
+
+    def test_the_number_of_queries_does_not_grow_with_the_board(self):
+        import machine as MC
+        conn = self._db(self.EVENTS, self.LINKS, self.RUNS)
+        for i in range(300):
+            conn.execute("INSERT INTO task_events(task_id,verb,actor) VALUES(?,'fail','qa')", (f"t{i}",))
+            conn.execute("INSERT INTO task_links(parent_id,child_id,rel) VALUES(?,?,'blocks_parent')", (f"t{i}", f"fix{i}"))
+        seen = []
+        conn.set_trace_callback(seen.append)
+        got = MC.bounce_counts(conn, [(f"{k}{i}", self.M) for i in range(300) for k in ("t", "fix")])
+        conn.set_trace_callback(None)
+        self.assertEqual(set(got.values()), {1})
+        self.assertEqual(len(got), 600)
+        self.assertLessEqual(len(seen), 3, seen)
 
 
 if __name__ == "__main__":

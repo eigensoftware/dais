@@ -18,6 +18,8 @@ export interface TaskItem {
   verdict?: string | null;
   check_results?: string | null;
   over_budget?: { runs?: number; tokens?: number } | null;
+  /** How often an agent sent this work back, over the task and all of its fixes. */
+  bounces?: number;
 }
 
 export interface RunItem {

@@ -97,6 +97,39 @@ export function edgeBetween(m: Machine | undefined, from: string, to: string): M
   return out.find((e) => e.to === to) ?? out.find((e) => e.bounce?.to === to) ?? out.find((e) => e.to === '@history');
 }
 
+/** The edge of one state change. Two edges can join the same states, so the verb goes first. */
+export const edgeOf = (m: Machine | undefined, move: { from: string | null; to: string; verb: string | null }): MachineEdge | undefined =>
+  (move.from ? m?.edges?.find((e) => e.from === move.from && e.verb === move.verb) ?? edgeBetween(m, move.from, move.to) : undefined);
+
+const isAgent = (role?: string | null): role is string => !!role && role !== 'founder' && role !== 'system';
+
+/** An agent sends work back to the person before: by the name of the verb, or because the edge has a bounce limit. */
+export const sendsBack = (e: Pick<MachineEdge, 'by' | 'verb' | 'bounce'>): boolean => isAgent(e.by) && (!!e.bounce || /^(fail|request_changes)$/.test(e.verb));
+
+/** Who gets the work when this edge sends it back: the role that fixes it, or the one that takes it next, or the one that did it. */
+export function returnsTo(m: Machine | undefined, e: MachineEdge): string | null {
+  const other = (role?: string | null) => (isAgent(role) && role !== e.by ? role : null);
+  return other(e.effect?.spawn?.by) ?? other(dispatchRole(m, e.to)) ?? other(m?.edges?.find((x) => x.to === e.from && other(x.by))?.by);
+}
+
+/** Red tags on a folder. More than this, and the folder says nothing new. */
+export const MAX_TAGS = 3;
+
+/** An older server does not count, but one bounce is sure. */
+export const tagsOf = (t: TaskItem | null | undefined): number => Math.min(MAX_TAGS, Math.max(1, Math.round(t?.bounces ?? 1)));
+
+/** All tags for an envoy whose work ran into the bounce limit, and none for any other decision. */
+export function escalationTags(a: Agent, m: Machine | undefined): number {
+  const edges = (m?.edges ?? []).filter((e) => isAgent(e.by));
+  const hit = a.gateTasks.some((t) => edges.some((e) => e.bounce?.to === t.status)
+    // An agent can also escalate on purpose. Then the count tells the two apart.
+    && (!!t.bounces || !edges.some((e) => e.to === t.status)));
+  return hit ? MAX_TAGS : 0;
+}
+
+/** Work or a decision calls this person. Nothing else may keep them. */
+export const isCalled = (a: Agent): boolean => a.status === 'running' || a.status === 'gate';
+
 function rolesOf(p: ProjectSnapshot): string[] {
   const out = new Set<string>(Object.keys(p.roles ?? {}));
   if (!out.size) for (const e of p.machine?.edges ?? []) out.add(e.by);
@@ -215,7 +248,9 @@ function buildWing(p: ProjectSnapshot, snap: Snapshot, company: string): Wing {
 
   // Send a free role to the dais for each gate: first the role that raised it, then any idle one.
   for (const task of gates) {
-    const raisedBy = p.machine?.edges?.find((e) => e.to === task.status && e.by !== 'founder' && e.by !== 'system')?.by;
+    const edges = (p.machine?.edges ?? []).filter((e) => isAgent(e.by));
+    // Work at its bounce limit ends in a state that its edge does not name as `to`.
+    const raisedBy = (edges.find((e) => e.to === task.status) ?? edges.find((e) => e.bounce?.to === task.status))?.by;
     const raiser = agents.find((a) => a.role === raisedBy);
     const free = (a?: Agent) => !!a && (a.status === 'idle' || a.status === 'blocked' || a.status === 'gate');
     const envoy = free(raiser) ? raiser : agents.find((a) => a.status === 'gate') ?? agents.find((a) => free(a)) ?? raiser ?? agents[0];

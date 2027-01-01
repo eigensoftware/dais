@@ -1,5 +1,5 @@
 import type { PendingApproval, TaskItem } from '../types';
-import { allTasks, diffTransitions, edgeBetween, type Company, type Wing } from './company';
+import { allTasks, diffTransitions, edgeBetween, edgeOf, sendsBack, type Company, type Wing } from './company';
 
 /**
  * What just happened in the company, as named moments. The scene, the camera and the sound all
@@ -82,8 +82,6 @@ export const isFounderDecision = (m: Moment): m is TransitionMoment => FOUNDER_K
 /** Founder verbs that send work back or put it aside. Unknown verbs count as approval, because the work goes on. */
 const RETURNS = /change|revise|rework|rethink|return|send_back|dig_deeper|defer/;
 const REJECTS = /cancel|reject|abort|decline|drop|give_up/;
-/** Agent verbs that send work back to the person before. */
-const BOUNCES = /^(fail|request_changes)$/;
 const YOLO = /\[yolo\](?: auto-fired (\S+))?/g;
 
 /** Yolo mode leaves a note on the task. Notes only grow and a spawned task inherits them, so only a new note counts. */
@@ -229,8 +227,7 @@ function describe(wing: Wing, before: Wing | undefined, m: Move): Moment[] {
   const { project: p } = wing;
   const find = (w: Wing | undefined) => (w ? allTasks(w.project).find((t) => t.id === m.taskId) : undefined);
   const task = find(wing);
-  // Two edges can join the same states, so the verb goes first.
-  const edge = m.from ? p.machine?.edges?.find((e) => e.from === m.from && e.verb === m.verb) ?? edgeBetween(p.machine, m.from, m.to) : undefined;
+  const edge = edgeOf(p.machine, m);
   const gates = p.bands?.['NEEDS YOU'] ?? [];
   const founder = m.actor === 'founder';
   const agent = founder ? 'dais' : m.actor && m.actor !== 'system' ? `${p.name}/${m.actor}` : null;
@@ -241,7 +238,7 @@ function describe(wing: Wing, before: Wing | undefined, m: Move): Moment[] {
   if (agent && !founder) {
     const limit = !!edge?.bounce && edge.to !== m.to && edge.bounce.to === m.to;
     if (limit || m.to === 'escalated' || m.verb === 'escalate') kinds.push('escalated');
-    else if (BOUNCES.test(m.verb ?? '')) kinds.push('bounced');
+    else if (sendsBack(edge ?? { by: m.actor ?? '', verb: m.verb ?? '' })) kinds.push('bounced');
   }
   if (m.to === 'release_failed') kinds.push('release-failed');
   else if (edge?.effect?.script?.outward || m.verb === 'shipped') kinds.push('shipped');

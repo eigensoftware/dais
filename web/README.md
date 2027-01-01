@@ -16,6 +16,7 @@ DAIS_URL=http://127.0.0.1:8791/<token> npm run dev     # dev server with the liv
 | `src/api`, `src/demo` | The two data sources. Both implement `DataSource` |
 | `src/scene` | The 3D world. `themes.ts` holds both looks and `layout.ts` holds the floorplan |
 | `src/scene/idle.ts` | Where people without work go, and when. Work or a decision ends the routine at once |
+| `src/scene/errands.ts` | Work that comes back: a colleague brings a folder with one red tag per bounce. Work or a decision ends the walk at once |
 | `src/scene/campus.ts` | The founder hub, the company decks and the bridges |
 | `src/scene/grounds.ts` | The floor of a workspace with one company |
 | `src/scene/labels.ts`, `plates.ts` | The labels over the map: free places, pins and stat plates |
@@ -32,7 +33,7 @@ The overlay on the map has three modes. `Auto` shows company cards from far, and
 
 The step-by-step views read `running[].events`, `recent_feed`, `GET api/run/<id>` and `GET api/feed?limit=<n>`. An older server without them still works, with less detail.
 
-Query flags: `?quality=low` turns off reflections and anti-aliasing. `?debug` exposes `window.dais`.
+Query flags: `?quality=low` turns off reflections and anti-aliasing. `?debug` exposes `window.dais`. There, `dais.world.testLaunch()` shows a release, and `dais.world.testBounce(1)` to `testBounce(3)` shows work that comes back.
 
 | Key | Action |
 |---|---|

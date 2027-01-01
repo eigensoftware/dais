@@ -65,6 +65,8 @@ export interface StationLayout {
   /** In the frame of the wing. */
   local: { x: number; z: number; yaw: number };
   spot: Spot;
+  /** Where a colleague stands who brings something: in the aisle, at the end of the desk. */
+  visit: Spot;
   /** Fold-out seats for more runs of the same role: on the side of the wall first, then on the side of the aisle. */
   overflow: Spot[];
 }
@@ -165,8 +167,11 @@ function placeWings(g: CompanyGroup, o: { ring: Ring; free: number; floor: numbe
         const [sx, sz] = [x - away * side * fz - behind * fx, z + away * side * fx - behind * fz];
         return { pos: at(sx, sz), yaw: yaw + theta, sit: true, theta, ring, exit: exit(sz) };
       };
+      // 1.35 to the side of the chair and 0.85 in front of it, with the face to the desk.
+      const [vx, vz] = [x + side * 1.35 * fz + 0.85 * fx, z - side * 1.35 * fx + 0.85 * fz];
+      const visit: Spot = { pos: at(vx, vz), yaw: theta + Math.atan2(x + 0.6 * fx - vx, z + 0.6 * fz - vz), sit: false, theta, ring, exit: [at(0, vz), ...out.slice(1)] };
       return {
-        key: a.key, role: a.role, local: { x, z, yaw },
+        key: a.key, role: a.role, local: { x, z, yaw }, visit,
         spot: { pos: at(x, z), yaw: yaw + theta, sit: true, theta, ring, exit: [at(back.x, back.z), ...out] },
         overflow: [seat(0.92, 0.95, () => [at(back.x, back.z), ...out]), seat(-0.95, 0.9, (sz) => [at(0, sz), ...out.slice(1)])],
       };

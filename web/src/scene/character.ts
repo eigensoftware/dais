@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { Agent, AgentStatus } from '../model/company';
 import { hash } from '../model/format';
 import { Batch, sector, type Place } from './batch';
+import { TaggedFolder } from './folder';
 import { SEAT_HEIGHT } from './furniture';
 import type { Kit } from './kit';
 import { route, shortcut, type Spot } from './layout';
@@ -92,7 +93,25 @@ export interface Pose {
 
 export const REST: Pose = { y: HIP_Y, lean: 0, twist: 0, tilt: 0, headX: 0, headY: 0, headZ: 0, aL: 0.05, aLz: 0.13, eL: -0.22, aR: 0.05, aRz: -0.13, eR: -0.22, lL: 0, kL: 0, lR: 0, kR: 0 };
 
-export type Mode = 'type' | 'sit' | 'stand' | 'mug' | 'present' | 'browse' | 'admire' | 'stretch' | 'espresso' | 'rail' | 'cheer';
+export type Mode = 'type' | 'sit' | 'stand' | 'mug' | 'present' | 'browse' | 'admire' | 'stretch' | 'espresso' | 'rail' | 'cheer' | 'deliver';
+
+/** A short trip with a red-tagged folder. */
+export interface Errand {
+  to: Spot;
+  tags: number;
+  /** What to do there: lay the folder down, or hold it up. */
+  mode: 'deliver' | 'present';
+  /** Seconds there. */
+  stay: number;
+  /** The folder leaves the hand. Without this, it comes home again. */
+  drop?(folder: THREE.Object3D): void;
+  /** Real work came first, and the folder did not arrive. */
+  lost?(): void;
+  /** The way home. Asked at the last moment, because the board can change on the way. */
+  home(): [Spot, Mode];
+}
+/** Seconds at the desk before the folder leaves the hand. */
+const DROP_AT = 0.6;
 
 /** How a run ended, for the person who did it. */
 export type Reaction = 'ok' | 'failed' | 'capped';
@@ -121,10 +140,18 @@ export class Character {
   /** A talk with the person at `at`. One of the two leads, so they speak in turns. */
   chat: { at: THREE.Vector3; lead: boolean } | null = null;
 
+  /** Red tags on the folder of an envoy. None means the usual dossier. */
+  redTags = 0;
+
   protected joints = {} as Record<JointName, THREE.Group>;
   protected body = new THREE.Group();
   private eyes!: THREE.Mesh;
   private props: Partial<Record<'mug' | 'dossier' | 'carry', THREE.Object3D>> = {};
+  /** Built when it is needed the first time. Most people never carry one. */
+  private folder: TaggedFolder | null = null;
+  /** The errand of the moment. The next ones wait in `queue`. */
+  private trip: { errand: Errand; phase: 'out' | 'there' | 'back'; age: number; full: boolean } | null = null;
+  private queue: Errand[] = [];
   private material: THREE.MeshStandardMaterial;
   private rim: { value: THREE.Vector4 };
   protected ringArcs: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
@@ -492,7 +519,8 @@ export class Character {
     this.spot = spot;
     this.mode = this.nextMode = mode;
     this.path = [];
-    this.reaction = null;
+    this.reaction = this.trip = null;
+    this.queue = [];
     this.group.position.copy(spot.pos);
     this.group.rotation.y = spot.yaw;
   }
@@ -520,7 +548,7 @@ export class Character {
 
   /** Show how the run ended. It needs a person who is not on the way to somewhere. */
   react(kind: Reaction): void {
-    if (!this.walking) this.reaction = { kind, age: 0 };
+    if (!this.walking && !this.trip) this.reaction = { kind, age: 0 };
   }
 
   /** Work arrived: stop everything that is not work. */
@@ -530,7 +558,75 @@ export class Character {
 
   /** In the middle of something that an idle routine must not cut short. */
   get occupied(): boolean {
-    return !!this.reaction || !!this.notice;
+    return !!this.reaction || !!this.notice || !!this.trip;
+  }
+
+  // ------------------------------------------------------------------ errands
+  /** Go on an errand now, or after the one before it. */
+  send(e: Errand): void {
+    this.queue.push(e);
+    if (!this.trip || this.trip.phase === 'back') this.depart();
+  }
+
+  /** Errands that are not over, with the one on the way home. */
+  get errands(): number {
+    return this.queue.length + (this.trip ? 1 : 0);
+  }
+
+  /** Real work calls: forget all errands at once. The caller says where to go. */
+  callOff(): void {
+    const { trip, queue } = this;
+    this.trip = null;
+    this.queue = [];
+    if (trip?.full && trip.phase !== 'back') trip.errand.lost?.();
+    for (const e of queue) e.lost?.();
+  }
+
+  /** Red tags that this person carries now, on an errand or to the founder. */
+  get tagsInHand(): number {
+    if (this.trip) return this.trip.full ? this.trip.errand.tags : 0;
+    return this.presenting ? this.redTags : 0;
+  }
+
+  /** At the founder with a decision, or on the way there. */
+  private get presenting(): boolean {
+    return this.agent.status === 'gate' && (this.mode === 'present' || this.nextMode === 'present');
+  }
+
+  private depart(): void {
+    const errand = this.queue.shift()!;
+    this.settle();
+    this.trip = { errand, phase: 'out', age: 0, full: true };
+    this.go(errand.to, errand.mode);
+  }
+
+  private runErrand(dt: number): void {
+    const { trip } = this;
+    if (!trip || this.walking) return;
+    const { errand } = trip;
+    if (trip.phase === 'back') { this.trip = null; return; }
+    trip.phase = 'there';
+    trip.age += dt;
+    if (trip.full && errand.drop && trip.age >= DROP_AT) {
+      errand.drop(this.folder?.group ?? this.group);
+      trip.full = false;
+    }
+    if (trip.age < errand.stay) return;
+    if (this.queue.length) return this.depart();
+    trip.phase = 'back';
+    this.go(...errand.home());
+  }
+
+  private showFolder(tags: number): void {
+    if (!tags && !this.folder) return;
+    if (!this.folder) {
+      this.folder = new TaggedFolder(this.kit);
+      // In the left hand, where the dossier is too.
+      this.folder.group.position.set(-0.12, -0.27, 0.08);
+      this.folder.group.rotation.x = 1.1;
+      this.joints.foreL.add(this.folder.group);
+    }
+    this.folder.show(tags);
   }
 
   get walking(): boolean {
@@ -552,7 +648,8 @@ export class Character {
     this.group.traverse((o) => {
       if (!(o instanceof THREE.Mesh)) return;
       o.geometry.dispose();
-      (o.material as THREE.Material).dispose();
+      // The parts of a folder use the materials of the kit.
+      if (!Object.values(this.kit.mats).includes(o.material as THREE.Material)) (o.material as THREE.Material).dispose();
     });
   }
 
@@ -592,6 +689,7 @@ export class Character {
       // People who talk face each other. On a sofa only the heads turn.
       this.turn(chat && !spot.sit ? Math.atan2(chat.at.x - spot.pos.x, chat.at.z - spot.pos.z) : spot.yaw, dt * this.turnRate);
     }
+    this.runErrand(dt);
     this.calm = calm;
     const t = calm ? this.phase : time + this.phase;
     const p = this.target(t);
@@ -607,8 +705,10 @@ export class Character {
     const status = this.agent.status;
     const still = !this.walking;
     if (this.props.mug) this.props.mug.visible = still && (this.mode === 'mug' || this.mode === 'espresso');
-    if (this.props.dossier) this.props.dossier.visible = status === 'gate' && (this.mode === 'present' || this.nextMode === 'present');
-    if (this.props.carry) this.props.carry.visible = this.mode === 'stand' && !this.props.dossier!.visible;
+    const tags = this.tagsInHand;
+    this.showFolder(tags);
+    if (this.props.dossier) this.props.dossier.visible = this.presenting && !tags;
+    if (this.props.carry) this.props.carry.visible = this.mode === 'stand' && !this.props.dossier!.visible && !tags;
 
     this.updateRing(dt, time, status);
     this.marker.visible = status === 'gate';
@@ -720,7 +820,7 @@ export class Character {
       p.aL = s * 0.52; p.aR = -s * 0.52;
       p.eL = -0.5; p.eR = -0.5;
       p.headX = -0.03;
-      if (this.nextMode === 'present') { p.aL = -0.62; p.eL = -1.15; }
+      if (this.nextMode === 'present' || this.tagsInHand) { p.aL = -0.62; p.eL = -1.15; }
       return p;
     }
     if (this.mode === 'type' || this.mode === 'sit') {
@@ -813,6 +913,15 @@ export class Character {
         p.lean = -0.09; p.headX = -0.34; p.headY *= 0.25;
         p.aL = -2.72 + wave * 0.16; p.aR = -2.72 - wave * 0.16; p.aLz = 0.26 + wave * 0.1; p.aRz = -0.26 + wave * 0.1;
         p.eL = p.eR = -0.38;
+      }
+      if (this.mode === 'deliver') {
+        // Bow to the desk, lay the folder down, and stand up with empty hands.
+        const age = this.trip?.age ?? 9;
+        const reach = smoothstep(age, 0, DROP_AT * 0.8) * (1 - smoothstep(age, DROP_AT + 0.15, DROP_AT + 0.7));
+        const full = this.trip?.full;
+        p.aL = lerp(full ? -0.62 : p.aL, -1.0, reach); p.eL = lerp(full ? -1.15 : p.eL, -0.4, reach);
+        p.aR = lerp(p.aR, -0.8, reach); p.eR = lerp(p.eR, -0.5, reach);
+        p.lean += 0.34 * reach; p.headX = 0.16 + 0.1 * reach; p.headY *= 0.2;
       }
       if (this.mode === 'present') {
         p.aL = -0.62; p.eL = -1.15; p.aLz = -0.04;

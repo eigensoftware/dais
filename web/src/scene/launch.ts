@@ -379,7 +379,7 @@ export class LaunchDay {
     const mine = new Set(this.company.wings.filter((w) => w.company === bay.pad.company).map((w) => w.name));
     const taken = new Set([...this.crowd.values()].map((x) => x.spot));
     const free = bay.pad.rail.filter((s) => !taken.has(s));
-    const near = [...this.host.characters].filter(([key, c]) => mine.has(c.agent.project) && resting(c.agent) && !this.crowd.has(key))
+    const near = [...this.host.characters].filter(([key, c]) => mine.has(c.agent.project) && resting(c.agent) && !c.errands && !this.crowd.has(key))
       .sort(([, a], [, b]) => a.group.position.distanceToSquared(bay.pad.pos) - b.group.position.distanceToSquared(bay.pad.pos));
     // The middle of the rail fills first.
     free.sort((a, b) => a.pos.distanceToSquared(bay.pad.rail[2].pos) - b.pos.distanceToSquared(bay.pad.rail[2].pos));
@@ -408,6 +408,11 @@ export class LaunchDay {
     if (resting(a) && !this.calm) return [x.spot, this.mood(x.bay)];
     this.crowd.delete(a.key);
     return null;
+  }
+
+  /** Something else calls this spectator. */
+  leave(key: string): void {
+    this.crowd.delete(key);
   }
 
   private mood(bay: Bay): Mode {

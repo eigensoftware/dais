@@ -1069,47 +1069,40 @@ def _append_note(conn, tid, actor, text):
         raise GuardFailure("this db has no notes column — run `dais migrate`, then re-fire")
 
 
+def _walk_lineage(tid, parents_of, kids_of):
+    """Every task ID in the `blocks_parent` chain of `tid`: up to the root ancestors, then down
+    through all of their descendants. The two callables give the neighbours of one task."""
+    roots = set()
+    seen_up = {tid}
+    stack = [tid]
+    while stack:
+        cur = stack.pop()
+        parents = parents_of(cur)
+        if not parents:
+            roots.add(cur)
+        for p in parents:
+            if p not in seen_up:
+                seen_up.add(p)
+                stack.append(p)
+    lineage = roots | {tid}
+    queue = list(lineage)
+    while queue:
+        for k in kids_of(queue.pop()):
+            if k not in lineage:
+                lineage.add(k)
+                queue.append(k)
+    return lineage
+
+
 def _blocks_lineage(conn, tid):
     """Collect every task ID in the connected `blocks_parent` fix/rollback chain containing `tid`.
-    Walks up to the root ancestor and down through all `blocks_parent` descendants so recursive
-    fix-of-fix tasks share the parent task's bounce budget instead of resetting to 0 per spawn.
-    Degrades gracefully to [tid] if `task_links` is absent."""
+    Recursive fix-of-fix tasks share the parent task's bounce budget instead of resetting to 0 per
+    spawn. Degrades gracefully to [tid] if `task_links` is absent."""
+    def neighbours(want, have):
+        sql = f"SELECT {want} FROM task_links WHERE {have}=? AND rel='blocks_parent'"
+        return lambda t: [r[0] for r in conn.execute(sql, (t,)).fetchall()]
     try:
-        # Walk up `blocks_parent` edges to the root task(s)
-        roots = set()
-        seen_up = {tid}
-        stack = [tid]
-        while stack:
-            cur = stack.pop()
-            parents = [
-                r[0] for r in conn.execute(
-                    "SELECT parent_id FROM task_links WHERE child_id=? AND rel='blocks_parent'",
-                    (cur,),
-                ).fetchall()
-            ]
-            if not parents:
-                roots.add(cur)
-            else:
-                for p in parents:
-                    if p not in seen_up:
-                        seen_up.add(p)
-                        stack.append(p)
-        # Walk down `blocks_parent` edges from all roots
-        lineage = set(roots) | {tid}
-        queue = list(lineage)
-        while queue:
-            cur = queue.pop()
-            kids = [
-                r[0] for r in conn.execute(
-                    "SELECT child_id FROM task_links WHERE parent_id=? AND rel='blocks_parent'",
-                    (cur,),
-                ).fetchall()
-            ]
-            for k in kids:
-                if k not in lineage:
-                    lineage.add(k)
-                    queue.append(k)
-        return sorted(lineage)
+        return sorted(_walk_lineage(tid, neighbours("parent_id", "child_id"), neighbours("child_id", "parent_id")))
     except sqlite3.Error:
         return [tid]
 
@@ -1132,6 +1125,67 @@ def _fires_of(conn, tid, verb):
         except sqlite3.Error:
             pass
     return max(counts)
+
+
+# Agent verbs that send work back by convention, also without a `bounce` limit on their edge.
+BOUNCE_VERBS = frozenset({"fail", "request_changes"})
+
+
+def _bounce_verbs(m):
+    """(limited, plain) verbs of a machine that send work back. A `limited` verb has a `bounce` on
+    its edge and counts for every actor, as `_fires_of` does. A `plain` one counts only when an
+    agent fires it: the founder's own request_changes is a decision, not a bounce."""
+    edges = (m or {}).get("edges") or []
+    limited = {e.get("verb") for e in edges if isinstance(e.get("bounce"), dict)}
+    agents = {e.get("verb") for e in edges if e.get("by") not in ("founder", "system")}
+    plain = BOUNCE_VERBS & agents if edges else BOUNCE_VERBS
+    return limited, plain - limited
+
+
+def bounce_counts(conn, tasks):
+    """{task id: bounces} for `tasks` = [(task id, machine), …]. A task without bounces is left out.
+
+    The same count as `_fires_of`, summed over the bounce verbs of the machine, for a whole board at
+    once: three queries, however many tasks there are (`dais web` reads this every 2 seconds).
+    A table that an older database does not have counts as empty."""
+    tasks = [(tid, _bounce_verbs(m)) for tid, m in tasks]
+    verbs = sorted(set().union(*(limited | plain for _, (limited, plain) in tasks)))
+    if not verbs:
+        return {}
+
+    def rows(sql, args=()):
+        try:
+            return conn.execute(sql, args).fetchall()
+        except sqlite3.Error:
+            return []
+
+    ph = ",".join("?" * len(verbs))
+    fires = {}                                  # task id -> {(verb, source): n}
+    for tid, verb, human, n in rows(
+            f"SELECT task_id, verb, COALESCE(actor,'') IN ('founder','system'), COUNT(*) FROM task_events "
+            f"WHERE verb IN ({ph}) GROUP BY 1, 2, 3", verbs):
+        fires.setdefault(tid, {})[(verb, "human" if human else "agent")] = n
+    for tid, verb, n in rows(f"SELECT task_id, verb, COUNT(*) FROM run_tasks WHERE verb IN ({ph}) GROUP BY 1, 2", verbs):
+        fires.setdefault(tid, {})[(verb, "run")] = n
+    if not fires:
+        return {}
+    up, down = {}, {}
+    for parent, child in rows("SELECT parent_id, child_id FROM task_links WHERE rel='blocks_parent'"):
+        up.setdefault(child, []).append(parent)
+        down.setdefault(parent, []).append(child)
+
+    out = {}
+    for tid, (limited, plain) in tasks:
+        fired = [fires[t] for t in _walk_lineage(tid, lambda t: up.get(t, ()), lambda t: down.get(t, ())) if t in fires]
+        total = 0
+        for verb in limited | plain:
+            count = lambda source: sum(f.get((verb, source), 0) for f in fired)
+            events = count("agent") + (count("human") if verb in limited else 0)
+            # As in `_fires_of`: run_tasks has the fires from before task_events existed.
+            total += max(events, count("run"))
+        if total:
+            out[tid] = total
+    return out
 
 
 def _link_run(conn, tid, verb):
