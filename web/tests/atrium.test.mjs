@@ -41,6 +41,14 @@ describe('the look of a company', () => {
     assert.equal(emblem.emblemOf('Fairway Club', ' Scales '), 'scales');
     assert.equal(emblem.emblemOf('Fairway Club', 'castle'), 'golf');
     assert.equal(emblem.emblemOf('Acme', null), 'beacon');
+    assert.equal(emblem.emblemOf('Acme', 'voice'), 'voice');
+    assert.equal(emblem.emblemOf('Guitar Synth'), 'music');
+    for (const name of [
+      'Voice Lab', 'Speech Engine', 'Audio Works', 'Language Cloud', 'Lingua Hub',
+      'Acoustic Systems', 'Sound Craft', 'Translate Co', 'Podcast House', 'Fluency Path',
+    ]) {
+      assert.equal(emblem.emblemOf(name), 'voice', name);
+    }
   });
 
   it('gives each emblem a courtyard, and the plain one to those without their own', () => {
@@ -205,7 +213,7 @@ describe('the courtyard themes', () => {
     const { deck } = decks[0];
     const count = (theme) => atrium.atriumInlays({ ...deck, atriumTheme: theme }, 0).length;
     assert.equal(count('golf'), 0);
-    for (const theme of ['scales', 'orrery', 'beacon']) assert.ok(count(theme) > 0);
+    for (const theme of ['scales', 'orrery', 'voice', 'beacon']) assert.ok(count(theme) > 0);
     assert.equal(atrium.atriumInlays({ ...deck, atrium: null }, 0).length, 0);
   });
 });

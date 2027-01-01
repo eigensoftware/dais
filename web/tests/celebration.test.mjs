@@ -160,7 +160,7 @@ function poseOf(group) {
 const far = (a, b) => (a.length !== b.length ? Infinity : Math.max(...a.map((row, i) => Math.max(...row.map((v, k) => Math.abs(v - b[i][k]))))));
 const count = (root) => { let n = 0; root.traverse(() => n++); return n; };
 
-const KINDS = ['golf', 'scales', 'orrery', 'film', 'music', 'chart', 'beacon'];
+const KINDS = ['golf', 'scales', 'orrery', 'film', 'music', 'chart', 'voice', 'beacon'];
 const build = (kind, look) => {
   const kit = kitOf(look);
   return monuments.attachProsperityAura(monuments.buildMonument(kind, kit, '#48c8f7', new THREE.MeshBasicMaterial(), look === 'loft'), kit, '#48c8f7', look === 'loft');
@@ -249,6 +249,13 @@ describe('the celebration of each monument', () => {
         return [Math.atan2(v.z, v.x), v.y];
       });
       for (const [a, y] of row) assert.ok(Math.abs(a - row[0][0]) < 1e-6 && Math.abs(y) < 1e-6, `not in a row at ${t}: ${JSON.stringify(row)}`);
+    }
+
+    const voice = build('voice', 'obsidian');
+    const spire = voice.group.children.find((o) => Math.abs(o.position.y - 1.68) < 1e-9);
+    voice.tick(5, 0, 0.7, 0, 0.5);
+    for (const ring of spire.children.slice(0, 3)) {
+      assert.ok(Math.abs(ring.rotation.x) < 1e-6 && Math.abs(ring.rotation.z) < 1e-6, `voice ring not aligned: ${ring.rotation.x}, ${ring.rotation.z}`);
     }
   });
 });
