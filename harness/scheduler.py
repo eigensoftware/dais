@@ -11,6 +11,8 @@ Replaces the legacy bash `dispatch.sh` + `run-agent.sh` completely:
      (via `~/.dais/t3.json` or `dais.yaml`), POST the signed JSON dispatch payload to T3 so
      T3 launches the agent on ANY configured T3 provider/model. Zero LLM tokens spent when idle.
 """
+import contextlib
+import fcntl
 import hashlib
 import hmac
 import json
@@ -66,11 +68,17 @@ def _dispatch_dir():
     return DISPATCH_DIR
 
 
-def _write_dispatch_packet(run_id, payload):
-    """Write the full dispatch packet atomically to <DISPATCH_DIR>/pending/run-<id>.json."""
+def workspace_hash(root):
+    """Short stable id of a workspace path. Every workspace of this user shares one dispatch dir
+    and numbers its runs from 1, so packet names carry it to stay apart."""
+    return hashlib.sha256(os.path.realpath(root).encode("utf-8")).hexdigest()[:10]
+
+
+def _write_dispatch_packet(name, payload):
+    """Write a dispatch packet atomically to <DISPATCH_DIR>/pending/<name>.json."""
     pending = os.path.join(_dispatch_dir(), "pending")
     os.makedirs(pending, exist_ok=True)
-    final_path = os.path.join(pending, f"run-{run_id:08d}.json")
+    final_path = os.path.join(pending, f"{name}.json")
     tmp_path = final_path + ".tmp"
     with open(tmp_path, "w", encoding="utf-8") as fh:
         json.dump(payload, fh, indent=2)
@@ -78,22 +86,32 @@ def _write_dispatch_packet(run_id, payload):
     return final_path
 
 
+def _mtime(path):
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return 0.0
+
+
 def claim_dispatch_packet(target_path=None):
-    """Atomically claim one pending dispatch packet (POSIX rename: safe across concurrent threads)."""
+    """Atomically claim one pending dispatch packet (POSIX rename: safe across concurrent threads).
+    With `target_path`, claim exactly that packet or return None: a launcher told to start one run
+    must never walk off with another's. Without it, claim the oldest pending packet."""
     ddir = _dispatch_dir()
     pending = os.path.join(ddir, "pending")
     claimed = os.path.join(ddir, "claimed")
     os.makedirs(claimed, exist_ok=True)
-    if target_path and os.path.isfile(target_path):
+    if target_path:
         dst = os.path.join(claimed, os.path.basename(target_path))
         try:
             os.replace(target_path, dst)
-            return json.load(open(dst, encoding="utf-8"))
+            with open(dst, encoding="utf-8") as fh:
+                return json.load(fh)
         except OSError:
-            pass
+            return None
     if not os.path.isdir(pending):
         return None
-    for name in sorted(os.listdir(pending)):
+    for name in sorted(os.listdir(pending), key=lambda n: (_mtime(os.path.join(pending, n)), n)):
         if not name.endswith(".json"):
             continue
         src = os.path.join(pending, name)
@@ -342,9 +360,11 @@ def runtime_mode_for(setup):
 # --------------------------------------------------------------------------- #
 def active_projects(root, project=None):
     if project:
-        if B.project_archived(root, project):
+        try:
+            MC.require_project(root, project)
+        except ValueError:
             return []
-        return [project] if os.path.exists(os.path.join(root, "projects", project, "project.yaml")) else []
+        return [] if B.project_archived(root, project) else [project]
     pdir = os.path.join(root, "projects")
     if not os.path.isdir(pdir):
         return []
@@ -355,36 +375,35 @@ def active_projects(root, project=None):
 
 
 def reconcile_stale_runs(conn, root, stale_minutes=DEFAULT_STALE_MINUTES):
-    """Mark T3 runs that stopped heartbeating past `stale_minutes` as interrupted, and
-    rewind their tasks via each project's machine `interrupt` edge."""
+    """Mark T3 runs that stopped heartbeating past `stale_minutes` as interrupted, and rewind
+    THEIR tasks via the machine's `interrupt` edge. Only those tasks: the rest of the project may
+    have live agents at work, and a rewind under a live agent hands its task to a second one."""
     r_cols = {r["name"] for r in conn.execute("PRAGMA table_info(runs)")}
     ts_expr = "COALESCE(heartbeat_at, started_at)" if "heartbeat_at" in r_cols else "started_at"
-    stale = conn.execute(
-        f"SELECT id, project, agent, task_id FROM runs "
-        f"WHERE status='running' AND {ts_expr} < datetime('now', ?)",
-        (f"-{int(stale_minutes)} minutes",),
-    ).fetchall()
-    if not stale:
-        return []
+    is_stale = f"status='running' AND {ts_expr} < datetime('now', ?)"
+    cutoff = f"-{int(stale_minutes)} minutes"
     reaped = []
-    projs = set()
-    for r in stale:
-        conn.execute(
+    for r in conn.execute(f"SELECT id, project, agent, task_id FROM runs WHERE {is_stale}", (cutoff,)).fetchall():
+        # Re-test staleness in the UPDATE: a heartbeat or another tick may have got here first.
+        cur = conn.execute(
             "UPDATE runs SET status='interrupted', ended_at=datetime('now'), "
-            "summary=COALESCE(summary, 'stale heartbeat — reaped by scheduler') WHERE id=?",
-            (r["id"],),
+            f"summary=COALESCE(summary, 'stale heartbeat — reaped by scheduler') WHERE id=? AND {is_stale}",
+            (r["id"], cutoff),
         )
-        reaped.append(dict(r))
-        projs.add(r["project"])
+        if cur.rowcount == 1:
+            reaped.append(dict(r))
     conn.commit()
-    for pj in sorted(projs):
-        mp = router._machine_for(root, pj)
-        if os.path.exists(mp):
-            try:
-                MC.recover_interrupted(conn, MC.load(mp), pj)
-            except Exception:
-                pass
-        tlog(root, f"reaped stale run(s) in {pj}")
+    for r in reaped:
+        tlog(root, f"reaped stale run #{r['id']} ({r['project']}/{r['agent']}, task {r['task_id'] or '-'})")
+    for tid in sorted({r["task_id"] for r in reaped if r["task_id"]}):
+        task = MC.task_row(conn, tid)
+        if not task:
+            continue
+        try:
+            if MC.interrupt_task(conn, MC.load(router._machine_for(root, task["project"])), tid):
+                tlog(root, f"rewound {task['project']}/{tid}")
+        except Exception as ex:
+            tlog(root, f"rewind failed for {task['project']}/{tid}: {ex}")
     return reaped
 
 
@@ -576,72 +595,90 @@ def _post_webhook(url, payload, secret=""):
         return resp.status, resp.read().decode("utf-8", errors="replace")
 
 
-def dispatch_tick(root, project=None, dry_run=False):
-    """Run one full T3-native scheduling tick."""
-    db = MC.open_db(os.path.join(root, "dais.db"))
-    maint = {} if dry_run else maintain(root, project=project, conn=db)
-    plan = plan_dispatch(root, project=project, include_prompts=not dry_run, conn=db)
+@contextlib.contextmanager
+def _tick_lock(root):
+    """One planner per workspace at a time, across threads and processes (`dais web --dispatch`,
+    `dais watch`, `dais tick`, the HQ button and MCP all tick). A second tick waits, then plans
+    against the runs the first one claimed. The kernel drops the lock if its holder dies."""
+    pdir = os.path.join(root, "projects")
+    os.makedirs(pdir, exist_ok=True)
+    with open(os.path.join(pdir, ".watch.lock"), "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
 
-    if plan["paused"]:
-        if not dry_run:
-            tlog(root, "paused — idling")
-        return {"status": "paused", "plan": plan, "dispatched": [], "maintenance": maint}
-    if plan["budget_over"]:
-        if not dry_run:
-            tlog(root, "; ".join(plan["notes"]))
-        return {"status": "budget_over", "plan": plan, "dispatched": [], "maintenance": maint}
-    if not plan["assignments"]:
-        for n in plan["notes"]:
-            if not dry_run:
-                tlog(root, n)
-        return {"status": "idle", "plan": plan, "dispatched": [], "maintenance": maint}
 
-    if dry_run:
-        return {"status": "dry_run", "plan": plan, "dispatched": [], "maintenance": maint}
+def _claim_conflict(conn, root, a):
+    """Why this planned assignment may no longer launch ('' = it may)."""
+    pj, role, tid = a["project"], a["role"], a["task_id"]
+    if tid:
+        if conn.execute("SELECT 1 FROM runs WHERE task_id=? AND status='running'", (tid,)).fetchone():
+            return "already has a live run"
+        row = conn.execute("SELECT status FROM tasks WHERE id=?", (tid,)).fetchone()
+        if not row or row["status"] != a["task_status"]:
+            return f"left state {a['task_status']!r}"
+    live = conn.execute(
+        "SELECT COUNT(*) FROM runs WHERE project=? AND agent=? AND status='running'", (pj, role)
+    ).fetchone()[0]
+    if live >= int(router.agent_setup(root, pj, role)["concurrency"]):
+        return "role is at its concurrency limit"
+    return ""
 
-    t3 = load_t3_config(root)
-    url = t3.get("webhook_url", "")
-    if not url:
-        tlog(root, f"ready ({len(plan['assignments'])} task(s)) — waiting for T3 webhook or MCP pickup")
-        return {"status": "no_webhook", "plan": plan, "dispatched": [], "maintenance": maint}
 
-    dispatched = []
-    for a in plan["assignments"]:
-        pj, role, tid = a["project"], a["role"], a["task_id"]
-        ms = a["modelSelection"]
-        fo_note = f" · {a['failover']['summary']}" if a.get("failover") else ""
-        dfp = "\n".join(router.dispatch_set(root, pj, role, conn=db))
-        if not tid:
-            try:
-                has_wk, wk = router.role_wake_key(root, pj, MC.load(MC.machine_for(root, pj)), role)
-                if has_wk and wk:
-                    dfp = "wake:" + wk
-            except Exception:
-                pass
-        r_cols = {r["name"] for r in db.execute("PRAGMA table_info(runs)")}
+def _fo_note(a):
+    return f" · {a['failover']['summary']}" if a.get("failover") else ""
+
+
+def _claim_run(conn, root, a):
+    """Re-check the assignment and insert its run row in ONE write transaction, so no other writer
+    (an agent's `dais_run_start` takes no tick lock) can claim the work in between.
+    Returns the run id, or None when the work is taken."""
+    pj, role, tid = a["project"], a["role"], a["task_id"]
+    ms = a["modelSelection"]
+    fo_note = _fo_note(a)
+    dfp = "\n".join(router.dispatch_set(root, pj, role, conn=conn))
+    if not tid:
+        try:
+            has_wk, wk = router.role_wake_key(root, pj, MC.load(MC.machine_for(root, pj)), role)
+            if has_wk and wk:
+                dfp = "wake:" + wk
+        except Exception:
+            pass
+    r_cols = {r["name"] for r in conn.execute("PRAGMA table_info(runs)")}
+    with MC.immediate(conn):
+        why = _claim_conflict(conn, root, a)
+        if why:
+            tlog(root, f"skipped {pj}/{role} (task {tid or '-'}): {why}")
+            return None
         if "activity" in r_cols:
-            cur = db.execute(
+            cur = conn.execute(
                 "INSERT INTO runs(project, agent, task_id, status, model, provider, dispatch_fp, activity, heartbeat_at) "
                 "VALUES(?,?,?,'running',?,?,?,?,datetime('now'))",
                 (pj, role, tid, ms["model"], ms["instanceId"], dfp, f"Dispatched to T3 ({ms['instanceId']}){fo_note}"),
             )
         else:
-            cur = db.execute(
+            cur = conn.execute(
                 "INSERT INTO runs(project, agent, task_id, status, model, provider) VALUES(?,?,?,'running',?,?)",
                 (pj, role, tid, ms["model"], ms["instanceId"]),
             )
         run_id = cur.lastrowid
         try:
-            db.execute(
+            conn.execute(
                 "INSERT INTO run_events(run_id, kind, message) VALUES(?,?,?)",
                 (run_id, "start", f"Dispatched to T3 ({ms['instanceId']}/{ms['model'] or 'default'}){fo_note}"),
             )
         except sqlite3.Error:
             pass
-        db.commit()
+    return run_id
 
-        a["run_id"] = run_id
-        a["prompt"] = build_prompt(root, pj, role, task_id=tid, run_id=run_id, conn=db)
+
+def _launch_run(conn, root, a, t3):
+    """Write the packet for a claimed run and push it to T3. Any failure marks the run failed, so
+    a claim never outlives its launch."""
+    pj, role, tid, run_id = a["project"], a["role"], a["task_id"], a["run_id"]
+    fo_note = _fo_note(a)
+    pkt_path = ""
+    try:
+        a["prompt"] = build_prompt(root, pj, role, task_id=tid, run_id=run_id, conn=conn)
         payload = {
             "event": "dais.dispatch",
             "id": f"run-{run_id}",
@@ -649,29 +686,65 @@ def dispatch_tick(root, project=None, dry_run=False):
             "assignment": a,
         }
         try:
-            pkt_path = _write_dispatch_packet(run_id, payload)
+            pkt_path = _write_dispatch_packet(f"run-{workspace_hash(root)}-{run_id:08d}", payload)
             payload["dispatch_file"] = pkt_path
         except OSError:
-            pkt_path = ""
-        try:
-            code, resp = _post_webhook(url, payload, secret=t3.get("webhook_secret", ""))
-            tlog(root, f"dispatched {pj}/{role} (run #{run_id}, task {tid or '-'}) -> T3 [{code}]{fo_note}")
-            dispatched.append({"run_id": run_id, "project": pj, "role": role, "task_id": tid, "http": code})
-        except (urllib.error.URLError, OSError) as ex:
-            if pkt_path and os.path.isfile(pkt_path):
-                try:
-                    os.remove(pkt_path)
-                except OSError:
-                    pass
-            db.execute(
-                "UPDATE runs SET status='failed', ended_at=datetime('now'), summary=? WHERE id=?",
-                (f"T3 webhook error: {ex}", run_id),
-            )
-            db.commit()
-            tlog(root, f"dispatch failed for {pj}/{role}: {ex}{fo_note}")
-            dispatched.append({"run_id": run_id, "project": pj, "role": role, "error": str(ex)})
+            pass
+        code, _ = _post_webhook(t3["webhook_url"], payload, secret=t3.get("webhook_secret", ""))
+    except Exception as ex:
+        if pkt_path:
+            try:
+                os.remove(pkt_path)
+            except OSError:
+                pass
+        conn.execute(
+            "UPDATE runs SET status='failed', ended_at=datetime('now'), summary=? WHERE id=?",
+            (f"T3 webhook error: {ex}", run_id),
+        )
+        conn.commit()
+        tlog(root, f"dispatch failed for {pj}/{role}: {ex}{fo_note}")
+        return {"run_id": run_id, "project": pj, "role": role, "error": str(ex)}
+    tlog(root, f"dispatched {pj}/{role} (run #{run_id}, task {tid or '-'}) -> T3 [{code}]{fo_note}")
+    return {"run_id": run_id, "project": pj, "role": role, "task_id": tid, "http": code}
 
-    return {"status": "dispatched", "plan": plan, "dispatched": dispatched, "maintenance": maint}
+
+def dispatch_tick(root, project=None, dry_run=False):
+    """Run one full T3-native scheduling tick: plan and claim under the workspace lock, then push
+    the claimed runs to T3 with the lock released (a slow webhook never blocks another tick)."""
+    db = MC.open_db(os.path.join(root, "dais.db"))
+    maint = {} if dry_run else maintain(root, project=project, conn=db)
+    t3 = load_t3_config(root)
+    claimed = []
+    with contextlib.nullcontext() if dry_run else _tick_lock(root):
+        plan = plan_dispatch(root, project=project, include_prompts=not dry_run, conn=db)
+        status = ("paused" if plan["paused"] else "budget_over" if plan["budget_over"]
+                  else "idle" if not plan["assignments"] else "dry_run" if dry_run
+                  else "no_webhook" if not t3.get("webhook_url") else "dispatched")
+        if status == "dispatched":
+            for a in plan["assignments"]:
+                try:
+                    run_id = _claim_run(db, root, a)
+                except Exception as ex:          # keep the claims we have; the next tick retries this one
+                    tlog(root, f"claim failed for {a['project']}/{a['role']}: {ex}")
+                    continue
+                if run_id is not None:
+                    a["run_id"] = run_id
+                    claimed.append(a)
+            if not claimed:
+                status = "idle"
+
+    if not dry_run:
+        if status == "paused":
+            tlog(root, "paused — idling")
+        elif status == "budget_over":
+            tlog(root, "; ".join(plan["notes"]))
+        elif status == "idle":
+            for n in plan["notes"]:
+                tlog(root, n)
+        elif status == "no_webhook":
+            tlog(root, f"ready ({len(plan['assignments'])} task(s)) — waiting for T3 webhook or MCP pickup")
+    dispatched = [_launch_run(db, root, a, t3) for a in claimed]
+    return {"status": status, "plan": plan, "dispatched": dispatched, "maintenance": maint}
 
 
 def launch_task_chat(root, task_id):
@@ -730,13 +803,7 @@ def launch_task_chat(root, task_id):
             "prompt": prompt,
         },
     }
-    pending = os.path.join(_dispatch_dir(), "pending")
-    os.makedirs(pending, exist_ok=True)
-    pkt_path = os.path.join(pending, f"{cid}.json")
-    tmp_path = pkt_path + ".tmp"
-    with open(tmp_path, "w", encoding="utf-8") as fh:
-        json.dump(payload, fh, indent=2)
-    os.replace(tmp_path, pkt_path)
+    pkt_path = _write_dispatch_packet(f"chat-{workspace_hash(root)}-{task_id}-{ts}", payload)
     payload["dispatch_file"] = pkt_path
     try:
         code, _ = _post_webhook(url, payload, secret=t3.get("webhook_secret", ""))

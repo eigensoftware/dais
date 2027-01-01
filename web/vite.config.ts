@@ -17,7 +17,14 @@ export default defineConfig({
   server: {
     // `DAIS_URL=http://127.0.0.1:8791/<token> npm run dev` proxies the live API.
     proxy: process.env.DAIS_URL
-      ? { '/api': { target: process.env.DAIS_URL, changeOrigin: true } }
+      ? {
+          '/api': {
+            target: process.env.DAIS_URL,
+            changeOrigin: true,
+            // The server accepts a POST only from its own origin.
+            headers: { origin: new URL(process.env.DAIS_URL).origin },
+          },
+        }
       : undefined,
   },
 });

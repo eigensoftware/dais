@@ -427,8 +427,9 @@ class RoutesTest(Sandbox):
 
     def _call(self, path, payload=None):
         data = None if payload is None else json.dumps(payload).encode()
+        req = urllib.request.Request(self.base + path, data=data, headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(urllib.request.Request(self.base + path, data=data), timeout=10) as r:
+            with urllib.request.urlopen(req, timeout=10) as r:
                 return r.status, json.loads(r.read())
         except urllib.error.HTTPError as ex:
             with ex:

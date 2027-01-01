@@ -13,6 +13,7 @@ import datetime as _dt
 import json
 import math
 import os
+import re
 import sqlite3
 import sys
 import urllib.parse
@@ -88,6 +89,26 @@ def _parse_sample_n(val):
     if isinstance(val, bool) or not isinstance(val, int) or val < 0:
         raise ValueError(f"metric n must be a non-negative integer or null (got {val!r})")
     return val
+
+
+# Tools where an empty `project` means "all projects"; everywhere else it names one.
+_PROJECT_OPTIONAL = ("dais_dispatch_plan", "dais_loop")
+RUN_END_STATUSES = ("succeeded", "failed", "capped", "interrupted")
+
+
+def _parse_usage(name, val, whole=True):
+    """A finite number >= 0 for the run ledger, or None when omitted; `whole` makes it an int
+    (1234.0 counts as 1234). Python's JSON parser accepts Infinity and NaN, and one of them in the
+    ledger makes every later snapshot invalid JSON for the browser."""
+    if val is None:
+        return None
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val < 0:
+        raise ValueError(f"{name} must be a finite number >= 0 (got {val!r})")
+    if not whole:
+        return float(val)
+    if val != int(val):
+        raise ValueError(f"{name} must be a whole number (got {val!r})")
+    return int(val)
 
 
 def _log_run_event(conn, run_id, kind, message):
@@ -274,7 +295,7 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "run_id": {"type": "integer"},
-                "status": {"type": "string", "enum": ["succeeded", "failed", "capped", "interrupted"], "default": "succeeded"},
+                "status": {"type": "string", "enum": list(RUN_END_STATUSES), "default": "succeeded"},
                 "summary": {"type": "string"},
                 "input_tokens": {"type": "integer"},
                 "output_tokens": {"type": "integer"},
@@ -388,6 +409,9 @@ TOOLS = [
 def call_tool(name, args, root=None):
     root = root or _home()
     args = args or {}
+    # The one gate for every project-taking tool, before the name reaches a path.
+    if args.get("project") or ("project" in args and name not in _PROJECT_OPTIONAL):
+        MC.require_project(root, args["project"])
     conn = _conn(root)
 
     if name == "dais_inbox":
@@ -591,6 +615,8 @@ def call_tool(name, args, root=None):
 
     if name == "dais_run_start":
         pj, role = args["project"], args["role"]
+        if not isinstance(role, str) or not role.strip() or re.search(r"[/\\\0]", role):
+            raise ValueError(f"invalid role: {role!r}")      # it names files under the project dir
         setup = router.agent_setup(root, pj, role)
         tid = args.get("task_id") or None
         prov = args.get("provider") or setup["provider"]
@@ -643,7 +669,11 @@ def call_tool(name, args, root=None):
 
     if name == "dais_run_end":
         rid = int(args["run_id"])
-        status = args.get("status", "succeeded")
+        status = args.get("status") or "succeeded"
+        if status not in RUN_END_STATUSES:
+            raise ValueError(f"invalid status {status!r} (one of: {', '.join(RUN_END_STATUSES)})")
+        cost = _parse_usage("cost_usd", args.get("cost_usd"), whole=False)
+        counts = {k: _parse_usage(k, args.get(k)) for k in ("input_tokens", "output_tokens", "turns")}
         r_cols = {r["name"] for r in conn.execute("PRAGMA table_info(runs)")}
         sets = ["status=?", "ended_at=datetime('now')"]
         params = [status]
@@ -651,7 +681,7 @@ def call_tool(name, args, root=None):
             sets.append("summary=?"); params.append(args["summary"])
         # Auto-hydrate exact token/cost counts from T3's live state when the run has a thread_id
         t3_u = None
-        if args.get("input_tokens") is None and "thread_id" in r_cols:
+        if counts["input_tokens"] is None and "thread_id" in r_cols:
             try:
                 trow = conn.execute("SELECT thread_id FROM runs WHERE id=?", (rid,)).fetchone()
                 if trow and trow["thread_id"]:
@@ -660,11 +690,11 @@ def call_tool(name, args, root=None):
             except Exception:
                 t3_u = None
         col_map = {
-            "input_tokens": args.get("input_tokens") if args.get("input_tokens") is not None else (t3_u["input_tokens"] if t3_u else None),
+            "input_tokens": counts["input_tokens"] if counts["input_tokens"] is not None else (t3_u["input_tokens"] if t3_u else None),
             "cache_read_tokens": t3_u["cached_input_tokens"] if t3_u else None,
-            "output_tokens": args.get("output_tokens") if args.get("output_tokens") is not None else (t3_u["output_tokens"] if t3_u else None),
-            "cost_usd": args.get("cost_usd") if args.get("cost_usd") is not None else (t3_u["cost_usd"] if t3_u else None),
-            "turns": args.get("turns") if args.get("turns") is not None else (t3_u["turns"] if t3_u else None),
+            "output_tokens": counts["output_tokens"] if counts["output_tokens"] is not None else (t3_u["output_tokens"] if t3_u else None),
+            "cost_usd": cost if cost is not None else (t3_u["cost_usd"] if t3_u else None),
+            "turns": counts["turns"] if counts["turns"] is not None else (t3_u["turns"] if t3_u else None),
         }
         for col, val in col_map.items():
             if col in r_cols and val is not None:
@@ -706,8 +736,6 @@ def call_tool(name, args, root=None):
         note = " ".join(str(args["note"]).splitlines()).strip()
         actor = args.get("actor") or "agent"
         pdir = os.path.join(root, "projects", pj)
-        if not os.path.isdir(pdir):
-            raise ValueError(f"no project: {pj}")
         if actor == "founder":
             with open(os.path.join(pdir, "CONTEXT.md"), "a", encoding="utf-8") as fh:
                 fh.write(f"- {note}\n")
@@ -725,8 +753,6 @@ def call_tool(name, args, root=None):
     if name == "dais_metrics_set":
         pj = args["project"]
         pdir = os.path.join(root, "projects", pj)
-        if not os.path.isdir(pdir):
-            raise ValueError(f"no project: {pj}")
         incoming = args.get("metrics") or []
         if not isinstance(incoming, list):
             raise ValueError("metrics must be a list of {key, label, value} objects")
@@ -886,7 +912,7 @@ def handle_message(msg, root=None):
         targs = params.get("arguments") or {}
         try:
             res = call_tool(tname, targs, root=root)
-            text = res if isinstance(res, str) else json.dumps(res, indent=2)
+            text = res if isinstance(res, str) else B.strict_json(res, indent=2)
             return {
                 "jsonrpc": "2.0",
                 "id": mid,

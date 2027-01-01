@@ -26,6 +26,10 @@ Routes (all under /<token>/):
   POST /api/milestones        create a custom numeric milestone
   POST /api/milestones/delete delete a custom milestone by id
   POST /api/milestones/ack    record a celebration once (idempotent)
+
+Browser defenses, because any web page can send requests to localhost: the Host header must be a
+loopback name (DNS rebinding), and a POST must be application/json from this server's own origin
+(CSRF). They matter most under --no-token, where no secret guards the URL.
 """
 import dataclasses
 import json
@@ -339,6 +343,10 @@ def edges_json(root, tid):
 
 
 def machine_json(root, project):
+    try:
+        MC.require_project(root, project)
+    except ValueError:
+        return None
     mp = router._machine_for(root, project)
     if not os.path.exists(mp):
         return None
@@ -727,6 +735,25 @@ def _read_static(rel_path):
         return fh.read(), ctype
 
 
+_LOOPBACK_HOST_RE = re.compile(r"(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?\Z", re.I)
+
+
+def _request_refusal(method, headers):
+    """(status, message) when a request's headers show it can't come from the HQ itself or from a
+    local client, else None."""
+    host = (headers.get("Host") or "").strip()
+    if not _LOOPBACK_HOST_RE.match(host):
+        return 403, "host not allowed: open Dais HQ on 127.0.0.1 or localhost"
+    if method != "POST":
+        return None
+    origin = headers.get("Origin")            # browsers always send it on a POST; curl does not
+    if origin is not None and origin.strip().lower() not in (f"http://{host.lower()}", f"https://{host.lower()}"):
+        return 403, "cross-origin request refused"
+    if (headers.get("Content-Type") or "").split(";", 1)[0].strip().lower() != "application/json":
+        return 415, "Content-Type must be application/json"
+    return None
+
+
 def make_server(root, host, port, token=None):
     class Handler(BaseHTTPRequestHandler):
         server_version = "dais-hq"
@@ -738,7 +765,7 @@ def make_server(root, host, port, token=None):
             if isinstance(body, bytes):
                 data = body
             elif ctype.startswith("application/json"):
-                data = json.dumps(body).encode("utf-8")
+                data = B.strict_json(body).encode("utf-8")
             else:
                 data = str(body).encode("utf-8")
             try:
@@ -760,7 +787,16 @@ def make_server(root, host, port, token=None):
                 parts = parts[1:]
             return "/" + "/".join(parts), parts, parse_qs(u.query)
 
+        def _refused(self, method):
+            bad = _request_refusal(method, self.headers)
+            if bad:
+                self.close_connection = True         # the unread body must not become the next request
+                self._send(bad[0], {"error": bad[1]})
+            return bool(bad)
+
         def do_GET(self):
+            if self._refused("GET"):
+                return None
             path, parts, qs = self._route()
             if path is None:
                 return self._send(404, {"error": "not found"})
@@ -849,11 +885,15 @@ def make_server(root, host, port, token=None):
             return self._send(404, {"error": "not found"})
 
         def do_POST(self):
+            if self._refused("POST"):
+                return None
             path, _parts, _qs = self._route()
             if path is None:
                 return self._send(404, {"error": "not found"})
-            n = int(self.headers.get("Content-Length") or 0)
             try:
+                n = int(self.headers.get("Content-Length") or 0)
+                if n < 0:
+                    raise ValueError("bad Content-Length")
                 body = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
                 if not isinstance(body, dict):
                     raise ValueError("expected a JSON object")
@@ -883,7 +923,7 @@ def make_server(root, host, port, token=None):
             self.end_headers()
             try:
                 while True:
-                    frame = "data: " + json.dumps(snapshot_json(root)) + "\n\n"
+                    frame = "data: " + B.strict_json(snapshot_json(root)) + "\n\n"
                     self.wfile.write(frame.encode("utf-8"))
                     self.wfile.flush()
                     time.sleep(SSE_INTERVAL)

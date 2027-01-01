@@ -86,7 +86,7 @@ machine's `roles` declaration order (declaration order = precedence).
 | `confirm` | a click | weak; an auto-approver can satisfy it |
 | `typed_confirm` | a human typing a phrase | **strong human** |
 | `attest:<fact>` | a human asserting an unverifiable fact | **strong human**; optional conditional `attest:<fact> when task:<flag>` — required unless the task's `<flag>` column is explicitly false (NULL/unknown still requires it) |
-| `verify:<check>` | an automatic check (tests, CI, no-conflict, brand_voice) | a fresh (< 24h) `dais check` record for the task's CURRENT pr_url is honored first (`tasks.check_results`, 0012); else the machine's `checks.<check>` command runs on fire; absent that, only an explicit `--verify` self-assertion by the firing role passes it (fails closed) |
+| `verify:<check>` | an automatic check (tests, CI, no-conflict, brand_voice) | a fresh (< 24h) `dais check` PASS for the commit at the head of the task's CURRENT pr_url is honored first (`tasks.check_results`, 0012) — a new push voids it, and a failure is never cached; else the machine's `checks.<check>` command runs on fire; absent that, only an explicit `--verify` self-assertion by the firing role passes it (fails closed) |
 | `role:<r>` | actor authorization | |
 | `note` | `--notes "..."` on the fire | the edge CARRIES information (an answer, a change request): the note is appended to the task's log atomically with the transition, before effects — so a spawn's notes-inheritance carries it. `--notes` also rides any unguarded edge optionally |
 
@@ -110,9 +110,10 @@ A state may carry `dispatch_when: verify:<check>` — an **external-condition di
 gate**: the scheduler runs the machine's `checks.<check>` command for each task in that
 state (with `DAIS_TASK`, `DAIS_PROJECT`, `DAIS_PR` in its environment) and withholds the
 task while it fails, journaling why. The stock coding machine gates `qa_review` on
-`ci_green` (withholds only on a failing or pending PR check, so a repo with no CI still
-dispatches QA): QA runs on a red PR were pure waste. Fails closed; lint E9 demands a
-declared check.
+`ci_green`: every check on the PR must read pass or skipping. It fails closed, so a failing,
+pending or cancelled check, a PR with no checks, and a `gh` that errors or is missing all
+withhold QA (a task without a PR still dispatches). A project with no CI should drop
+`dispatch_when` from its own `machine.json`. Lint E9 demands a declared check.
 
 Edges may also carry `"bounce": {"after": N, "to": <state>}` — a **bounce limit**: the
 (N+1)th fire of that edge's verb on ONE task (counted from the attributed `run_tasks` trail)
