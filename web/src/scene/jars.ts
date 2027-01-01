@@ -1,16 +1,18 @@
 import * as THREE from 'three';
 import { hash } from '../model/format';
+import { withQuota } from '../model/quota';
 import type { T3UsageSnapshot } from '../types';
 import { Batch } from './batch';
 import { BRASS, Prop, PROP_LAYER, TITAN } from './furniture';
 import type { Kit } from './kit';
+import type { Shot } from './rig';
 import { canvas, FONT, rng, toTexture } from './textures';
 
 /** The bean jars on the espresso bar: one per provider that reports a quota. The fill is what remains. */
 
 const MAX_JARS = 5;
 /** The counter, and the middle of its free half, in the frame of the bar. */
-const COUNTER = { x: -0.62, y: 0.98 };
+const COUNTER = { x: -0.5, y: 0.98 };
 const GAP = 0.25;
 const RADIUS = 0.104;
 const HEIGHT = 0.33;
@@ -28,6 +30,24 @@ const POUR_TIME = 1.1;
 const POUR_BEANS = 40;
 const FALL_TIME = 0.32;
 
+/** The space that the bar, the jars and the machine fill, in the frame of the bar. The pointer needs no better aim. */
+const HIT = { w: 2.85, h: 1.85, d: 1.1 };
+/** The light along the edge of the counter, and how strong it is below the pointer and while the panel is open. */
+const EDGE = { w: 2.66, d: 0.76, y: 0.952 };
+const LIT = { hover: 0.85, open: 0.3 };
+
+/** The side of the camera in the close-up. The tags on the guest side turn to it. */
+const GUEST = -0.6;
+
+/**
+ * The close-up of the jars and the machine, from the free side of the bar. The camera stands on the side of the jars,
+ * so they are the nearest thing in the picture. A long row of jars needs a wider one.
+ */
+export function coffeeShot(bar: THREE.Vector3, jars: number): Shot {
+  const more = Math.max(0, Math.min(jars, MAX_JARS) - 2) * (GAP / 2);
+  return { target: bar.clone().add(new THREE.Vector3(0.03 - more * 0.5, COUNTER.y + 0.2, 0)), azimuth: GUEST, polar: 1.3, distance: 2.7, span: 0.84 + more * 0.9 };
+}
+
 type Tone = 'ok' | 'near' | 'over';
 
 interface Jar {
@@ -41,11 +61,17 @@ interface Jar {
   pour: { from: number; t: number } | null;
 }
 
-const TAG = { w: 256, h: 112 };
+/** The size of a tag in the units of its drawing, and the pixels for each unit. The close-up shows them large. */
+const TAG = { w: 256, h: 112, scale: 2 };
 const lerp = THREE.MathUtils.lerp;
 
 export class QuotaJars {
   readonly group = new THREE.Group();
+  readonly pickables: THREE.Mesh[] = [];
+  /** The pointer is on the bar, or its panel is open. */
+  highlight: 'hover' | 'open' | null = null;
+  private level = 0;
+  private edge: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   private jars: Jar[] = [];
   private signature = '';
   private glass: THREE.Group | null = null;
@@ -72,24 +98,42 @@ export class QuotaJars {
     const roast = ['#6b3f22', '#7d4b2a', '#59331b', '#8a5631'].map((c) => new THREE.Color(c));
     this.tints = loft ? { ok: roast, near: roast, over: roast } : { ok: lit(calm, done, calm), near: lit(attention), over: lit(danger) };
 
-    const [c, g] = canvas(TAG.w, TAG.h * MAX_JARS);
+    const [c, g] = canvas(TAG.w * TAG.scale, TAG.h * TAG.scale * MAX_JARS);
+    g.scale(TAG.scale, TAG.scale);
     this.g = g;
     // The mesh stays in the scene when it has no jars, because the stage disposes what it finds there.
     this.tags = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ map: toTexture(c) }));
     this.tags.layers.set(PROP_LAYER);
     this.tags.visible = false;
-    this.group.add(this.core.group, this.beans.group, this.falling.group, this.tags);
+
+    const frame = new Batch();
+    for (const s of [-1, 1]) {
+      frame.box('glow', '#ffffff', EDGE.w, 0.016, 0.016, { y: EDGE.y, z: (s * EDGE.d) / 2 });
+      frame.box('glow', '#ffffff', 0.016, 0.016, EDGE.d, { x: (s * EDGE.w) / 2, y: EDGE.y });
+    }
+    this.edge = new THREE.Mesh([...frame.geometries().values()][0], new THREE.MeshBasicMaterial({ color: '#000000', transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+    this.edge.layers.set(PROP_LAYER);
+    this.edge.renderOrder = 3;
+    this.edge.visible = false;
+
+    const pick = new THREE.Mesh(new THREE.BoxGeometry(HIT.w, HIT.h, HIT.d).translate(0, HIT.h / 2, 0), new THREE.MeshBasicMaterial({ visible: false }));
+    pick.userData = { type: 'coffee' };
+    this.pickables.push(pick);
+    this.group.add(this.core.group, this.beans.group, this.falling.group, this.tags, this.edge, pick);
+  }
+
+  /** The floorplan can move the bar, so the shot starts at its place in world space. */
+  get shot(): Shot {
+    return coffeeShot(this.group.getWorldPosition(new THREE.Vector3()), this.jars.length);
   }
 
   update(usage: T3UsageSnapshot | null | undefined): void {
-    const providers = usage?.available === false ? [] : usage?.providers ?? [];
-    const next = providers.flatMap((p): Jar[] => {
-      const q = p.quota;
-      if (!q || !Number.isFinite(q.min_remaining_pct)) return [];
+    const next = withQuota(usage).slice(0, MAX_JARS).map((p): Jar => {
+      const q = p.quota!;
       const left = THREE.MathUtils.clamp(q.min_remaining_pct, 0, 100);
       const tone: Tone = q.status === 'over' || left <= (q.floor_pct ?? 0) ? 'over' : q.status === 'ok' ? 'ok' : 'near';
-      return [{ id: p.id, label: p.label || p.id, left, tone, shown: left, pour: null }];
-    }).slice(0, MAX_JARS);
+      return { id: p.id, label: p.label || p.id, left, tone, shown: left, pour: null };
+    });
     const signature = JSON.stringify(next.map((j) => [j.id, j.label, j.left, j.tone]));
     if (signature === this.signature) return;
     this.signature = signature;
@@ -108,8 +152,9 @@ export class QuotaJars {
     this.fill();
   }
 
-  /** Costs nothing between two pours. */
+  /** Costs nothing between two pours, while nobody points at the bar. */
   tick(dt: number): void {
+    this.shine(dt);
     const active = this.jars.filter((j) => j.pour);
     if (!active.length) return;
     for (const j of active) {
@@ -123,6 +168,15 @@ export class QuotaJars {
     }
     this.fill();
     this.drop(active.filter((j) => j.pour));
+  }
+
+  private shine(dt: number): void {
+    const want = this.highlight ? LIT[this.highlight] : 0;
+    if (this.level === want) return;
+    const next = this.reduced.matches ? want : lerp(this.level, want, Math.min(1, dt * 7));
+    this.level = Math.abs(next - want) < 0.005 ? want : next;
+    this.edge.visible = this.level > 0;
+    this.edge.material.color.copy(this.kit.glow('#ffc766', this.level));
   }
 
   private x(jar: Jar): number {
@@ -152,7 +206,7 @@ export class QuotaJars {
         b.torus('metal', rim, RADIUS, 0.008, { y: HEIGHT, rx: Math.PI / 2 }, Math.PI * 2, 24);
       });
       // A curved tag on both sides: one for the visitor and one for the people at the bar. The level stays visible beside it.
-      for (const side of [0, Math.PI]) {
+      for (const side of [GUEST * 0.8, Math.PI]) {
         const arc = 1.5;
         const geo = new THREE.CylinderGeometry(RADIUS + 0.004, RADIUS + 0.003, 0.068, 12, 1, true, -arc / 2, arc);
         const uv = geo.attributes.uv;

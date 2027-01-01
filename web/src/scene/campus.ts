@@ -58,7 +58,7 @@ export class Campus implements Scenery {
   private reflect = true;
   private motes: THREE.Points;
   private carriers: THREE.InstancedMesh;
-  private jars: QuotaJars;
+  readonly jars: QuotaJars;
   private wave: FloorWave;
   readonly pads: LaunchPad[];
   readonly growth: CampusGrowth;
