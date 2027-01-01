@@ -1,11 +1,11 @@
 import type {
-  ActionResult, AddMilestoneBody, AddTaskBody, DataSource, Edge, EdgePrompt, EdgesResponse, FeedEvent, FireBody, Machine, MachineEdge, MachineResponse, MilestoneItem, MilestoneSnapshot, ProjectSnapshot,
+  ActionResult, AddMilestoneBody, AddTaskBody, CompanyBranding, DataSource, Edge, EdgePrompt, EdgesResponse, FeedEvent, FireBody, Machine, MachineEdge, MachineResponse, MilestoneItem, MilestoneSnapshot, ProjectSnapshot,
   ProjectStatsToday, RunDetail, RunItem, RunStep, Series, Settings, ShippedItem, ShippedResponse, Snapshot, TaskItem,
 } from '../types';
 import { sendsBack } from '../model/company';
 import { inQuietHours } from '../scene/themes';
 import {
-  activities, buildGoals, buildHistory, buildLargeProjects, buildProjects, buildShipped, CLIMB, gateStats, historicDetail, metricNumber, openingLinks, openingMilestones, openingRuns, SHIPPED_STEPS, spendHistory, stamp, stepsFor,
+  activities, atriumCompanies, buildAtriumProjects, buildGoals, buildHistory, buildLargeProjects, buildProjects, buildShipped, CLIMB, gateStats, historicDetail, metricNumber, openingLinks, openingMilestones, openingRuns, SHIPPED_STEPS, spendHistory, stamp, stepsFor,
   summaries, type DemoProject,
 } from './demoData';
 import { DemoUsage } from './demoUsage';
@@ -108,6 +108,7 @@ export class DemoSource implements DataSource {
   /** All finished work, oldest first. The board forgets old work, and this list does not. */
   private done: ShippedItem[];
   private live: LiveRun[] = [];
+  private branding: Record<string, CompanyBranding> = {};
   private links = openingLinks.map((l): [string, string, string] => [...l]);
   private usage: DemoUsage;
   private lastTick: { at: number; text: string };
@@ -131,8 +132,11 @@ export class DemoSource implements DataSource {
 
   constructor() {
     const now = Date.now();
-    const large = typeof location !== 'undefined' && new URLSearchParams(location.search).get('demo') === 'large';
-    this.projects = large ? buildLargeProjects(now) : buildProjects(now);
+    const fixture = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('demo') : null;
+    const atriums = fixture === 'atriums';
+    const large = atriums || fixture === 'large';
+    this.projects = atriums ? buildAtriumProjects(now) : large ? buildLargeProjects(now) : buildProjects(now);
+    if (atriums) this.branding = Object.fromEntries(atriumCompanies.flatMap(({ name, look }) => (look ? [[name.toLowerCase().replace(/ /g, '-'), look]] : [])));
     this.history = buildHistory(this.projects, now, this.rnd);
     this.done = buildShipped(this.projects, now);
     this.usage = new DemoUsage(now);
@@ -496,6 +500,7 @@ export class DemoSource implements DataSource {
       budget: { limit: 14_000_000, unit: 'tokens', spent, over: false },
       t3_usage: this.usage.snapshot(now, midnight(), this.history, this.live.map((r) => r.project.roles[r.role].provider)),
       last_tick: tick(this.lastTick.text), watch: { state: this.paused ? 'paused' : 'running', interval: HEARTBEAT_MS / 1000, parallel: MAX_RUNNING }, over_budget: [],
+      branding: this.branding,
       goals: buildGoals(now, this.projects, (project, key) => this.metric(project, key)), milestones: this.milestoneSnapshot(now), shipped: this.done,
     };
   }

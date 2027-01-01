@@ -409,6 +409,12 @@ export interface T3UsageSnapshot {
   };
 }
 
+/** `emblem` picks the monument and its courtyard. `atrium` changes only the courtyard. */
+export interface CompanyBranding {
+  emblem?: string;
+  atrium?: string;
+}
+
 export interface Snapshot {
   ts: string;
   workspace: string | null;
@@ -429,6 +435,8 @@ export interface Snapshot {
   over_budget: { project: string; task: string; runs?: number; tokens?: number }[];
   /** By company slug. An older server sends neither of these two. */
   goals?: Record<string, GoalDiagnosis>;
+  /** By company slug, and only for companies that choose their own look. */
+  branding?: Record<string, CompanyBranding>;
   milestones?: MilestoneSnapshot;
   /** Not from the server: the data source adds the list of `shipped()` here. Undefined until it is known. */
   shipped?: ShippedItem[];

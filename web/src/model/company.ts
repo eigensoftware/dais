@@ -1,3 +1,4 @@
+import { atriumOf, emblemOf, type AtriumTheme, type EmblemKind } from './emblem';
 import { parseTs } from './format';
 import { computeProsperity, type ProsperityInfo } from './prosperity';
 import type { FeedEvent, GoalDiagnosis, Machine, MachineEdge, MilestoneItem, MilestoneSnapshot, PendingApproval, ProjectSnapshot, RoleConfig, RunItem, RunningItem, Snapshot, TaskItem } from '../types';
@@ -54,6 +55,9 @@ export interface CompanyGroup {
   approvals: PendingApproval[];
   running: number;
   kindSummary: string;
+  /** The monument on the deck, and the look of the courtyard around it. */
+  emblem: EmblemKind;
+  atrium: AtriumTheme;
   /** What the Goal Engine says. Null without a goal, and with an older server. */
   goal: GoalDiagnosis | null;
   /** All work that the company ever finished. */
@@ -299,9 +303,11 @@ function groupWings(snapshot: Snapshot): CompanyGroup[] {
   return [...byKey.values()].map(({ name, wings }, index) => {
     const projSet = new Set(wings.map((w) => w.name));
     const goal = snapshot.goals?.[slugOf(name)] ?? Object.values(snapshot.goals ?? {}).find((x) => slugOf(x.company) === slugOf(name)) ?? null;
+    const look = snapshot.branding?.[slugOf(name)];
+    const emblem = emblemOf(name, look?.emblem);
     const shippedTotal = wings.reduce((n, w) => n + shippedOf(w.project), 0);
     return {
-      name, index, wings, goal, shippedTotal, prosperity: computeProsperity(shippedTotal, goal, wings),
+      name, index, wings, emblem, atrium: atriumOf(emblem, look?.atrium), goal, shippedTotal, prosperity: computeProsperity(shippedTotal, goal, wings),
       agents: wings.flatMap((w) => w.agents),
       gates: wings.flatMap((w) => w.gates.map((task) => ({ task, project: w.name }))),
       approvals: allApprovals.filter((a) => (a.project && projSet.has(a.project)) || a.company?.toLowerCase() === name.toLowerCase()),

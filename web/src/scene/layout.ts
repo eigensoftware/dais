@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Company, CompanyGroup } from '../model/company';
+import type { AtriumTheme, EmblemKind } from '../model/emblem';
 
 /**
  * The floorplan. Angle 0 points along +z and grows toward +x, so a group with `rotation.y = theta`
@@ -31,6 +32,14 @@ export const GM_BYPASS_PAD = 0.24;
 /** Minimum walk-corridor clearances (center-to-segment) around atrium furniture. */
 export const HUDDLE_CLEAR = 1.55;
 export const PLANTER_CLEAR = 1.0;
+/** Half of the space that a walking person takes. */
+export const WALKER = 0.28;
+/** From the middle of a walkway to the two low posts beside its outer end, and the largest radius of a post. */
+export const POST_OUT = 0.72;
+export const POST_RADIUS = 0.15;
+/** Floor that one huddle pod takes, and the limits for the piece in a planter wedge. */
+export const HUDDLE_RADIUS = 1.22;
+export const FEATURE_RADIUS = { min: PLANTER_CLEAR - WALKER, max: 1.35 };
 /** Extra characters that one role can have at work at the same time. */
 export const OVERFLOW = 2;
 export const PAD_RADIUS = 1.35;
@@ -102,6 +111,8 @@ export interface WingLayout {
   center: THREE.Vector3;
   /** True for a GM command island seated in the inner courtyard instead of an outer perimeter bay. */
   courtyard?: boolean;
+  /** Look of the courtyard around that island. */
+  atriumTheme?: AtriumTheme;
   /** Obstacle-free waypoints from the front of the wing to its walkway ring. */
   toRing: THREE.Vector3[];
 }
@@ -111,6 +122,8 @@ export interface AtriumPod {
   r: number;
   kind: 'huddle' | 'planter';
   spots: Spot[];
+  /** Radius of the floor that no path and no neighbour uses. */
+  room: number;
 }
 
 export interface AtriumLayout {
@@ -120,11 +133,15 @@ export interface AtriumLayout {
   walkways: { theta: number; fromR: number; toR: number }[];
   /** Low huddle seating pods and architectural planters placed in clear courtyard wedges. */
   pods: AtriumPod[];
+  /** Pairs of low posts beside the walkways, where both of them leave every path free. */
+  posts: { theta: number; r: number; x: number }[];
 }
 
 export interface DeckLayout {
   company: string;
   index: number;
+  emblem: EmblemKind;
+  atriumTheme: AtriumTheme;
   origin: THREE.Vector3;
   /** Direction from the hub to this deck. */
   theta: number;
@@ -163,7 +180,7 @@ export function toWorld(theta: number, x: number, z: number, y = 0): THREE.Vecto
 }
 
 export function layoutKey(c: Company): string {
-  return c.companies.map((g) => `${g.name}=${g.wings.map((w) => `${w.name}:${w.kind}:${w.agents.map((a) => a.role).join(',')}`).join('|')}`).join('||');
+  return c.companies.map((g) => `${g.name}:${g.emblem}:${g.atrium}=${g.wings.map((w) => `${w.name}:${w.kind}:${w.agents.map((a) => a.role).join(',')}`).join('|')}`).join('||');
 }
 
 const wrapAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -259,6 +276,7 @@ function placeWings(g: CompanyGroup, o: { ring: Ring; free: number; floor: numbe
       stations,
       center: polar(gmTheta, (gmInner + gmOuter) / 2).add(origin),
       courtyard: true,
+      atriumTheme: g.atrium,
       toRing,
     };
     minFloor = Math.max(o.floor, gmOuter + 0.85);
@@ -450,7 +468,7 @@ function buildAtrium(o: {
     if (!isHuddle) {
       if (planters >= 4) return;
       planters++;
-      pods.push({ theta: a, r: podR, kind: 'planter', spots: [] });
+      pods.push({ theta: a, r: podR, kind: 'planter', spots: [], room: 0 });
       return;
     }
     const spots: Spot[] = ([-1, 1] as const).map((side) => ({
@@ -464,7 +482,7 @@ function buildAtrium(o: {
         polar(a, ring.r).add(ring.origin),
       ],
     }));
-    pods.push({ theta: a, r: podR, kind: 'huddle', spots });
+    pods.push({ theta: a, r: podR, kind: 'huddle', spots, room: HUDDLE_RADIUS });
   });
 
   // If all wide wedges went to huddle pods (e.g. 5 outer bays + GM), add 1-2 low architectural planters in secondary wedges.
@@ -491,11 +509,36 @@ function buildAtrium(o: {
       if (planters >= 2) break;
       if (!planterClear(a)) continue;
       planters++;
-      pods.push({ theta: a, r: podR, kind: 'planter', spots: [] });
+      pods.push({ theta: a, r: podR, kind: 'planter', spots: [], room: 0 });
     }
   }
 
-  return { ringR, walkways, pods };
+  // The seats of a huddle have paths too.
+  for (const p of pods) for (const s of p.spots) corridors.push([toLocal(s.pos), ...s.exit.map(toLocal)]);
+  const walkRoom = (q: THREE.Vector3) => {
+    let best = Infinity;
+    for (const pts of corridors) for (let i = 0; i < pts.length - 1; i++) {
+      best = Math.min(best, distPointToSeg2D(q.x, q.z, pts[i].x, pts[i].z, pts[i + 1].x, pts[i + 1].z));
+    }
+    return best - WALKER;
+  };
+  for (const p of pods) {
+    if (p.kind !== 'planter') continue;
+    const at = polar(p.theta, p.r);
+    const others = pods.filter((x) => x !== p).map((x) => at.distanceTo(polar(x.theta, x.r)) - (x.kind === 'huddle' ? HUDDLE_RADIUS : FEATURE_RADIUS.max) - 0.15);
+    p.room = Math.max(FEATURE_RADIUS.min, Math.min(FEATURE_RADIUS.max, walkRoom(at), inner - p.r - 0.3, p.r - ring.r - 0.75, ...others));
+  }
+  const posts = outerWings.flatMap(({ theta }) => {
+    const r = inner - 0.34;
+    const pair = [-1, 1].map((s) => ({ theta, r, x: s * POST_OUT }));
+    const free = pair.every((p) => {
+      const at = toWorld(theta, p.x, r);
+      return walkRoom(at) >= POST_RADIUS && pods.every((q) => at.distanceTo(polar(q.theta, q.r)) >= q.room + POST_RADIUS);
+    });
+    return free ? pair : [];
+  });
+
+  return { ringR, walkways, pods, posts };
 }
 
 function mainLounge(ring: Ring, outer: number): Layout['lounge'] {
@@ -547,7 +590,7 @@ function singleLayout(c: Company, platform: number): Layout {
     : null;
   return {
     key: layoutKey(c), campus: false, wings, hubY: 0, hubRing, lounge, radius, pads,
-    decks: g ? [{ company: g.name, index: 0, origin: hubRing.origin, theta: Math.PI, radius, inner, outer, ring: hubRing, wings, gm, atrium, lounge, free: [] }] : [],
+    decks: g ? [{ company: g.name, index: 0, emblem: g.emblem, atriumTheme: g.atrium, origin: hubRing.origin, theta: Math.PI, radius, inner, outer, ring: hubRing, wings, gm, atrium, lounge, free: [] }] : [],
   };
 }
 
@@ -614,7 +657,7 @@ function campusLayout(c: Company, platform: number): Layout {
     ];
     const atrium = buildAtrium({ ring, inner, inward, wings, gm, loungeTheta: lt, loungeSpots, free });
     return {
-      company: g.name, index: g.index, origin, theta, radius: size[i], inner, outer, ring, wings, gm, atrium, free,
+      company: g.name, index: g.index, emblem: g.emblem, atriumTheme: g.atrium, origin, theta, radius: size[i], inner, outer, ring, wings, gm, atrium, free,
       lounge: { theta: lt, spots: loungeSpots },
     };
   });
