@@ -453,6 +453,89 @@ def recent_feed(conn, root=HOME, limit=30, company=None, project=None):
 
 
 # --------------------------------------------------------------------------- #
+# shipped work — what reached a positive end state
+# --------------------------------------------------------------------------- #
+_NEGATIVE_END_STATES = frozenset({"cancelled", "canceled", "rejected", "abandoned", "wont_do"})
+
+
+def _board_projects(conn, root):
+    """(active, archived) sorted project names: every project.yaml on disk + every project with tasks."""
+    pdir = os.path.join(root, "projects")
+    on_disk = (
+        [d for d in os.listdir(pdir) if os.path.exists(os.path.join(pdir, d, "project.yaml"))]
+        if os.path.isdir(pdir)
+        else []
+    )
+    tasked = [r["project"] for r in conn.execute("SELECT DISTINCT project FROM tasks")]
+    names = sorted(set(on_disk) | set(tasked))
+    archived = [n for n in names if project_archived(root, n)]
+    return [n for n in names if n not in archived], archived
+
+
+def _shipped_states(machine):
+    """The end states of `machine` that mean "delivered", not "dropped"."""
+    if not machine:
+        return {"done"}
+    ends = set(MC.bands(machine).get("ARCHIVE", []))
+    ends |= {s for s, meta in machine.get("states", {}).items() if meta.get("terminal")}
+    return {s for s in ends if s.lower() not in _NEGATIVE_END_STATES}
+
+
+def _company_label(root, project):
+    return project_company(root, project) or workspace_name(root) or "HQ"
+
+
+def shipped_counts(conn, root):
+    """{project: number of shipped tasks} for every active project (0 included)."""
+    by_project = {}
+    for r in conn.execute("SELECT project, status, COUNT(*) AS n FROM tasks GROUP BY project, status"):
+        by_project.setdefault(r["project"], {})[r["status"]] = r["n"]
+    out = {}
+    for name in _board_projects(conn, root)[0]:
+        counts = by_project.get(name, {})
+        out[name] = sum(counts.get(s, 0) for s in _shipped_states(_load_machine(root, name)))
+    return out
+
+
+def shipped_by_company(conn, root, counts=None):
+    """{company name: number of shipped tasks} for every company with an active project (0 included)."""
+    out = {}
+    for name, n in (shipped_counts(conn, root) if counts is None else counts).items():
+        company = _company_label(root, name)
+        out[company] = out.get(company, 0) + n
+    return out
+
+
+def shipped_history(conn, root, limit=500):
+    """The `limit` most recently shipped tasks, oldest first, + the untruncated totals per company.
+    `shipped_at` is the last transition into the task's current state: updated_at moves on any later
+    edit, so it is only the fallback for tasks with no event (pre-0014 db, or set by hand)."""
+    try:
+        limit = max(1, min(int(limit), 1000))
+    except (TypeError, ValueError):
+        limit = 500
+    shipped_at = "t.updated_at"
+    if _has_column(conn, "task_events", "at"):
+        shipped_at = ("COALESCE((SELECT MAX(e.at) FROM task_events e "
+                      "WHERE e.task_id=t.id AND e.to_state=t.status), t.updated_at)")
+    items, totals = [], {}
+    for name in _board_projects(conn, root)[0]:
+        states = sorted(_shipped_states(_load_machine(root, name)))
+        rows = conn.execute(
+            f"SELECT t.id, t.project, t.title, t.status, {shipped_at} AS shipped_at FROM tasks t "
+            "WHERE t.project=? AND t.status IN (%s)" % ",".join("?" * len(states)),
+            (name, *states),
+        ).fetchall()
+        if not rows:
+            continue
+        company = _company_label(root, name)
+        totals[company] = totals.get(company, 0) + len(rows)
+        items += [{**dict(r), "company": company} for r in rows]
+    items.sort(key=lambda it: (it["shipped_at"] or "", it["id"]))
+    return {"items": items[-limit:], "totals": totals}
+
+
+# --------------------------------------------------------------------------- #
 # snapshot — one coherent read of the whole workspace
 # --------------------------------------------------------------------------- #
 _PRIO = (
@@ -514,16 +597,7 @@ def load_snapshot(conn, root=HOME, now=None, recent=8, now_local=None):
     ]
     r_extra = ("," + ",".join(opt_r)) if opt_r else ""
 
-    pdir = os.path.join(root, "projects")
-    on_disk = (
-        [d for d in os.listdir(pdir) if os.path.exists(os.path.join(pdir, d, "project.yaml"))]
-        if os.path.isdir(pdir)
-        else []
-    )
-    tasked = [r["project"] for r in conn.execute("SELECT DISTINCT project FROM tasks")]
-    names = sorted(set(on_disk) | set(tasked))
-    archived = [n for n in names if project_archived(root, n)]
-    names = [n for n in names if n not in archived]
+    names, archived = _board_projects(conn, root)
 
     for name in names:
         rows = conn.execute(

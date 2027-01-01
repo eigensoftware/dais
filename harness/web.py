@@ -16,11 +16,16 @@ Routes (all under /<token>/):
   GET  /api/series?days=14    chart series + stat tiles
   GET  /api/cost?by=&since=   ledger report (text)
   GET  /api/retro?since=      retro analytics (text)
+  GET  /api/shipped?limit=500 shipped tasks oldest first + totals per company
+  GET  /api/milestones        custom + goal + shipped-count milestones, recent celebrations
   GET  /api/settings          workspace knobs, T3 bridge status, resolved role configs
   POST /api/fire              guard-enforced machine transition (direct engine call)
   POST /api/task              update task metadata
   POST /api/task/add          create a new task
   POST /api/loop              pause | resume | tick
+  POST /api/milestones        create a custom numeric milestone
+  POST /api/milestones/delete delete a custom milestone by id
+  POST /api/milestones/ack    record a celebration once (idempotent)
 """
 import dataclasses
 import json
@@ -28,6 +33,7 @@ import mimetypes
 import os
 import re
 import secrets
+import sqlite3
 import sys
 import threading
 import time
@@ -44,6 +50,7 @@ import brief
 import cost as costmod
 import dashboard as d
 import machine as MC
+import milestones as MS
 import retro as retromod
 import router
 import scheduler as SC
@@ -111,6 +118,7 @@ def snapshot_json(root):
     env_id = t3.get("environment_id") or ""
     pending_map = T3U.pending_approvals()
     pending_approvals = []
+    shipped = B.shipped_counts(conn, root)
     projects = []
     for p in snap.projects:
         m = p.machine or {}
@@ -145,6 +153,7 @@ def snapshot_json(root):
             rd = dataclasses.asdict(r)
             rd["thread_link"] = _normalize_t3_url(rd.get("thread_link"), rd.get("thread_id"), env_id)
             recent_runs.append(rd)
+        qh = router.quiet_hours_for(root, p.name)
         projects.append({
             "name": p.name,
             "company": comp_name,
@@ -167,6 +176,9 @@ def snapshot_json(root):
             "yolo": p.yolo,
             "metrics": p.metrics,
             "stats_today": p.stats_today,
+            "shipped_total": shipped.get(p.name, 0),
+            "quiet_hours": qh or None,
+            "in_quiet_hours": bool(qh and router.in_quiet_hours(qh, router._now_hour())),
         })
     running_ids = {(r["project"], r["task"]) for r in d.running_threads(snap, root=root) if r.get("task")}
     state, interval, par = d.watch_state(root)
@@ -182,6 +194,11 @@ def snapshot_json(root):
                 goals[c["slug"]] = {"company": c["name"], "slug": c["slug"], "error": str(ex)}
     except Exception:
         goals = {}
+    try:
+        milestones = MS.evaluate_milestones(
+            conn, root, goals=goals, shipped_by_company=B.shipped_by_company(conn, root, counts=shipped))
+    except Exception:
+        milestones = {"items": [], "recent_celebrations": []}
     return {
         "ts": snap.ts,
         "workspace": snap.workspace,
@@ -190,6 +207,7 @@ def snapshot_json(root):
         "t3_connected": bool(t3.get("webhook_url")),
         "projects": projects,
         "goals": goals,
+        "milestones": milestones,
         "recent_runs": [
             {**dataclasses.asdict(r), "thread_link": _normalize_t3_url(r.thread_link, r.thread_id, env_id)}
             for r in snap.recent_runs
@@ -549,6 +567,27 @@ def metrics_set(root, body):
         return 400, {"error": str(ex)}
 
 
+def _milestone_write(write, *args):
+    try:
+        return write(*args)
+    except Exception as ex:
+        if isinstance(ex, sqlite3.OperationalError) and "no such table" in str(ex):
+            return 409, {"error": "milestones need a schema upgrade — run 'dais migrate' first"}
+        return 400, {"error": str(ex)}
+
+
+def milestone_add(root, body):
+    return _milestone_write(MS.add_milestone, _conn(root), root, body)
+
+
+def milestone_delete(root, body):
+    return _milestone_write(MS.delete_milestone, _conn(root), body.get("id"))
+
+
+def milestone_ack(root, body):
+    return _milestone_write(MS.ack_milestone, _conn(root), body)
+
+
 _LOOP_LOCK = threading.Lock()
 _LOOP_CTRL = {}  # root -> {"stop": Event, "thread": Thread, "interval": int}
 
@@ -754,6 +793,10 @@ def make_server(root, host, port, token=None):
                         return self._send(200, GL.diagnose(_conn(root), root, parts[2]))
                     except ValueError as ex:
                         return self._send(404, {"error": str(ex)})
+                if path == "/api/shipped":
+                    return self._send(200, B.shipped_history(_conn(root), root, limit=qs.get("limit", ["500"])[0]))
+                if path == "/api/milestones":
+                    return self._send(200, MS.evaluate_milestones(_conn(root), root))
                 if path == "/api/series":
                     dd = qs.get("days", ["14"])[0]
                     return self._send(200, series_json(root, int(dd) if dd.isdigit() else 14))
@@ -808,6 +851,9 @@ def make_server(root, host, port, token=None):
                 "/api/task/chat": task_chat,
                 "/api/metrics": metrics_set,
                 "/api/loop": loop,
+                "/api/milestones": milestone_add,
+                "/api/milestones/delete": milestone_delete,
+                "/api/milestones/ack": milestone_ack,
             }
             fn = routes.get(path)
             if not fn:
