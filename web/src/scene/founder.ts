@@ -43,6 +43,8 @@ interface FaceRig {
   browL: THREE.Group;
   browR: THREE.Group;
   mouthGeo: THREE.BufferGeometry;
+  mouthCavityGeo: THREE.BufferGeometry;
+  mouthTeethGeo: THREE.BufferGeometry;
   mouthCavity: THREE.Mesh;
   mouthTeeth: THREE.Mesh;
 }
@@ -384,10 +386,12 @@ export class Founder extends Character {
       }
     }
 
-    // Metallic gold edge piping on the imperial sash.
-    for (const s of [-1, 1]) {
-      b.box('metal', bright, 0.009, 0.515, 0.014, { x: 0.01 + s * 0.032, y: 0.255, z: 0.162, rz: -0.58, rx: -0.05 }, 0.003);
-    }
+    // Metallic gold edge piping aligned flush along both sides of the imperial sash.
+    b.at({ x: 0.01, y: 0.255, z: 0.154, rz: -0.58, rx: -0.05 }, () => {
+      for (const s of [-1, 1]) {
+        b.box('metal', bright, 0.009, 0.515, 0.014, { x: s * 0.031, z: 0.008 }, 0.003);
+      }
+    });
 
     // Sculpted metallic gold waist belt & octagonal sovereign buckle.
     b.torus('metal', gold, 0.194, 0.014, { y: 0.018, rx: Math.PI / 2, sy: 0.87 }, Math.PI * 2, 40);
@@ -439,8 +443,14 @@ export class Founder extends Character {
     const b = new Batch();
     // Main beveled circlet band + beaded upper and lower gold rims.
     const R = 0.238;
-    const bandPts = [[R - 0.006, -0.02], [R + 0.004, -0.02], [R + 0.006, 0.022], [R - 0.005, 0.022]].map(([x, y]) => new THREE.Vector2(x, y));
-    b.add(new THREE.LatheGeometry(bandPts, 40), 'metal', gold, { sz: 0.97 });
+    const bandPts = [
+      [R - 0.006, -0.022],
+      [R + 0.004, -0.022],
+      [R + 0.006, 0.024],
+      [R - 0.005, 0.024],
+      [R - 0.006, -0.022],
+    ].map(([x, y]) => new THREE.Vector2(x, y));
+    b.add(new THREE.LatheGeometry(bandPts, 40, Math.PI / 40, Math.PI * 2), 'metal', gold, { sz: 0.97 });
     b.torus('metal', bright, R + 0.004, 0.0075, { y: -0.02, rx: Math.PI / 2, sy: 0.97 }, Math.PI * 2, 40);
     b.torus('metal', bright, R + 0.005, 0.0075, { y: 0.022, rx: Math.PI / 2, sy: 0.97 }, Math.PI * 2, 40);
 
@@ -478,17 +488,18 @@ export class Founder extends Character {
       b.box('metal', gold, 0.068, 0.01, 0.012, { x: 0.064 * k, y: 0.036, z: 0.224, ry: 0.28 * k, rz: -0.24 * k }, 0.003);
       b.box('metal', gold, 0.064, 0.009, 0.011, { x: 0.172 * k, y: 0.032, z: 0.158, ry: 0.78 * k, rz: -0.2 * k }, 0.003);
     }
-    b.torus('metal', bright, 0.028, 0.006, { x: 0, y: 0.048, z: 0.236 }, Math.PI * 2, 16);
+    b.torus('metal', bright, 0.025, 0.0055, { x: 0, y: 0.05, z: 0.256 }, Math.PI * 2, 16);
 
     const mesh = new THREE.Mesh([...b.geometries().values()][0], kit.mats.metal);
+    mesh.name = 'sovereign-crown-band';
     mesh.castShadow = mesh.receiveShadow = true;
     crown.add(mesh);
 
-    // Central luminous sovereign crown diamond.
+    // Central luminous sovereign crown diamond mounted proud of the front spire bezel.
     const jewel = new THREE.Mesh(new THREE.OctahedronGeometry(0.026), this.gemMat);
     jewel.name = 'sovereign-crown-jewel';
     jewel.scale.set(0.85, 1.15, 0.52);
-    jewel.position.set(0, 0.05, 0.242);
+    jewel.position.set(0, 0.05, 0.264);
     crown.add(jewel);
 
     this.joints.head.add(crown);
@@ -792,58 +803,74 @@ export class Founder extends Character {
     const browL = buildBrow(1);
     const browR = buildBrow(-1);
 
-    // Expressive deforming mouth: upper and lower lip ribbons in one geometry that part cleanly when speaking.
-    const lipVerts = (MOUTH_SEGS + 1) * 2;
-    const vertCount = lipVerts * 2;
-    const mPos = new Float32Array(vertCount * 3);
-    const mCol = new Float32Array(vertCount * 3);
-    const mUv = new Float32Array(vertCount * 2);
-    const lipColor = new THREE.Color('#7a3129');
-    for (let i = 0; i < vertCount; i++) {
-      mCol[i * 3] = lipColor.r;
-      mCol[i * 3 + 1] = lipColor.g;
-      mCol[i * 3 + 2] = lipColor.b;
-      mUv[i * 2] = Math.floor((i % lipVerts) / 2) / MOUTH_SEGS;
-      mUv[i * 2 + 1] = i % 2;
-    }
-    const mIdx: number[] = [];
-    for (const base of [0, lipVerts]) {
-      for (let i = 0; i < MOUTH_SEGS; i++) {
-        const a = base + i * 2;
-        const b = a + 1;
-        const c = a + 2;
-        const d = a + 3;
-        mIdx.push(a, b, c, c, b, d);
+    // Expressive deforming mouth ribbons (front lips + layered speaking interior & teeth tucked cleanly inside the lip gap).
+    const makeRibbonGeo = (segs: number, hex: string, stripCount = 1) => {
+      const stripVerts = (segs + 1) * 2;
+      const vertCount = stripVerts * stripCount;
+      const pos = new Float32Array(vertCount * 3);
+      const col = new Float32Array(vertCount * 3);
+      const uv = new Float32Array(vertCount * 2);
+      const c = new THREE.Color(hex);
+      for (let i = 0; i < vertCount; i++) {
+        col[i * 3] = c.r;
+        col[i * 3 + 1] = c.g;
+        col[i * 3 + 2] = c.b;
+        uv[i * 2] = Math.floor((i % stripVerts) / 2) / segs;
+        uv[i * 2 + 1] = i % 2;
       }
-    }
-    const mouthGeo = new THREE.BufferGeometry();
-    mouthGeo.setAttribute('position', new THREE.BufferAttribute(mPos, 3));
-    mouthGeo.setAttribute('color', new THREE.BufferAttribute(mCol, 3));
-    mouthGeo.setAttribute('uv', new THREE.BufferAttribute(mUv, 2));
-    mouthGeo.setIndex(mIdx);
+      const idx: number[] = [];
+      for (let s = 0; s < stripCount; s++) {
+        const base = s * stripVerts;
+        for (let i = 0; i < segs; i++) {
+          const a = base + i * 2;
+          idx.push(a, a + 1, a + 2, a + 2, a + 1, a + 3);
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+      geo.setIndex(idx);
+      return geo;
+    };
 
+    const mouthGeo = makeRibbonGeo(MOUTH_SEGS, '#7a3129', 2);
     const mouthMesh = new THREE.Mesh(mouthGeo, this.material);
     mouthMesh.name = 'sovereign-mouth';
     group.add(mouthMesh);
 
-    // Speaking / proclaiming mouth interior & subtle warm teeth glint revealed between parted lips.
-    const cavBatch = new Batch().ball(S, '#3b1416', 0.036, { sx: 1.0, sy: 0.45, sz: 0.22 }, 12);
-    const mouthCavity = new THREE.Mesh([...cavBatch.geometries().values()][0], this.material);
-    mouthCavity.position.set(0, HEAD_Y - 0.068, 0.2055);
+    const mouthCavityGeo = makeRibbonGeo(MOUTH_SEGS, '#3b1416', 1);
+    const mouthCavity = new THREE.Mesh(mouthCavityGeo, this.material);
+    mouthCavity.name = 'sovereign-mouth-cavity';
     mouthCavity.visible = false;
     group.add(mouthCavity);
 
-    const teethBatch = new Batch().box(S, '#fbf6ec', 0.042, 0.0085, 0.008, {}, 0.003);
-    const mouthTeeth = new THREE.Mesh([...teethBatch.geometries().values()][0], this.material);
-    mouthTeeth.position.set(0, HEAD_Y - 0.063, 0.2072);
+    const mouthTeethGeo = makeRibbonGeo(MOUTH_SEGS, '#fbf6ec', 1);
+    const mouthTeeth = new THREE.Mesh(mouthTeethGeo, this.material);
+    mouthTeeth.name = 'sovereign-mouth-teeth';
     mouthTeeth.visible = false;
     group.add(mouthTeeth);
 
     this.joints.head.add(group);
-    return { group, irisL: leftEye.iris, irisR: rightEye.iris, lidL: leftEye.lid, lidR: rightEye.lid, lowerLidL: leftEye.lowerLid, lowerLidR: rightEye.lowerLid, browL, browR, mouthGeo, mouthCavity, mouthTeeth };
+    return {
+      group,
+      irisL: leftEye.iris,
+      irisR: rightEye.iris,
+      lidL: leftEye.lid,
+      lidR: rightEye.lid,
+      lowerLidL: leftEye.lowerLid,
+      lowerLidR: rightEye.lowerLid,
+      browL,
+      browR,
+      mouthGeo,
+      mouthCavityGeo,
+      mouthTeethGeo,
+      mouthCavity,
+      mouthTeeth,
+    };
   }
 
-  /** Update upper/lower lip ribbon curvature and speaking openness in-place. */
+  /** Update upper/lower lip ribbon curvature and layered speaking cavity/teeth strictly inside the parted-lip gap. */
   private updateMouth(smile: number, open: number): void {
     const pos = this.face.mouthGeo.attributes.position as THREE.BufferAttribute;
     const arr = pos.array as Float32Array;
@@ -855,7 +882,7 @@ export class Founder extends Character {
       const u = (i / MOUTH_SEGS) * 2 - 1;
       const arch = 1 - u * u;
       const x = u * halfWidth;
-      const z = 0.2095 - 0.0065 * u * u;
+      const z = 0.2095 - 0.0055 * u * u;
       const curve = (u * u - 0.45) * smile * 0.022;
       const gap = arch * open * 0.017;
       const lipThick = 0.0044 * (0.45 + 0.55 * arch);
@@ -875,15 +902,56 @@ export class Founder extends Character {
     }
     pos.needsUpdate = true;
     this.face.mouthGeo.computeVertexNormals();
+    this.face.mouthGeo.computeBoundingSphere();
 
     const showOpen = open > 0.06;
+    const showTeeth = showOpen && smile > 0.15;
     this.face.mouthCavity.visible = showOpen;
-    this.face.mouthTeeth.visible = showOpen && smile > 0.15;
+    this.face.mouthTeeth.visible = showTeeth;
+
     if (showOpen) {
-      this.face.mouthCavity.scale.set(0.68 + open * 0.32, 0.25 + open * 0.9, 1);
-      this.face.mouthCavity.position.y = baseY - 0.45 * smile * 0.022 - open * 0.003;
-      this.face.mouthTeeth.position.y = baseY - 0.45 * smile * 0.022 + open * 0.003;
-      this.face.mouthTeeth.scale.set(0.76 + Math.max(0, smile) * 0.2, Math.min(1, open * 1.15), 1);
+      // Dark mouth cavity recessed strictly between head contour (~0.2045) and teeth/lips (0.2080 / 0.2095),
+      // vertically clamped strictly inside the parted-lip gap [lTop, uBot].
+      const cPos = this.face.mouthCavityGeo.attributes.position as THREE.BufferAttribute;
+      const cArr = cPos.array as Float32Array;
+      for (let i = 0; i <= MOUTH_SEGS; i++) {
+        const u = ((i / MOUTH_SEGS) * 2 - 1) * 0.84;
+        const arch = 1 - u * u;
+        const x = u * halfWidth;
+        const z = 0.2065 - 0.0055 * u * u;
+        const curve = (u * u - 0.45) * smile * 0.022;
+        const gap = arch * open * 0.017;
+        const topY = baseY + curve + gap * 0.35 - gap * 0.03;
+        const botY = baseY + curve - gap * 0.65 + gap * 0.03;
+        const k = i * 6;
+        cArr[k] = x; cArr[k + 1] = topY; cArr[k + 2] = z;
+        cArr[k + 3] = x; cArr[k + 4] = botY; cArr[k + 5] = z;
+      }
+      cPos.needsUpdate = true;
+      this.face.mouthCavityGeo.computeVertexNormals();
+      this.face.mouthCavityGeo.computeBoundingSphere();
+    }
+
+    if (showTeeth) {
+      // Subtle upper teeth glint strictly between mouthCavity (0.2065) and sovereign-mouth (0.2095).
+      const tPos = this.face.mouthTeethGeo.attributes.position as THREE.BufferAttribute;
+      const tArr = tPos.array as Float32Array;
+      for (let i = 0; i <= MOUTH_SEGS; i++) {
+        const u = ((i / MOUTH_SEGS) * 2 - 1) * 0.56;
+        const arch = 1 - u * u;
+        const x = u * halfWidth;
+        const z = 0.208 - 0.0055 * u * u;
+        const curve = (u * u - 0.45) * smile * 0.022;
+        const gap = arch * open * 0.017;
+        const topY = baseY + curve + gap * 0.35 - gap * 0.06;
+        const botY = topY - Math.min(0.0042, gap * 0.42);
+        const k = i * 6;
+        tArr[k] = x; tArr[k + 1] = topY; tArr[k + 2] = z;
+        tArr[k + 3] = x; tArr[k + 4] = botY; tArr[k + 5] = z;
+      }
+      tPos.needsUpdate = true;
+      this.face.mouthTeethGeo.computeVertexNormals();
+      this.face.mouthTeethGeo.computeBoundingSphere();
     }
   }
 

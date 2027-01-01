@@ -437,9 +437,16 @@ export class Character {
       case 'swept':
         // Full on top and swept to one side, with one light streak.
         cap(1.44, -0.44, 0.247); curtain(1.42, 1.2, 0.246);
-        h.ball(S, color, 0.15, { x: -0.045, y: cy + 0.185, z: 0.075, sx: 1.25, sy: 0.62, rz: 0.2, rx: -0.12 }, 20);
-        h.ball(S, color, 0.115, { x: 0.105, y: cy + 0.19, z: 0.06, sx: 1.05, sy: 0.6, rz: -0.38 }, 18);
-        h.ball(S, '#e9dcc2', 0.09, { x: 0.02, y: cy + 0.235, z: 0.1, sx: 0.34, sy: 0.6, sz: 1.35, rz: 0.12, rx: -0.12 }, 14);
+        if (look.top === 'founder') {
+          // Crowned coif: swept volume & light streak sculpted cleanly inside the sovereign crown circlet.
+          h.ball(S, color, 0.132, { x: -0.028, y: cy + 0.172, z: 0.015, sx: 1.12, sy: 0.56, rz: 0.16, rx: -0.14 }, 20);
+          h.ball(S, color, 0.102, { x: 0.072, y: cy + 0.176, z: 0.01, sx: 0.96, sy: 0.54, rz: -0.32 }, 18);
+          h.ball(S, '#e9dcc2', 0.076, { x: 0.015, y: cy + 0.212, z: 0.022, sx: 0.34, sy: 0.55, sz: 1.18, rz: 0.1, rx: -0.16 }, 14);
+        } else {
+          h.ball(S, color, 0.15, { x: -0.045, y: cy + 0.185, z: 0.075, sx: 1.25, sy: 0.62, rz: 0.2, rx: -0.12 }, 20);
+          h.ball(S, color, 0.115, { x: 0.105, y: cy + 0.19, z: 0.06, sx: 1.05, sy: 0.6, rz: -0.38 }, 18);
+          h.ball(S, '#e9dcc2', 0.09, { x: 0.02, y: cy + 0.235, z: 0.1, sx: 0.34, sy: 0.6, sz: 1.35, rz: 0.12, rx: -0.12 }, 14);
+        }
         break;
       case 'short': cap(1.42, -0.42); curtain(1.35, 1.25, 0.24); break;
       case 'part':

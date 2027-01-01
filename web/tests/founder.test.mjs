@@ -79,6 +79,7 @@ describe('upgraded Founder 3D avatar', () => {
         'sovereign-cuff-L',
         'sovereign-cuff-R',
         'sovereign-crown',
+        'sovereign-crown-band',
         'sovereign-crown-jewel',
         'sovereign-sceptre',
         'sovereign-sceptre-orb',
@@ -86,6 +87,8 @@ describe('upgraded Founder 3D avatar', () => {
         'sovereign-cape-lining',
         'sovereign-face',
         'sovereign-mouth',
+        'sovereign-mouth-cavity',
+        'sovereign-mouth-teeth',
       ];
       for (const name of expected) {
         const obj = founder.group.getObjectByName(name);
@@ -221,4 +224,136 @@ describe('upgraded Founder 3D avatar', () => {
 
     founder.dispose();
   });
+
+  for (const theme of ['obsidian', 'loft']) {
+    it(`keeps speaking mouth layers cleanly ordered (lips > teeth > cavity > head) via raycasting in ${theme}`, () => {
+      const { founder } = makeFounder(theme);
+      const head = founder.joints.head;
+      const mouth = founder.group.getObjectByName('sovereign-mouth');
+      const cavity = founder.group.getObjectByName('sovereign-mouth-cavity');
+      const teeth = founder.group.getObjectByName('sovereign-mouth-teeth');
+      const rc = new THREE.Raycaster();
+      const invHead = new THREE.Matrix4();
+
+      let speakingFrames = 0;
+      let teethVisibleFrames = 0;
+      let t = 0;
+
+      for (const kind of ['approved', 'returned', 'greenlit']) {
+        founder.decide(kind, new THREE.Vector3(0, 0.51, 3), false);
+        for (let frame = 0; frame < 180; frame++) {
+          t += 1 / 60;
+          founder.tick(1 / 60, t, false);
+          if (!cavity.visible) continue;
+          speakingFrames += 1;
+
+          founder.group.updateMatrixWorld(true);
+          invHead.copy(head.matrixWorld).invert();
+          const visibleMeshes = [];
+          head.traverse((o) => { if (o instanceof THREE.Mesh && o.visible) visibleMeshes.push(o); });
+
+          const mPos = mouth.geometry.attributes.position;
+          const uTop = mPos.getY(12);
+          const uBot = mPos.getY(13);
+          const lTop = mPos.getY(38);
+          const lBot = mPos.getY(39);
+          const gap = uBot - lTop;
+          assert.ok(gap > 0, `expected positive lip gap while speaking (${kind} frame ${frame})`);
+
+          // Cavity & teeth vertices must stay strictly inside the parted-lip gap vertically and behind lips in Z.
+          const cPos = cavity.geometry.attributes.position;
+          assert.ok(cPos.getY(12) < uBot && cPos.getY(13) > lTop, `cavity exceeded lip gap (${kind} frame ${frame})`);
+          assert.ok(cPos.getZ(12) < mPos.getZ(12) - 0.002, `cavity Z not recessed behind lips (${kind} frame ${frame})`);
+          if (teeth.visible) {
+            const tPos = teeth.geometry.attributes.position;
+            assert.ok(tPos.getY(12) < uBot && tPos.getY(13) > lTop, `teeth exceeded lip gap (${kind} frame ${frame})`);
+            assert.ok(tPos.getZ(12) < mPos.getZ(12) - 0.001 && tPos.getZ(12) > cPos.getZ(12) + 0.001, `teeth Z not between cavity and lips (${kind} frame ${frame})`);
+          }
+
+          const castAt = (y) => {
+            const wOrig = new THREE.Vector3(0, y, 0.5).applyMatrix4(head.matrixWorld);
+            const wTarg = new THREE.Vector3(0, y, 0).applyMatrix4(head.matrixWorld);
+            rc.set(wOrig, wTarg.sub(wOrig).normalize());
+            return rc.intersectObjects(visibleMeshes, false);
+          };
+
+          // Upper lip and lower lip must always be the frontmost hit.
+          const upperHits = castAt((uTop + uBot) * 0.5);
+          assert.equal(upperHits[0]?.object, mouth, `upper lip occluded by ${upperHits[0]?.object?.name || 'head'} (${theme} ${kind} frame ${frame})`);
+          const lowerHits = castAt((lTop + lBot) * 0.5);
+          assert.equal(lowerHits[0]?.object, mouth, `lower lip occluded by ${lowerHits[0]?.object?.name || 'head'} (${theme} ${kind} frame ${frame})`);
+
+          // Upper gap hits teeth (when smiling) in front of cavity; lower gap hits cavity in front of head.
+          const upperGapHits = castAt(uBot - gap * 0.25);
+          if (teeth.visible) {
+            teethVisibleFrames += 1;
+            assert.equal(upperGapHits[0]?.object, teeth, `teeth occluded by ${upperGapHits[0]?.object?.name || 'head'} (${theme} ${kind} frame ${frame})`);
+            const cavIdx = upperGapHits.findIndex((h) => h.object === cavity);
+            assert.ok(cavIdx > 0, `expected cavity behind teeth (${theme} ${kind} frame ${frame})`);
+          } else {
+            assert.equal(upperGapHits[0]?.object, cavity, `upper gap cavity occluded by ${upperGapHits[0]?.object?.name || 'head'} (${theme} ${kind} frame ${frame})`);
+          }
+
+          const lowerGapHits = castAt(lTop + gap * 0.25);
+          assert.equal(lowerGapHits[0]?.object, cavity, `lower gap cavity occluded by ${lowerGapHits[0]?.object?.name || 'head'} (${theme} ${kind} frame ${frame})`);
+          const zCav = lowerGapHits[0].point.clone().applyMatrix4(invHead).z;
+          assert.ok(zCav > 0.205 && zCav < 0.208, `unexpected cavity head-local Z ${zCav}`);
+        }
+      }
+
+      assert.ok(speakingFrames > 100, `expected > 100 speaking frames in ${theme}, got ${speakingFrames}`);
+      assert.ok(teethVisibleFrames > 50, `expected > 50 smiling teeth frames in ${theme}, got ${teethVisibleFrames}`);
+      founder.dispose();
+    });
+
+    it(`keeps sovereign crown circlet and central jewel 100% unobstructed from 360° via raycasting in ${theme}`, () => {
+      const { founder } = makeFounder(theme);
+      founder.group.updateMatrixWorld(true);
+      const head = founder.joints.head;
+      const crown = founder.group.getObjectByName('sovereign-crown');
+      const band = founder.group.getObjectByName('sovereign-crown-band');
+      const jewel = founder.group.getObjectByName('sovereign-crown-jewel');
+      const headMeshes = [];
+      head.traverse((o) => { if (o instanceof THREE.Mesh) headMeshes.push(o); });
+      const rc = new THREE.Raycaster();
+
+      // 360° radial sweep across the full height of the gold circlet band (72 angles x 5 heights = 360 rays).
+      for (const cy of [-0.02, -0.015, 0, 0.018, 0.022]) {
+        for (let deg = 0; deg < 360; deg += 5) {
+          const a = (deg * Math.PI) / 180;
+          const wOrig = new THREE.Vector3(Math.sin(a) * 0.65, cy, Math.cos(a) * 0.65).applyMatrix4(crown.matrixWorld);
+          const wTarg = new THREE.Vector3(0, cy, 0).applyMatrix4(crown.matrixWorld);
+          rc.set(wOrig, wTarg.sub(wOrig).normalize());
+          const hits = rc.intersectObjects(headMeshes, false);
+          assert.ok(hits.length > 0, `missed crown at y=${cy}, deg=${deg} in ${theme}`);
+          const first = hits[0].object;
+          assert.ok(
+            first === band || first === jewel,
+            `crown circlet occluded at y=${cy}, deg=${deg} in ${theme} by ${first.name || 'head/hair'}`,
+          );
+        }
+      }
+
+      // Central sovereign crown jewel must be the frontmost hit across both crown-local and head-local front rays.
+      for (const cy of [0.042, 0.05, 0.058]) {
+        for (const deg of [-3, 0, 3]) {
+          const a = (deg * Math.PI) / 180;
+          const wOrig = new THREE.Vector3(Math.sin(a) * 0.65, cy, Math.cos(a) * 0.65).applyMatrix4(crown.matrixWorld);
+          const wTarg = new THREE.Vector3(0, cy, 0).applyMatrix4(crown.matrixWorld);
+          rc.set(wOrig, wTarg.sub(wOrig).normalize());
+          const hits = rc.intersectObjects(headMeshes, false);
+          assert.equal(hits[0]?.object, jewel, `crown jewel occluded at y=${cy}, deg=${deg} in ${theme} by ${hits[0]?.object?.name || 'head/hair'}`);
+        }
+      }
+
+      const jewelWorld = new THREE.Vector3();
+      jewel.getWorldPosition(jewelWorld);
+      const frontOrigin = jewelWorld.clone().add(new THREE.Vector3(0, 0, 0.8).applyQuaternion(head.getWorldQuaternion(new THREE.Quaternion())));
+      rc.set(frontOrigin, jewelWorld.clone().sub(frontOrigin).normalize());
+      const frontHits = rc.intersectObjects(headMeshes, false);
+      assert.equal(frontHits[0]?.object, jewel, `crown jewel occluded from horizontal front in ${theme} by ${frontHits[0]?.object?.name || 'head/hair'}`);
+
+      founder.dispose();
+    });
+  }
 });
