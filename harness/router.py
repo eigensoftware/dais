@@ -812,7 +812,7 @@ def dispatch_set(root, project, role, conn=None):
 # --------------------------------------------------------------------------- #
 # linter (T3-native, repo-optional for non-code departments)
 # --------------------------------------------------------------------------- #
-def _lint_fallback(get, where):
+def _lint_fallback(get, where, resolved_model=None):
     """(errors, warnings) for the fallback_* / failover_at values of one config layer."""
     errors, warnings = [], []
     prov = get("fallback_provider")
@@ -820,10 +820,18 @@ def _lint_fallback(get, where):
         from t3_usage import PROVIDER_LABELS
         if not re.match(r"^[A-Za-z0-9][\w.:-]*$", prov):
             errors.append("%s: invalid fallback_provider '%s'" % (where, prov))
-        elif normalize_provider(prov) not in PROVIDER_LABELS:
-            # T3 allows custom provider instance ids, so an unknown one is not an error.
-            warnings.append("%s: fallback_provider '%s' is not a built-in T3 provider (%s)"
-                            % (where, prov, ", ".join(sorted(PROVIDER_LABELS))))
+        else:
+            norm = normalize_provider(prov)
+            if norm not in PROVIDER_LABELS:
+                # T3 allows custom provider instance ids, so an unknown one is not an error.
+                warnings.append("%s: fallback_provider '%s' is not a built-in T3 provider (%s)"
+                                % (where, prov, ", ".join(sorted(PROVIDER_LABELS))))
+            model = get("fallback_model") if resolved_model is None else resolved_model
+            if norm != DEFAULT_PROVIDER and not model:
+                warnings.append(
+                    "%s: fallback_provider '%s' has no fallback_model — set fallback_model explicitly "
+                    "so failover does not dispatch an empty model" % (where, norm)
+                )
     for key, valid in (("fallback_effort", VALID_EFFORT), ("failover_at", VALID_FAILOVER_AT)):
         v = get(key)
         if v and v.lower() not in valid:
@@ -845,7 +853,11 @@ def lint_project(root, project):
         m = re.search(r"(?m)^playbook:[ \t]*(\S+)", text)
         if m and not _playbook_file(root, project, m.group(1)):
             warnings.append("project.yaml playbook '%s' has no file" % m.group(1))
-        fe, fw = _lint_fallback(lambda k: _yaml_line(text, k), "project.yaml")
+        wstext = _read_text(os.path.join(root, "dais.yaml"))
+        proj_fb = _fallback_setup({}, text, wstext)
+        fe, fw = _lint_fallback(
+            lambda k: _yaml_line(text, k), "project.yaml", resolved_model=proj_fb["fallback_model"]
+        )
         errors += fe
         warnings += fw
         if re.search(r"\bsk-(ant|proj)?-?[A-Za-z0-9_-]{16,}", text):
@@ -875,7 +887,7 @@ def lint_project(root, project):
         if s["playbook"] and not s["playbook_file"]:
             warnings.append("role '%s': playbook '%s' has no file" % (r["name"], s["playbook"]))
         fm = frontmatter(persona)
-        fe, fw = _lint_fallback(lambda k: fm.get(k) or "", "role '%s'" % r["name"])
+        fe, fw = _lint_fallback(lambda k: fm.get(k) or "", "role '%s'" % r["name"], resolved_model=s["fallback_model"])
         errors += fe
         warnings += fw
         if fm.get("fallback_provider") and s["fallback_provider"] == s["provider"]:
