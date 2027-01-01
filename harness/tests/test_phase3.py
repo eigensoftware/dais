@@ -50,8 +50,17 @@ class Sandbox(unittest.TestCase):
         self.addCleanup(shutil.rmtree, base, ignore_errors=True)
         self.root = os.path.join(base, "ws")
         shutil.copytree(self.template, self.root)
-        # Never read the T3 state of the machine that runs the tests.
-        env = mock.patch.dict(os.environ, {"DAIS_T3_USERDATA": os.path.join(base, "no-t3")})
+        # Never read or write the host machine's ~/.dais/ or ~/.t3/ state.
+        iso = os.path.join(base, "_iso")
+        env = mock.patch.dict(os.environ, {
+            "DAIS_DISPATCH_DIR": os.path.join(iso, "dispatch"),
+            "DAIS_T3_CONFIG": os.path.join(iso, "t3.json"),
+            "DAIS_WEB_TOKEN_FILE": os.path.join(iso, "web-token"),
+            "DAIS_CLAUDE_QUOTA_FILE": os.path.join(iso, "claude-quota.json"),
+            "DAIS_T3_USERDATA": os.path.join(base, "no-t3"),
+            "DAIS_AGY_DISABLE": "1",
+            "DAIS_CLAUDE_PROBE_DISABLE": "1",
+        })
         env.start()
         self.addCleanup(env.stop)
         t3_usage.clear_cache()
