@@ -433,6 +433,8 @@ const TABLES: Record<AtriumTheme, {
   chart: { loft: { top: ['satin', '#2b3939'], legs: BRASS, blotter: '#1f6249' }, obsidian: { glass: '#7cf2c4', core: '#0f1e24', light: '#34e09b' } },
   // An acoustic studio desk: travertine stone and teal felt on walnut
   voice: { loft: { top: ['satin', '#efe6d7'], legs: WALNUT, blotter: '#2c535f' }, obsidian: { glass: '#8be4f8', core: '#12212f', light: '#4ad6f5' } },
+  // A stadium broadcast desk: warm sandstone and crimson leather on brass
+  arena: { loft: { top: ['satin', '#e8dcc6'], legs: BRASS, blotter: '#9e3c30' }, obsidian: { glass: '#ffbe85', core: '#161e2e', light: '#ff8842' } },
   beacon: { loft: { top: ['wood', WALNUT], legs: WALNUT, blotter: '#3a4a3f' }, obsidian: { glass: '#9fdcff', core: '#111a28', light: null } },
 };
 

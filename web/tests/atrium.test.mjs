@@ -42,6 +42,7 @@ describe('the look of a company', () => {
     assert.equal(emblem.emblemOf('Fairway Club', 'castle'), 'golf');
     assert.equal(emblem.emblemOf('Acme', null), 'beacon');
     assert.equal(emblem.emblemOf('Acme', 'voice'), 'voice');
+    assert.equal(emblem.emblemOf('Acme', 'arena'), 'arena');
     assert.equal(emblem.emblemOf('Guitar Synth'), 'music');
     for (const name of [
       'Voice Lab', 'Speech Engine', 'Audio Works', 'Language Cloud', 'Lingua Hub',
@@ -53,6 +54,12 @@ describe('the look of a company', () => {
       'Summit Capital', 'Alpha Quant', 'North Equity', 'Market Ticker', 'Trade Desk', 'Treasury Hub', 'Portfolio Works',
     ]) {
       assert.equal(emblem.emblemOf(name), 'chart', name);
+    }
+    for (const name of [
+      'Apex Arena', 'Metro Stadium', 'Pulse Sports', 'Premier League', 'Matchday Live',
+      'Live Scoreboard', 'Pro Esports', 'Champion Hub', 'Varsity Athletics', 'Playoff Central', 'Grand Coliseum',
+    ]) {
+      assert.equal(emblem.emblemOf(name), 'arena', name);
     }
   });
 
@@ -218,7 +225,7 @@ describe('the courtyard themes', () => {
     const { deck } = decks[0];
     const count = (theme) => atrium.atriumInlays({ ...deck, atriumTheme: theme }, 0).length;
     assert.equal(count('golf'), 0);
-    for (const theme of ['scales', 'orrery', 'chart', 'voice', 'beacon']) assert.ok(count(theme) > 0);
+    for (const theme of ['scales', 'orrery', 'chart', 'voice', 'arena', 'beacon']) assert.ok(count(theme) > 0);
     assert.equal(atrium.atriumInlays({ ...deck, atrium: null }, 0).length, 0);
   });
 });

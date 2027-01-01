@@ -44,6 +44,8 @@ export function buildMonument(
       return buildChartMonument(kit, accent, status, loft);
     case 'voice':
       return buildVoiceMonument(kit, accent, status, loft);
+    case 'arena':
+      return buildArenaMonument(kit, accent, status, loft);
     default:
       return buildBeaconMonument(kit, accent, status, loft);
   }
@@ -949,6 +951,236 @@ function buildVoiceMonument(kit: Kit, accent: string, status: THREE.MeshBasicMat
       waveCyan.obj.position.y = waistY;
       waveCyan.obj.scale.setScalar(mix(0.38, 1.68, ramp(p, 0.48, 0.92)));
       waveCyan.set(swell(p, 0.48, 0.56, 0.74, 0.92) * 0.85);
+    },
+  };
+}
+
+// ------------------------------------------------------------------ arena (Stadium Jumbotron, Quad Floodlights & Ignition Cauldron)
+function buildArenaMonument(kit: Kit, accent: string, status: THREE.MeshBasicMaterial, loft: boolean): Monument {
+  const group = new THREE.Group();
+  const brass = loft ? BRASS : '#d4b36a';
+  const slate = loft ? '#263448' : '#141e2d';
+  const slateLight = loft ? '#3a4b63' : '#223146';
+  const court = loft ? '#dfd0b5' : '#182436';
+  const track = loft ? '#b8543d' : '#312030';
+  const lane = loft ? '#f6efe2' : '#ff8d4d';
+  const ember = loft ? '#e06b2b' : '#ff7b3b';
+  const floodCol = loft ? '#ffe29c' : '#ffd88a';
+
+  const foot = 0.36;
+  const gantryY = 2.38;
+  const baseR = 0.62;
+  const topR = 0.52;
+  const b = new Batch();
+  addBaseSteps(b, loft, true);
+
+  // Tiered stadium bowl dais with inlaid running track & center-court markings
+  b.cyl('satin', slate, 0.84, 0.9, 0.12, { y: 0.3 }, 56);
+  b.torus('metal', brass, 0.85, 0.02, { y: foot, rx: Math.PI / 2 }, TAU, 56);
+  b.cyl('matte', court, 0.73, 0.74, 0.014, { y: foot + 0.004 }, 56);
+  b.torus('metal', brass, 0.74, 0.016, { y: foot + 0.014, rx: Math.PI / 2 }, TAU, 56);
+  b.add(sector(0.56, 0.71, 0, TAU, 56), 'matte', track, { y: foot + 0.012 });
+  b.add(sector(0.555, 0.57, 0, TAU, 56), loft ? 'satin' : 'glow', lane, { y: foot + 0.014, gain: loft ? 1 : 0.85 });
+  b.add(sector(0.21, 0.23, 0, TAU, 40), 'metal', brass, { y: foot + 0.014 });
+  b.box(loft ? 'satin' : 'glow', lane, 0.018, 0.004, 1.1, { y: foot + 0.014, gain: loft ? 1 : 0.85 });
+
+  // Quad cantilevered stadium light-tower pylons rising cleanly from bowl shoes to overhead truss ring
+  const pylonLen = Math.hypot(gantryY - foot, topR - baseR);
+  const pylonTilt = Math.atan2(topR - baseR, gantryY - foot);
+  const neckDy = 0.16;
+  const neckDz = 0.06;
+  const neckLen = Math.hypot(neckDy, neckDz);
+  const neckTilt = Math.atan2(neckDz, neckDy);
+  const floodHeads: [number, number, number][] = [];
+  const coneGeos: THREE.BufferGeometry[] = [];
+  const up = new THREE.Vector3(0, 1, 0);
+
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * TAU + Math.PI / 4;
+    b.at({ ry: a }, () => {
+      // Anchored pylon shoe & outer gusset brace
+      b.cyl('satin', slateLight, 0.072, 0.092, 0.12, { y: foot + 0.06, z: baseR }, 16);
+      b.torus('metal', brass, 0.078, 0.012, { y: foot + 0.12, z: baseR, rx: Math.PI / 2 }, TAU, 16);
+      const gussetDy = 0.34;
+      const gussetDz = -0.14;
+      b.cyl('metal', brass, 0.014, 0.02, Math.hypot(gussetDy, gussetDz), {
+        y: foot + gussetDy / 2,
+        z: baseR + 0.12 + gussetDz / 2,
+        rx: Math.atan2(gussetDz, gussetDy),
+      }, 8);
+
+      // Primary tapered structural pylon + inner brass truss rib
+      b.cyl('satin', slateLight, 0.026, 0.042, pylonLen, { y: (foot + gantryY) / 2, z: (baseR + topR) / 2, rx: pylonTilt }, 12);
+      b.cyl('metal', brass, 0.011, 0.015, pylonLen, { y: (foot + gantryY) / 2, z: (baseR + topR) / 2 - 0.032, rx: pylonTilt }, 8);
+
+      // Floodlight yoke neck & angled stadium floodlight bank facing inward toward the arena core
+      b.cyl('metal', brass, 0.018, 0.024, neckLen, { y: gantryY + neckDy / 2, z: topR + neckDz / 2, rx: neckTilt }, 10);
+      b.at({ y: gantryY + neckDy, z: topR + neckDz, rx: -0.58 }, () => {
+        b.box('satin', slate, 0.24, 0.115, 0.09, {}, 0.016);
+        b.box('metal', brass, 0.26, 0.132, 0.026, { z: -0.04 }, 0.008);
+        b.box('glow', floodCol, 0.205, 0.078, 0.016, { z: -0.05, gain: loft ? 1.15 : 1.55 });
+      });
+
+      // Radial roof cross-beam tying pylon top to the central suspension hub
+      b.box('metal', brass, 0.032, 0.044, topR - 0.12, { y: gantryY + 0.04, z: (topR + 0.12) / 2 }, 0.006);
+    });
+
+    // World coordinates of each floodlight lens for converging celebration spotlights
+    const headPos = new THREE.Vector3(Math.sin(a) * (topR + neckDz - 0.04), gantryY + neckDy - 0.02, Math.cos(a) * (topR + neckDz - 0.04));
+    floodHeads.push([headPos.x, headPos.y, headPos.z]);
+    const target = new THREE.Vector3(0, foot + 0.16, 0);
+    const dir = target.clone().sub(headPos);
+    const len = dir.length();
+    const cone = new THREE.CylinderGeometry(0.54, 0.08, len, 20, 1, true).translate(0, len / 2, 0);
+    cone.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, dir.clone().normalize()));
+    cone.translate(headPos.x, headPos.y, headPos.z);
+    coneGeos.push(cone);
+  }
+
+  // Overhead twin stadium truss rings, vertical lattice struts & central suspension hub
+  b.torus('metal', brass, topR, 0.022, { y: gantryY, rx: Math.PI / 2 }, TAU, 48);
+  b.torus('metal', brass, topR, 0.016, { y: gantryY + 0.1, rx: Math.PI / 2 }, TAU, 48);
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * TAU;
+    b.cyl('metal', brass, 0.009, 0.009, 0.1, { x: Math.sin(a) * topR, y: gantryY + 0.05, z: Math.cos(a) * topR }, 6);
+  }
+  b.cyl('satin', slate, 0.15, 0.17, 0.12, { y: gantryY + 0.04 }, 24);
+  b.torus('metal', brass, 0.16, 0.014, { y: gantryY + 0.1, rx: Math.PI / 2 }, TAU, 24);
+  // Central telescoping suspension mast descending to the suspended jumbotron
+  b.cyl('metal', brass, 0.032, 0.032, 0.62, { y: gantryY - 0.31 }, 14);
+
+  // Sculpted brass stadium torch cauldron perched atop the overhead gantry hub
+  b.cyl('metal', brass, 0.24, 0.13, 0.16, { y: gantryY + 0.18 }, 24);
+  b.torus('metal', brass, 0.245, 0.018, { y: gantryY + 0.26, rx: Math.PI / 2 }, TAU, 28);
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * TAU;
+    b.at({ ry: a }, () => {
+      b.box('metal', brass, 0.055, 0.14, 0.018, { y: gantryY + 0.3, z: 0.24, rx: 0.42 }, 0.006);
+    });
+  }
+  group.add(b.build(kit.mats));
+
+  // Center-court glowing status emblem medallion
+  const courtCore = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.165, 0.018, 28), status);
+  courtCore.position.y = foot + 0.016;
+  group.add(courtCore);
+
+  // Suspended 4-sided rotating Stadium Jumbotron Cube centered at y = 1.62
+  const jumbotron = new THREE.Group();
+  const jumboBaseY = 1.62;
+  jumbotron.position.y = jumboBaseY;
+  const jb = new Batch();
+  jb.box('satin', slate, 0.5, 0.5, 0.5, {}, 0.028);
+  for (const sy of [-1, 1]) {
+    jb.box('metal', brass, 0.56, 0.044, 0.56, { y: sy * 0.266 }, 0.012);
+  }
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+    jb.box('metal', brass, 0.042, 0.52, 0.042, { x: sx * 0.252, z: sz * 0.252 }, 0.008);
+  }
+  // Upper swivel collar & lower broadcast ring on the jumbotron
+  jb.cyl('metal', brass, 0.07, 0.09, 0.1, { y: 0.33 }, 18);
+  jb.torus('metal', brass, 0.19, 0.016, { y: -0.305, rx: Math.PI / 2 }, TAU, 28);
+  // 4-sided glowing scoreboard faces (bezel + twin score digit panels + lower ticker bar)
+  for (let i = 0; i < 4; i++) {
+    jb.at({ ry: (i * Math.PI) / 2 }, () => {
+      jb.box('satin', loft ? '#1a2433' : '#0a111c', 0.41, 0.29, 0.016, { z: 0.252 }, 0.004);
+      jb.box('glow', floodCol, 0.125, 0.11, 0.016, { x: -0.09, y: -0.012, z: 0.258, gain: loft ? 1.15 : 1.45 });
+      jb.box('glow', ember, 0.125, 0.11, 0.016, { x: 0.09, y: -0.012, z: 0.258, gain: loft ? 1.15 : 1.45 });
+      jb.box('metal', brass, 0.022, 0.09, 0.02, { y: -0.012, z: 0.258 });
+      jb.box('glow', accent, 0.35, 0.026, 0.016, { y: -0.105, z: 0.258, gain: loft ? 1.1 : 1.4 });
+    });
+  }
+  jumbotron.add(jb.build(kit.mats));
+
+  // Luminous live-status ribbon bands & top score headers on the jumbotron
+  const tickerGeo = new THREE.BoxGeometry(0.542, 0.032, 0.542);
+  for (const sy of [-1, 1]) {
+    const band = new THREE.Mesh(tickerGeo, status);
+    band.position.y = sy * 0.214;
+    jumbotron.add(band);
+  }
+  const headerGeo = new THREE.BoxGeometry(0.35, 0.042, 0.018);
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2;
+    const header = new THREE.Mesh(headerGeo, status);
+    header.position.set(Math.sin(a) * 0.26, 0.094, Math.cos(a) * 0.26);
+    header.rotation.y = a;
+    jumbotron.add(header);
+  }
+  const downlight = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.018, 24), status);
+  downlight.position.y = -0.295;
+  jumbotron.add(downlight);
+  group.add(jumbotron);
+
+  // Sculpted Ignition Torch Flame Crystal & Orbital Stadium Halo atop the cauldron
+  const flame = new THREE.Group();
+  const flameBaseY = gantryY + 0.38;
+  flame.position.y = flameBaseY;
+  const innerFlame = new THREE.Mesh(new THREE.OctahedronGeometry(0.155, 0), status);
+  innerFlame.scale.set(0.74, 1.56, 0.74);
+  const outerFlameMat = new THREE.MeshStandardMaterial({
+    color: ember,
+    emissive: new THREE.Color(loft ? '#b84214' : '#ff6624'),
+    emissiveIntensity: loft ? 0.38 : 0.78,
+    roughness: 0.16,
+    metalness: 0.2,
+    flatShading: true,
+    transparent: true,
+    opacity: loft ? 0.58 : 0.52,
+    depthWrite: false,
+  });
+  const outerFlame = new THREE.Mesh(new THREE.OctahedronGeometry(0.24, 0), outerFlameMat);
+  outerFlame.scale.set(0.78, 1.62, 0.78);
+  const flameHalo = new THREE.Mesh(new THREE.TorusGeometry(0.35, 0.013, 8, 36), status);
+  flameHalo.rotation.x = Math.PI / 2 + 0.34;
+  flame.add(innerFlame, outerFlame, flameHalo);
+  group.add(flame);
+
+  // Signature celebration: Stadium Ignition!
+  // Jumbotron dips to charge & spins two full hero turns, quad floodlights ignite converging beams,
+  // the overhead cauldron flame surges skyward with a rising gold ignition hoop & ember court ripple.
+  const shine = new Shine(group, kit, loft);
+  const floodBeams = shine.mesh(mergeGeometries(coneGeos), floodCol, 0.36);
+  ((floodBeams.obj as THREE.Mesh).material as THREE.MeshBasicMaterial).map = kit.beam;
+  const floodFlares = shine.flare(floodHeads, 1.85, floodCol);
+  const torchFlare = shine.flare([[0, 0.1, 0]], 3.3, ember, flame);
+  const ignitionHoop = shine.hoop(shine.gold, 0.02);
+  const courtRipple = shine.ripple(ember, 0.12);
+  courtRipple.obj.position.y = foot + 0.022;
+
+  return {
+    group,
+    seconds: 3.6,
+    tick(time, level, pulse, hover, show) {
+      const p = show ?? 0;
+      const ignite = swell(p, 0.26, 0.44, 0.64, 0.92);
+      const speed = 1 + level * 0.4;
+      const pulseBoost = level * (pulse - 0.7) * 0.45 + hover * 0.14;
+
+      const dipLift = show === null
+        ? 0
+        : keys(p, [[0, 0], [0.18, -0.07], [0.46, 0.14], [0.72, 0.12], [0.98, 0]]);
+      jumbotron.position.y = jumboBaseY + Math.sin(time * 1.4) * 0.022 + dipLift;
+      jumbotron.rotation.y = time * 0.36 * speed + ramp(p, 0.02, 0.98) * TAU * 2;
+      jumbotron.scale.setScalar(1 + hover * 0.06 + swell(p, 0.32, 0.48, 0.68, 0.92) * 0.1);
+
+      const surge = show === null
+        ? 0
+        : keys(p, [[0, 0], [0.16, -0.05], [0.44, 0.34], [0.68, 0.28], [0.98, 0]]);
+      flame.position.y = flameBaseY + Math.sin(time * 2.0) * 0.03 + surge;
+      flame.rotation.y = -time * 0.72 * speed - ramp(p, 0.04, 0.96) * TAU * 3;
+      flame.scale.setScalar(1 + pulseBoost + ignite * 0.42);
+
+      if (show === null) return shine.rest();
+      const beamLight = swell(p, 0.18, 0.34, 0.68, 0.92);
+      floodBeams.set(beamLight * (0.76 + Math.sin(p * 48) * 0.08));
+      floodFlares.set(swell(p, 0.14, 0.3, 0.7, 0.94) * 0.95);
+      torchFlare.set(ignite);
+      ignitionHoop.obj.position.y = mix(gantryY + 0.3, gantryY + 0.96, ramp(p, 0.36, 0.86));
+      ignitionHoop.obj.scale.setScalar(mix(0.32, 1.64, ramp(p, 0.36, 0.86)));
+      ignitionHoop.set(swell(p, 0.36, 0.44, 0.64, 0.86) * 0.95);
+      courtRipple.obj.scale.setScalar(mix(0.22, 1.42, ramp(p, 0.28, 0.88)));
+      courtRipple.set(swell(p, 0.28, 0.38, 0.68, 0.88) * 0.9);
     },
   };
 }

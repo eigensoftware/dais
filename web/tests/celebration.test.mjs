@@ -160,7 +160,7 @@ function poseOf(group) {
 const far = (a, b) => (a.length !== b.length ? Infinity : Math.max(...a.map((row, i) => Math.max(...row.map((v, k) => Math.abs(v - b[i][k]))))));
 const count = (root) => { let n = 0; root.traverse(() => n++); return n; };
 
-const KINDS = ['golf', 'scales', 'orrery', 'film', 'music', 'chart', 'voice', 'beacon'];
+const KINDS = ['golf', 'scales', 'orrery', 'film', 'music', 'chart', 'voice', 'arena', 'beacon'];
 const build = (kind, look) => {
   const kit = kitOf(look);
   return monuments.attachProsperityAura(monuments.buildMonument(kind, kit, '#48c8f7', new THREE.MeshBasicMaterial(), look === 'loft'), kit, '#48c8f7', look === 'loft');
@@ -373,6 +373,40 @@ describe('the celebration of each monument', () => {
           assert.ok(nearest <= radius, `${look}: ring bead detached from arc (min dist ${nearest.toFixed(3)} > r=${radius.toFixed(3)})`);
         }
       }
+    }
+  });
+
+  it('spins and lifts the arena jumbotron, surges the cauldron flame, and ignites converging floodlights', () => {
+    for (const look of ['obsidian', 'loft']) {
+      const arena = build('arena', look);
+      const jumbotron = arena.group.children.find((o) => o.isGroup && Math.abs(o.position.y - 1.62) < 1e-9);
+      const flame = arena.group.children.find((o) => o.isGroup && Math.abs(o.position.y - 2.76) < 1e-9);
+      assert.ok(jumbotron, `${look}: expected suspended jumbotron group`);
+      assert.ok(flame, `${look}: expected ignition cauldron flame group`);
+
+      arena.tick(5, 0, 0.7, 0, null);
+      const restJumboY = jumbotron.position.y;
+      const restFlameY = flame.position.y;
+      const restFlameScale = flame.scale.y;
+
+      // Early charge dip before ignition
+      arena.tick(5, 0, 0.7, 0, 0.17);
+      assert.ok(jumbotron.position.y < restJumboY - 0.04, `${look}: jumbotron did not dip to charge`);
+      assert.ok(flame.position.y < restFlameY - 0.02, `${look}: cauldron flame did not compress to charge`);
+
+      // Peak ignition: jumbotron elevates, cauldron flame surges & flares, converging floodlights illuminate
+      arena.tick(5, 0, 0.7, 0, 0.48);
+      assert.ok(jumbotron.position.y > restJumboY + 0.1, `${look}: jumbotron did not lift during ignition`);
+      assert.ok(flame.position.y > restFlameY + 0.25, `${look}: cauldron flame did not surge skyward`);
+      assert.ok(flame.scale.y > restFlameScale + 0.3, `${look}: cauldron flame did not flare`);
+
+      const visibleBeams = arena.group.children.filter((o) => o.isMesh && o.visible && o.renderOrder === 4);
+      assert.ok(visibleBeams.length >= 2, `${look}: expected converging floodlights and ignition ripples active at peak`);
+
+      // Clean reset when celebration finishes
+      arena.tick(5, 0, 0.7, 0, null);
+      assert.ok(Math.abs(jumbotron.position.y - restJumboY) < 1e-9, `${look}: jumbotron did not reset`);
+      assert.ok(Math.abs(flame.position.y - restFlameY) < 1e-9, `${look}: cauldron flame did not reset`);
     }
   });
 });

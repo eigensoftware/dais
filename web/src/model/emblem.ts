@@ -1,10 +1,10 @@
 /** How a company looks on the floor. Pure functions, no scene. */
 
-export const EMBLEMS = ['golf', 'scales', 'orrery', 'film', 'music', 'chart', 'voice', 'beacon'] as const;
+export const EMBLEMS = ['golf', 'scales', 'orrery', 'film', 'music', 'chart', 'voice', 'arena', 'beacon'] as const;
 /** The monument in the middle of a company deck. */
 export type EmblemKind = (typeof EMBLEMS)[number];
 
-export const ATRIUMS = ['golf', 'scales', 'orrery', 'chart', 'voice', 'beacon'] as const;
+export const ATRIUMS = ['golf', 'scales', 'orrery', 'chart', 'voice', 'arena', 'beacon'] as const;
 /** The courtyard around the monument. `beacon` is also the look for each emblem without a courtyard of its own. */
 export type AtriumTheme = (typeof ATRIUMS)[number];
 
@@ -25,6 +25,7 @@ export function emblemOf(companyName: string, explicit?: string | null): EmblemK
   if (/music|guitar|fret|chord|synth/.test(s)) return 'music';
   if (/voice|speech|audio|language|lingua|acoustic|sound|translate|podcast|fluency/.test(s)) return 'voice';
   if (/stock|stonk|trade|quant|finan|market|fund|capital|equity|invest|portfolio|ticker|treasury|broker/.test(s)) return 'chart';
+  if (/arena|stadium|sport|league|match|score|tourney|tournament|esport|champ|athlete|varsity|playoff|coliseum|halftime/.test(s)) return 'arena';
   return 'beacon';
 }
 
