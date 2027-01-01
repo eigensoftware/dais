@@ -15,6 +15,7 @@ export class StatsDrawer {
   private tab: Tab = 'activity';
   private project: string | null = null;
   private runWin: 1 | 3 | 24 | null = null;
+  private runCompany: string | null = null;
   private content = h('div', { class: 'drawer-body' });
   private tabs = h('div', { class: 'seg', role: 'tablist' });
   private token = 0;
@@ -96,10 +97,37 @@ export class StatsDrawer {
       nodes.push(h('section', { class: 't3-live-usage' }, ...this.buildT3UsageContent(liveU)));
     }
     const chartTitle = d.usage_source === 't3' ? 'Daily T3 tokens by provider' : 'Daily tokens by role';
+    const company = this.host.company();
+    const companyOf = (proj: string) => company?.wings.find((w) => w.name === proj)?.company ?? proj;
+    const companiesWithRuns = company?.campus
+      ? [...new Set(d.runs.map((r) => companyOf(r.project)))].sort()
+      : [];
+    if (this.runCompany && !companiesWithRuns.includes(this.runCompany)) this.runCompany = null;
     const winH = this.runWin ?? defaultTimelineWindow(d.runs);
-    const runBody = h('div', {}, timeline(d.runs, winH));
-    const runHead = h('h3', { class: 'panel-head' },
-      h('span', { class: 'panel-title' }, 'Recent runs'),
+    const filteredRuns = () => (this.runCompany ? d.runs.filter((r) => companyOf(r.project) === this.runCompany) : d.runs);
+    const pickAgent = (project: string, agent: string) => {
+      const key = `${project}/${agent}`;
+      if (!this.host.company()?.agents.has(key)) return;
+      this.toggle(false);
+      this.host.select({ type: 'agent', key });
+    };
+    const runBody = h('div', {}, timeline(filteredRuns(), winH, pickAgent));
+    const paintRuns = () => runBody.replaceChildren(timeline(filteredRuns(), this.runWin ?? winH, pickAgent));
+    const companyFilter = companiesWithRuns.length > 1
+      ? h('div', { class: 'seg tiny tl-filter', role: 'group', 'aria-label': 'Filter runs by company' },
+        ...[null, ...companiesWithRuns].map((co) => h('button', {
+          type: 'button',
+          'aria-pressed': co === this.runCompany ? 'true' : 'false',
+          onclick: (e: Event) => {
+            this.runCompany = co;
+            const grp = (e.currentTarget as HTMLElement).parentElement!;
+            grp.querySelectorAll('button').forEach((btn, idx) => btn.setAttribute('aria-pressed', (idx === 0 ? co === null : companiesWithRuns[idx - 1] === co) ? 'true' : 'false'));
+            paintRuns();
+          },
+        }, co ?? 'All')))
+      : null;
+    const runControls = h('div', { class: 'panel-controls' },
+      ...(companyFilter ? [companyFilter] : []),
       h('div', { class: 'seg tiny', role: 'group', 'aria-label': 'Run timeline window' },
         ...([1, 3, 24] as const).map((hrs) => h('button', {
           type: 'button',
@@ -108,11 +136,12 @@ export class StatsDrawer {
             this.runWin = hrs;
             const grp = (e.currentTarget as HTMLElement).parentElement!;
             grp.querySelectorAll('button').forEach((btn, idx) => btn.setAttribute('aria-pressed', ([1, 3, 24][idx] === hrs) ? 'true' : 'false'));
-            runBody.replaceChildren(timeline(d.runs, hrs));
+            paintRuns();
           },
         }, `${hrs}h`))),
     );
-    const runPanel = h('section', { class: 'panel' }, runHead, runBody);
+    const runHead = h('h3', { class: 'panel-head' }, h('span', { class: 'panel-title' }, 'Recent runs'), runControls);
+    const runPanel = h('section', { class: 'panel full' }, runHead, runBody);
     nodes.push(
       h('div', { class: 'tiles' },
         tile('Tokens today', compact(t.tokens_today), prior ? `${compact(prior)} yesterday` : (d.usage_source === 't3' ? 'live from T3' : '')),
@@ -120,7 +149,10 @@ export class StatsDrawer {
         tile(d.usage_source === 't3' ? 'Turns today' : 'Runs today', compact(t.runs_today)),
         tile('Waiting on you', compact(t.gates_waiting), '', t.gates_waiting ? 'attention' : ''),
         tile('Median gate wait', duration(t.median_wait_s), 'last 30 days')),
-      h('div', { class: 'panels' }, card(chartTitle, tokensChart(d)), runPanel, card('Your decisions', gatesTable(d.gates), 'full')),
+      h('div', { class: 'panels' },
+        card(chartTitle, tokensChart(d)),
+        card('Your decisions', gatesTable(d.gates)),
+        runPanel),
     );
     return nodes;
   }

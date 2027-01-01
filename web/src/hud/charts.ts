@@ -95,8 +95,12 @@ export function defaultTimelineWindow(runs: SeriesRun[]): 1 | 3 | 24 {
   return 24;
 }
 
-/** Every run in the selected window, one lane per role, sized cleanly to match the left chart height. */
-export function timeline(runs: SeriesRun[], winHours: 1 | 3 | 24 = defaultTimelineWindow(runs)): HTMLElement {
+/** Every run in the selected window, one lane per role, in a fixed-height scrollable grid with a pinned axis. */
+export function timeline(
+  runs: SeriesRun[],
+  winHours: 1 | 3 | 24 = defaultTimelineWindow(runs),
+  onLane?: (project: string, agent: string) => void,
+): HTMLElement {
   if (!runs.length) return h('p', { class: 'empty' }, 'No runs in the last 24 hours.');
   const now = Date.now();
   const spanMs = winHours * 3_600_000;
@@ -104,48 +108,74 @@ export function timeline(runs: SeriesRun[], winHours: 1 | 3 | 24 = defaultTimeli
   const visible = runs.filter((r) => (parseTs(r.ended_at) ?? parseTs(r.started_at) ?? now) >= from);
   const activeRuns = visible.length ? visible : runs;
   const lanes = [...new Set(activeRuns.map((r) => `${r.project}/${r.agent}`))].sort();
-  const W = 640;
-  const left = 176;
-  const bottom = 26;
-  const row = Math.max(24, Math.min(34, Math.floor(188 / Math.max(1, lanes.length))));
-  const H = Math.max(214, lanes.length * row + bottom);
-  const plotH = lanes.length * row;
-  const topPad = Math.max(4, Math.floor((H - bottom - plotH) / 2));
-  const x = (t: number) => left + ((Math.min(now, Math.max(from, t)) - from) / spanMs) * (W - left - 10);
+  const pct = (t: number) => ((Math.min(now, Math.max(from, t)) - from) / spanMs) * 100;
   const fmtTick = (t: number) => new Date(t).toLocaleTimeString('en-US', winHours <= 3 ? { hour: 'numeric', minute: '2-digit' } : { hour: 'numeric' });
-  const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img', 'aria-label': `Runs in the last ${winHours} hours` });
-  for (let k = 0; k <= 4; k++) {
-    const t = from + (k * spanMs) / 4;
-    svg.append(s('line', { x1: x(t), x2: x(t), y1: topPad, y2: H - bottom, class: 'grid' }), s('text', { x: x(t), y: H - 6, class: `axis ${k === 4 ? 'end' : 'mid'}` }, k === 4 ? 'now' : fmtTick(t)));
+
+  const byLane = new Map<string, SeriesRun[]>();
+  for (const r of activeRuns) {
+    const k = `${r.project}/${r.agent}`;
+    (byLane.get(k) ?? (byLane.set(k, []), byLane.get(k)!)).push(r);
   }
-  lanes.forEach((lane, i) => {
+
+  const rows = lanes.map((lane) => {
     const [project, role] = lane.split('/');
-    const cy = topPad + i * row + row / 2;
-    svg.append(s('text', { x: 0, y: cy + 4, class: 'lane' }, roleName(role), s('tspan', { class: 'lane-sub', dx: 6 }, project.length > 16 ? `${project.slice(0, 15)}…` : project)));
-    for (const r of activeRuns.filter((q) => q.project === project && q.agent === role)) {
-      const a = parseTs(r.started_at) ?? from;
-      const b = parseTs(r.ended_at) ?? now;
-      const x1 = x(a);
-      const w = Math.max(8, x(b) - x1);
-      const g = s('g', { tabindex: 0, role: 'img', class: 'run-mark', 'aria-label': `${roleName(role)}, ${words(r.status)}, ${duration((b - a) / 1000)}` },
-        s('rect', { x: x1, y: cy - 7, width: w, height: 14, rx: 4, class: `run-${runTone(r.status)}` }),
-        s('rect', { x: x1 - 3, y: cy - 11, width: w + 6, height: 22, fill: 'transparent' }));
-      hover(g, () => [h('b', {}, `${roleName(role)}, ${project}`), h('span', {}, h('i', { class: `run-${runTone(r.status)}` }), sentence(r.status), h('em', {}, duration((b - a) / 1000))), r.input_tokens != null ? h('span', {}, 'Tokens', h('em', {}, compact(r.input_tokens))) : '']);
-      svg.append(g);
-    }
+    const laneRuns = byLane.get(lane) ?? [];
+    const track = h('div', { class: 'tl-track' },
+      ...([0, 25, 50, 75, 100]).map((p) => h('i', { class: 'tl-grid', style: { left: `${p}%` } })),
+      ...laneRuns.map((r) => {
+        const a = parseTs(r.started_at) ?? from;
+        const b = parseTs(r.ended_at) ?? now;
+        const leftPct = Math.min(99.2, pct(a));
+        const widthPct = Math.max(0.55, Math.min(100 - leftPct, pct(b) - leftPct));
+        const tone = runTone(r.status);
+        const bar = h('span', {
+          class: `tl-bar run-${tone}`,
+          tabindex: 0,
+          role: 'img',
+          'aria-label': `${roleName(role)}, ${project}, ${words(r.status)}, ${duration((b - a) / 1000)}`,
+          style: { left: `${leftPct}%`, width: `${widthPct}%` },
+        });
+        hover(bar, () => [
+          h('b', {}, `${roleName(role)}, ${project}`),
+          h('span', {}, h('i', { class: `run-${tone}` }), sentence(r.status), h('em', {}, duration((b - a) / 1000))),
+          r.input_tokens != null ? h('span', {}, 'Tokens', h('em', {}, compact(r.input_tokens))) : '',
+        ]);
+        return bar;
+      }),
+    );
+    const label = onLane
+      ? h('button', { class: 'tl-label', type: 'button', title: `${roleName(role)} · ${project}`, onclick: () => onLane(project, role) },
+        h('b', {}, roleName(role)), h('span', {}, project))
+      : h('div', { class: 'tl-label', title: `${roleName(role)} · ${project}` },
+        h('b', {}, roleName(role)), h('span', {}, project));
+    return h('div', { class: 'tl-row' }, label, track);
   });
-  return h('div', {}, legend([['Succeeded', 'run-good'], ['Failed', 'run-bad'], ['Capped', 'run-warn'], ['Running', 'run-live']]), svg);
+
+  const ticks = Array.from({ length: 5 }, (_, k) => {
+    const t = from + (k * spanMs) / 4;
+    const align = k === 0 ? 'start' : k === 4 ? 'end' : 'mid';
+    return h('span', { class: `tl-tick ${align}`, style: { left: `${k * 25}%` } }, k === 4 ? 'now' : fmtTick(t));
+  });
+
+  const leg = legend([['Succeeded', 'run-good'], ['Failed', 'run-bad'], ['Capped', 'run-warn'], ['Running', 'run-live']]);
+  leg.append(h('span', { class: 'tl-count' }, `${lanes.length} ${lanes.length === 1 ? 'agent' : 'agents'} · ${activeRuns.length} ${activeRuns.length === 1 ? 'run' : 'runs'}`));
+
+  return h('div', { class: 'tl' },
+    leg,
+    h('div', { class: 'tl-lanes', role: 'region', 'aria-label': `Runs in the last ${winHours} hours` }, ...rows),
+    h('div', { class: 'tl-axis' }, h('div', { class: 'tl-axis-pad' }), h('div', { class: 'tl-axis-ticks' }, ...ticks)),
+  );
 }
 
 export function gatesTable(gates: GateStat[]): HTMLElement {
   if (!gates.length) return h('p', { class: 'empty' }, 'No founder decisions in the last 30 days.');
-  return h('table', { class: 'gates' },
-    h('thead', {}, h('tr', {}, ...['Gate', 'Approved unchanged', 'Decisions', 'Median wait', ''].map((t) => h('th', {}, t)))),
+  return h('div', { class: 'gates-scroll' }, h('table', { class: 'gates' },
+    h('thead', {}, h('tr', {}, ...['Gate', 'Approved', 'Count', 'Wait', ''].map((t) => h('th', {}, t)))),
     h('tbody', {}, ...[...gates].sort((a, b) => b.n - a.n).map((g) => h('tr', {},
       h('td', {}, h('b', {}, sentence(g.state)), h('small', {}, g.project)),
-      h('td', {}, h('span', { class: 'meter' }, h('i', { style: { width: `${g.pct}%` } })), `${g.pct}%`),
+      h('td', { class: 'gate-pct' }, h('span', { class: 'meter' }, h('i', { style: { width: `${g.pct}%` } })), `${g.pct}%`),
       h('td', { class: 'num' }, g.n), h('td', { class: 'num' }, duration(g.wait_median_s)),
-      h('td', {}, g.candidate && h('span', { class: 'chip good', title: 'At least 10 decisions, and at least 90% approved unchanged' }, 'Yolo candidate'))))));
+      h('td', {}, g.candidate && h('span', { class: 'chip good', title: 'At least 10 decisions, and at least 90% approved unchanged' }, 'Yolo')))))));
 }
 
 /** The state machine of one project, in layers from its entry states. */
