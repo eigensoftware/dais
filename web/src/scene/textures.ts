@@ -271,6 +271,31 @@ export function screenTexture(kind: WingKind, accent: string, light: boolean): T
       }
       g.stroke();
     }
+  } else if (kind === 'gm') {
+    // Strategic funnel + goal progress bars and radial target ring.
+    g.strokeStyle = accent;
+    g.lineWidth = 4;
+    for (const rRing of [30, 56, 82]) {
+      g.globalAlpha = rRing === 82 ? 0.45 : 0.72;
+      g.beginPath();
+      g.arc(118, 160, rRing, 0, Math.PI * 2);
+      g.stroke();
+    }
+    g.globalAlpha = 1;
+    g.fillStyle = accent;
+    g.beginPath();
+    g.arc(118, 160, 10, 0, Math.PI * 2);
+    g.fill();
+    for (let i = 0; i < 5; i++) {
+      const y = 34 + i * 54;
+      const fill = 120 + Math.round((0.35 + r() * 0.55) * 140);
+      g.fillStyle = 'rgba(160,190,220,.18)';
+      g.fillRect(232, y, 256, 26);
+      g.fillStyle = i === 0 ? accent : i % 2 ? '#5fe0b0' : soft;
+      g.fillRect(232, y, fill, 26);
+      g.fillStyle = dim;
+      g.fillRect(232, y + 32, 95 + r() * 90, 7);
+    }
   } else {
     for (let i = 0; i < 6; i++) {
       g.fillStyle = i % 3 === 0 ? accent : soft;

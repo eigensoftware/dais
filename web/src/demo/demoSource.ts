@@ -5,7 +5,7 @@ import type {
 import { sendsBack } from '../model/company';
 import { inQuietHours } from '../scene/themes';
 import {
-  activities, buildGoals, buildHistory, buildProjects, buildShipped, CLIMB, gateStats, historicDetail, metricNumber, openingLinks, openingMilestones, openingRuns, SHIPPED_STEPS, spendHistory, stamp, stepsFor,
+  activities, buildGoals, buildHistory, buildLargeProjects, buildProjects, buildShipped, CLIMB, gateStats, historicDetail, metricNumber, openingLinks, openingMilestones, openingRuns, SHIPPED_STEPS, spendHistory, stamp, stepsFor,
   summaries, type DemoProject,
 } from './demoData';
 import { DemoUsage } from './demoUsage';
@@ -131,19 +131,32 @@ export class DemoSource implements DataSource {
 
   constructor() {
     const now = Date.now();
-    this.projects = buildProjects(now);
+    const large = typeof location !== 'undefined' && new URLSearchParams(location.search).get('demo') === 'large';
+    this.projects = large ? buildLargeProjects(now) : buildProjects(now);
     this.history = buildHistory(this.projects, now, this.rnd);
     this.done = buildShipped(this.projects, now);
     this.usage = new DemoUsage(now);
     openingRuns.forEach((o, i) => {
-      const project = this.projects.find((p) => p.name === o.project)!;
-      const task = project.tasks.find((t) => t.id === o.task)!;
+      const project = this.projects.find((p) => p.name === o.project);
+      const task = project?.tasks.find((t) => t.id === o.task);
+      if (!project || !task) return;
       const startedAt = now - o.startedMin * 60_000;
       this.live.push({
         id: this.nextRunId++, project, role: o.role, task, startedAt, transitions: [],
         endsAt: now + 18_000 + i * 9000, step: i + 9, nextStepAt: now + 3000 + i * 900, events: stepsFor(o.role, task.title, startedAt, now - 20_000 - i * 7000, i),
       });
     });
+    if (large) {
+      const gmProj = this.projects.find((p) => p.kind === 'gm');
+      const gmTask = gmProj?.tasks[0];
+      if (gmProj && gmTask) {
+        const startedAt = now - 6 * 60_000;
+        this.live.push({
+          id: this.nextRunId++, project: gmProj, role: 'gm', task: gmTask, startedAt, transitions: [],
+          endsAt: now + 45_000, step: 3, nextStepAt: now + 4000, events: stepsFor('gm', gmTask.title, startedAt, now - 15_000, 1),
+        });
+      }
+    }
     // QA sent one piece of work back before the demo starts. Its fix waits in the queue.
     for (const p of this.projects) for (const t of p.tasks) if (t.status === 'blocked') this.countFire(t, 'fail');
     this.nextTrain = now + TRAIN.first;
@@ -461,7 +474,7 @@ export class DemoSource implements DataSource {
       const by: Record<string, TaskItem[]> = {};
       for (const t of p.tasks) (by[t.status] ??= []).push({ ...t, bounces: this.bouncesOf(p, t) });
       return {
-        name: p.name, company: p.company, stage_goal: p.stage_goal, machine_name: p.machine.name!, roles: p.roles,
+        name: p.name, company: p.company, kind: p.kind, stage_goal: p.stage_goal, machine_name: p.machine.name!, roles: p.roles,
         running: this.live.filter((r) => r.project === p).map((r) => {
           return {
             agent: r.role, since: stamp(r.startedAt), run_id: r.id, task_id: r.task.id, model: p.roles[r.role].model,

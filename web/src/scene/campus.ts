@@ -7,7 +7,7 @@ import { tierLevel, type ProsperityTier } from '../model/prosperity';
 import { Batch, boxUv, sector, sectorSlab } from './batch';
 import { companyPlate } from './board';
 import { ringGlow } from './dais';
-import { BRASS, fig, hedge, PLASTER, roundTable, sofa, WALNUT, WOOD } from './furniture';
+import { atriumScenery, BRASS, fig, hedge, PLASTER, ringArcs, roundTable, sofa, WALNUT, WOOD } from './furniture';
 import { CampusGrowth } from './growth';
 import { dust, FloorWave, loungeFurniture, polishedFloor, WAVE_Y, type Scenery, type WavePatch } from './grounds';
 import { deckSpots, type IdleSpot } from './idle';
@@ -107,7 +107,19 @@ export class Campus implements Scenery {
       const on = (p: WavePatch): WavePatch => ({ ...p, geo: p.geo.translate(d.origin.x, 0, d.origin.z) });
       patches.push(on(ring(0, d.radius - 0.02, WAVE_Y, i)));
       for (const w of d.wings) patches.push(on({ geo: sector(w.inner, w.outer, w.theta, w.span).translate(0, w.platform + WAVE_Y, 0), order: i }));
-      if (loft) for (const r of [PLAZA_RING - 0.42, PLAZA_RING + 0.42, d.radius - 0.45]) patches.push(on(ring(r - 0.05, r + 0.05, WAVE_Y + 0.003, -1, true)));
+      if (loft) {
+        for (const r of [PLAZA_RING - 0.42, PLAZA_RING + 0.42, d.radius - 0.45]) patches.push(on(ring(r - 0.05, r + 0.05, WAVE_Y + 0.003, -1, true)));
+        if (d.atrium) {
+          const cuts = [{ at: d.theta + Math.PI, half: 0.16 }, ...(d.gm ? [{ at: d.gm.theta, half: d.gm.span / 2 + 0.12 }] : [])];
+          for (const { mid, span } of ringArcs(cuts)) {
+            const seg = Math.max(12, Math.round(span * 24));
+            for (const dr of [-0.36, 0.36]) {
+              const r = d.atrium.ringR + dr;
+              patches.push(on({ geo: sector(r - 0.04, r + 0.04, mid, span, seg).translate(0, WAVE_Y + 0.003, 0), order: -1, inlay: true }));
+            }
+          }
+        }
+      }
     });
     return new FloorWave(this.kit, patches, 2.4, loft ? R + 2 : R + 8);
   }
@@ -283,6 +295,7 @@ export class Campus implements Scenery {
       } else for (const s of [-1, 0, 1]) b.box('glow', accent, s ? 0.03 : 0.015, 0.004, len, { x: s * 0.72, y: 0.008, z: walk, gain: s ? 1.1 : 0.6 });
     });
     const pad = this.pads[d.index];
+    atriumScenery(b, kit, d, accent, hash(d.company), inward);
     this.garden(b, d, accent, loft, pad.theta);
     b.at({ x: -d.origin.x, z: -d.origin.z }, () => buildPad(b, kit, pad, accent, loft ? null : base));
     g.add(b.build(kit.mats));

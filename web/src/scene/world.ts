@@ -17,7 +17,7 @@ import type { Gesture } from './founder';
 import { PROP_LAYER } from './furniture';
 import { MilestoneGong } from './gong';
 import { Grounds, type Scenery } from './grounds';
-import { hubSpots, IdleLife } from './idle';
+import { atriumSpots, hubSpots, IdleLife } from './idle';
 import { Kit } from './kit';
 import { Labels } from './labels';
 import { LaunchDay } from './launch';
@@ -326,7 +326,11 @@ export class World implements Stage {
     }
     if (s.type === 'wing') {
       const w = layout.wings.find((x) => x.name === s.project);
-      return w ? { shot: { target: polar(w.theta, (w.inner + w.outer) / 2 - 0.4, 0.6).add(w.origin), azimuth: this.viewAngle(w.theta), polar: 1.0, distance: 21 + (w.outer - w.inner - 9) * 1.1, span: 6 } } : null;
+      if (!w) return null;
+      if (w.courtyard) {
+        return { shot: { target: w.center.clone().setY(w.platform + 0.65), azimuth: this.viewAngle(w.theta), polar: 1.02, distance: 11.5, span: 3.2 } };
+      }
+      return { shot: { target: polar(w.theta, (w.inner + w.outer) / 2 - 0.4, 0.6).add(w.origin), azimuth: this.viewAngle(w.theta), polar: 1.0, distance: 21 + (w.outer - w.inner - 9) * 1.1, span: 6 } };
     }
     const c = this.characters.get(s.key);
     if (!c) return null;
@@ -636,7 +640,8 @@ export class World implements Stage {
     });
     this.stage.add(this.gong.group);
     for (const x of unrung) this.gong.strike(x.company, x.label, x.onImpact);
-    this.idle.stage([...this.wings.flatMap((w) => w.idleSpots()), ...(this.campus?.idleSpots() ?? []), ...hubSpots(layout)], layout.campus, company.agents);
+    const deckIdle = this.campus ? this.campus.idleSpots() : layout.decks.flatMap((d) => atriumSpots(d));
+    this.idle.stage([...this.wings.flatMap((w) => w.idleSpots()), ...deckIdle, ...hubSpots(layout)], layout.campus, company.agents);
     this.detailed.clear();
     this.addPlates(company);
     this.sync(true);

@@ -143,6 +143,7 @@ const codex: RoleConfig = { provider: 'codex', model: 'gpt-5-codex', effort: 'hi
 export interface DemoProject {
   name: string;
   company: string;
+  kind?: string;
   stage_goal: string;
   machine: Machine;
   roles: Record<string, RoleConfig>;
@@ -153,6 +154,23 @@ export interface DemoProject {
   /** Titles the simulation uses for new work, so the floor never runs dry. */
   backlog: { status: string; title: string; priority: string }[];
 }
+
+export const gmMachine: Machine = {
+  name: 'gm',
+  states: {
+    proposed: { initial: true }, proposal_review: {}, active: {}, measuring: {}, verdict_review: {},
+    done: { terminal: true }, cancelled: { terminal: true },
+  },
+  checks: [],
+  edges: [
+    E('proposed', 'proposal_review', 'gm', 'submit'),
+    E('proposal_review', 'active', 'founder', 'approve', { guards: ['confirm'] }),
+    E('proposal_review', 'proposed', 'founder', 'request_changes'),
+    E('active', 'measuring', 'system', 'launched'),
+    E('measuring', 'verdict_review', 'gm', 'submit_verdict'),
+    E('verdict_review', 'done', 'founder', 'close', { guards: ['confirm'] }),
+  ],
+};
 
 const M = (key: string, label: string, value: string, delta: string | null = null, trend: MetricItem['trend'] = null, headline = false): MetricItem => ({ key, label, value, delta, trend, headline });
 
@@ -330,6 +348,141 @@ export function buildProjects(now: number): DemoProject[] {
   ];
 }
 
+/**
+ * Large multi-wing demo fixture (`?demo=large`): showcases a 3-wing deck (Sundial Studio),
+ * a 6-wing deck WITH an inner-courtyard GM wing (Meridian Capital), and a 6-wing deck WITHOUT
+ * a GM wing (Atlas Labs) side by side on one campus.
+ */
+export function buildLargeProjects(now: number): DemoProject[] {
+  const base = buildProjects(now);
+  const T = (id: string, title: string, status: string, priority: string, ageMin: number, extra: Partial<TaskItem> = {}): TaskItem => ({
+    id, title, status, priority, assignee: null, pr_url: null, notes: null, blocked: false,
+    updated_at: stamp(now - ageMin * min), state_entered_at: stamp(now - ageMin * min), ...extra,
+  });
+  const sundial = base.filter((p) => p.company === 'Sundial Studio');
+  const meridian = base.filter((p) => p.company === 'Meridian Capital');
+  const extraMeridian: DemoProject[] = [
+    {
+      name: 'meridian-gm',
+      company: 'Meridian Capital',
+      kind: 'gm',
+      stage_goal: 'Grow net settlement volume to $100k/day through high-conviction bets',
+      metrics: [M('net_volume', 'Net Volume', '$64.2k', '+18%', 'up', true), M('active_bets', 'Active Bets', '2')],
+      machine: gmMachine,
+      roles: { gm: { ...opus, access: 'draft', trigger: 'every:12h' } },
+      tasks: [
+        T('meridian-gm-1', 'Expand instant payouts to EU merchants', 'active', 'high', 22, { assignee: 'gm' }),
+        T('meridian-gm-2', 'Self-serve annual contract checkout', 'proposed', 'high', 48),
+        T('meridian-gm-3', 'Cut settlement retry latency below 200ms', 'proposed', 'medium', 120),
+        T('meridian-gm-0', 'Usage billing proration bet', 'done', 'medium', 900),
+      ],
+      backlog: [
+        { status: 'proposed', title: 'Multi-currency treasury sweep experiment', priority: 'high' },
+      ],
+    },
+    {
+      name: 'meridian-web',
+      company: 'Meridian Capital',
+      stage_goal: 'Fast billing portal and merchant onboarding',
+      metrics: [M('signup_conv', 'Signup Conv', '9.2%', '+1.1%', 'up', true)],
+      machine: codingMachine,
+      roles: { engineer: { ...codex, access: 'edit', trigger: 'ready' }, qa: { ...neon, access: 'review', trigger: 'qa_review' } },
+      tasks: [
+        T('meridian-web-1', 'Instant invoice preview drawer', 'ready', 'high', 35),
+        T('meridian-web-2', 'Tax ID validation on checkout', 'done', 'medium', 420),
+      ],
+      backlog: [{ status: 'ready', title: 'CSV export for payout ledger', priority: 'medium' }],
+    },
+    {
+      name: 'meridian-growth',
+      company: 'Meridian Capital',
+      stage_goal: 'Publish transparent billing architecture guides',
+      metrics: [M('leads_7d', 'Leads 7d', '84', '+12%', 'up', true)],
+      machine: marketingMachine,
+      roles: { strategist: { ...opus, access: 'draft', trigger: 'proposed' }, writer: { ...sonnet, access: 'edit', trigger: 'writing' } },
+      tasks: [
+        T('meridian-growth-1', 'Guide: Designing idempotent billing webhooks', 'writing', 'high', 40),
+      ],
+      backlog: [{ status: 'writing', title: 'Benchmark: Sub-second ledger reconciliation', priority: 'medium' }],
+    },
+    {
+      name: 'meridian-care',
+      company: 'Meridian Capital',
+      stage_goal: 'Resolve merchant settlement inquiries in under 1 hour',
+      metrics: [M('csat', 'CSAT', '99.1%', null, null, true)],
+      machine: supportMachine,
+      roles: { support: { ...sonnet, access: 'draft', trigger: 'incoming' } },
+      tasks: [
+        T('meridian-care-1', 'Wire reference number lookup for batch #402', 'incoming', 'medium', 28),
+      ],
+      backlog: [{ status: 'incoming', title: 'Clarify VAT reverse-charge format', priority: 'low' }],
+    },
+  ];
+  const atlas: DemoProject[] = [
+    {
+      name: 'atlas-core',
+      company: 'Atlas Labs',
+      stage_goal: 'Keep real-time collaborative canvas smooth at 120fps',
+      metrics: [M('fps_p95', 'Frame p95', '118fps', '+6%', 'up', true)],
+      machine: codingMachine,
+      roles: { engineer: { ...codex, access: 'edit', trigger: 'ready' }, qa: { ...neon, access: 'review', trigger: 'qa_review' } },
+      tasks: [T('atlas-core-1', 'Spatial tile cache eviction tuning', 'doing', 'high', 15, { assignee: 'engineer' })],
+      backlog: [{ status: 'ready', title: 'Batch vector stroke uploads', priority: 'medium' }],
+    },
+    {
+      name: 'atlas-web',
+      company: 'Atlas Labs',
+      stage_goal: 'Zero-latency web share links and embeds',
+      metrics: [M('embeds_7d', 'Embeds 7d', '4.2k', '+15%', 'up', true)],
+      machine: codingMachine,
+      roles: { engineer: { ...codex, access: 'edit', trigger: 'ready' }, designer: { ...sonnet, access: 'edit', trigger: 'design' } },
+      tasks: [T('atlas-web-1', 'Read-only presenter bar for shared boards', 'ready', 'medium', 55)],
+      backlog: [{ status: 'design', title: 'Compact comment pins on mobile web', priority: 'low' }],
+    },
+    {
+      name: 'atlas-mobile',
+      company: 'Atlas Labs',
+      stage_goal: 'Touch-first review companion app',
+      metrics: [M('dau', 'Mobile DAU', '3,140', '+9%', 'up', true)],
+      machine: codingMachine,
+      roles: { engineer: { ...codex, access: 'edit', trigger: 'ready' } },
+      tasks: [T('atlas-mobile-1', 'Offline annotation queue on iPad', 'ready', 'high', 62)],
+      backlog: [{ status: 'ready', title: 'Pencil pressure curve calibration', priority: 'medium' }],
+    },
+    {
+      name: 'atlas-growth',
+      company: 'Atlas Labs',
+      stage_goal: 'Grow design-team templates library',
+      metrics: [M('templates', 'Template Installs', '1,820', '+21%', 'up', true)],
+      machine: marketingMachine,
+      roles: { writer: { ...sonnet, access: 'edit', trigger: 'writing' }, editor: { ...opus, access: 'review', trigger: 'brand_review' } },
+      tasks: [T('atlas-growth-1', 'Architecture diagram template pack', 'writing', 'medium', 44)],
+      backlog: [{ status: 'writing', title: 'Customer showcase: distributed hardware team', priority: 'medium' }],
+    },
+    {
+      name: 'atlas-care',
+      company: 'Atlas Labs',
+      stage_goal: 'Keep team onboarding frictionless',
+      metrics: [M('median_reply', 'Median Reply', '14m')],
+      machine: supportMachine,
+      roles: { support: { ...sonnet, access: 'draft', trigger: 'incoming' } },
+      tasks: [T('atlas-care-1', 'SAML group sync for enterprise workspace', 'incoming', 'medium', 19)],
+      backlog: [{ status: 'incoming', title: 'Export board as high-DPI PDF', priority: 'low' }],
+    },
+    {
+      name: 'atlas-ops',
+      company: 'Atlas Labs',
+      stage_goal: 'Maintain global edge sync health',
+      metrics: [M('uptime', 'Edge Uptime', '99.99%')],
+      machine: opsMachine,
+      roles: { ops: { ...codex, access: 'edit', trigger: 'alert' } },
+      tasks: [T('atlas-ops-1', 'Verify regional failover in ap-northeast', 'alert', 'low', 80)],
+      backlog: [{ status: 'alert', title: 'Rotate CDN signing key', priority: 'medium' }],
+    },
+  ];
+  return [...sundial, ...meridian, ...extraMeridian, ...atlas];
+}
+
 /** Work from before the demo, oldest first, by project. The finished tasks on the board come on top of it. */
 const PAST: Record<string, string[]> = {
   'sundial-app': [
@@ -379,6 +532,7 @@ export const activities: Record<string, string[]> = {
   support: ['Reading the customer’s last 3 tickets', 'Searching the help center', 'Reproducing on iPadOS', 'Drafting a reply', 'Attaching a sync log guide'],
   analyst: ['Reading both pricing pages', 'Pulling 12 months of invoices', 'Modeling the fee difference', 'Checking the churn assumption', 'Writing the one-page memo'],
   ops: ['Reading replica lag for eu-west', 'Throttling the backfill job', 'kubectl rollout status ledger-api', 'Watching lag fall: 5.1 s', 'Writing the incident note'],
+  gm: ['Reviewing funnel conversion metrics', 'Diagnosing active goal bottleneck', 'Sizing next high-conviction bet', 'Checking bet measurement window', 'Drafting founder bet proposal'],
 };
 
 export const summaries: Record<string, string> = {
@@ -392,6 +546,7 @@ export const summaries: Record<string, string> = {
   support: 'Drafted a customer reply and linked the relevant guide.',
   analyst: 'Filed a one-page memo with a clear recommendation.',
   ops: 'Investigated the alert and drafted a mitigation plan.',
+  gm: 'Diagnosed the company bottleneck and proposed the next bet.',
 };
 
 /** Work that is in progress when the demo starts. */
