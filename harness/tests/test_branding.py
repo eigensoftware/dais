@@ -54,6 +54,18 @@ class BrandingTest(_Sandbox):
         self.assertEqual(len([w for w in warns if "emblem" in w]), 1)
         self.assertFalse([w for w in warns if "atrium" in w])
 
+    def test_chart_branding_is_valid_in_goal_and_project_yaml(self):
+        self.assertIn("chart", GL.VALID_EMBLEMS)
+        self.assertIn("chart", GL.VALID_ATRIUMS)
+        self.goal_file("acme", {"version": 1, "company": "Acme", "emblem": "chart", "atrium": "chart"})
+        self.project_line("globex-app", "atrium: chart")
+        self.assertEqual(self.branding(), {"acme": {"emblem": "chart", "atrium": "chart"}, "globex": {"atrium": "chart"}})
+        base = {"version": 1, "company": "Acme", "status": "active", "objective": {"stage": "a"},
+                "stages": [{"id": "a", "kind": "milestone", "target": 1}], "emblem": "chart", "atrium": "chart"}
+        errors, warns = GL.lint_goal_data(self.root, base, "acme")
+        self.assertEqual(errors, [])
+        self.assertEqual(warns, [])
+
     def test_voice_branding_is_valid_in_goal_and_project_yaml(self):
         self.assertIn("voice", GL.VALID_EMBLEMS)
         self.assertIn("voice", GL.VALID_ATRIUMS)

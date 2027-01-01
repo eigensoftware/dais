@@ -49,6 +49,11 @@ describe('the look of a company', () => {
     ]) {
       assert.equal(emblem.emblemOf(name), 'voice', name);
     }
+    for (const name of [
+      'Summit Capital', 'Alpha Quant', 'North Equity', 'Market Ticker', 'Trade Desk', 'Treasury Hub', 'Portfolio Works',
+    ]) {
+      assert.equal(emblem.emblemOf(name), 'chart', name);
+    }
   });
 
   it('gives each emblem a courtyard, and the plain one to those without their own', () => {
@@ -213,7 +218,7 @@ describe('the courtyard themes', () => {
     const { deck } = decks[0];
     const count = (theme) => atrium.atriumInlays({ ...deck, atriumTheme: theme }, 0).length;
     assert.equal(count('golf'), 0);
-    for (const theme of ['scales', 'orrery', 'voice', 'beacon']) assert.ok(count(theme) > 0);
+    for (const theme of ['scales', 'orrery', 'chart', 'voice', 'beacon']) assert.ok(count(theme) > 0);
     assert.equal(atrium.atriumInlays({ ...deck, atrium: null }, 0).length, 0);
   });
 });

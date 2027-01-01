@@ -9,8 +9,8 @@ import { rng } from './textures';
 /**
  * The courtyard between the monument and the departments of a large deck. The layout says where the promenade, the
  * crossings, the pods, the trees and the posts are, and a theme says what they look like: a golf course, a marble court,
- * a celestial floor, an acoustic language courtyard, or the plain atrium. People walk at y = 0, so everything on a path
- * is flat. Only a pod, a tree or a post stands up.
+ * a celestial floor, a market exchange hall, an acoustic language courtyard, or the plain atrium. People walk at y = 0,
+ * so everything on a path is flat. Only a pod, a tree or a post stands up.
  */
 
 /** Floor layers: above the mirror of the dark theme (0.012) and below the wave of light (`WAVE_Y`). */
@@ -601,6 +601,292 @@ function armillary(c: Court, pod: AtriumPod, seed: number): void {
   });
 }
 
+// ------------------------------------------------------------------ chart (Market Exchange Courtyard)
+const EXCHANGE = {
+  loft: {
+    tile: ['#ebe4d6', '#e0d6c4'],
+    grid: '#c9beaa',
+    band: '#1f3e37',
+    path: '#f3ece0',
+    edge: '#293937',
+    brass: BRASS,
+    bull: '#2b8a5b',
+    gold: '#d49a35',
+    lantern: '#ffdc92',
+    bar: ['#d8cbb4', '#c9b796', '#5aa278', '#2b8a5b'],
+    seat: '#2d5148',
+    wood: WALNUT,
+  },
+  obsidian: {
+    tile: ['#121c29', '#172434'],
+    grid: '#0c141f',
+    band: '#0f2728',
+    path: '#1d2b3d',
+    edge: '#2c4152',
+    brass: '#d4b36a',
+    bull: '#34e69a',
+    gold: '#ffc566',
+    lantern: '#7ff5c5',
+    bar: ['#3a88b8', '#3db5c4', '#2ec99b', '#34e69a'],
+    seat: '#1c3540',
+    wood: '#3a3028',
+  },
+};
+
+function marketCourt(c: Court): void {
+  const { b, loft, r0, r1, cols, atrium, seed, accent } = c;
+  const ex = EXCHANGE[loft ? 'loft' : 'obsidian'];
+  const bullMat: MatKey = loft ? 'satin' : 'glow';
+  const stoneMat: MatKey = loft ? 'matte' : 'satin';
+  const edge = (at: number) => () => at;
+
+  // Inner and outer deep slate-emerald framing channels
+  const trim = 0.16;
+  b.add(strip(c, edge(r0), edge(r0 + trim)), 'satin', ex.band, { y: Y.base });
+  b.add(strip(c, edge(r1 - trim), edge(r1)), 'satin', ex.band, { y: Y.base });
+
+  // Precision radial ledger tile grid across the exchange floor
+  const inner = r0 + trim;
+  const outer = r1 - trim;
+  const rows = Math.max(3, Math.round((outer - inner) / 0.72));
+  for (let i = 0; i < rows; i++) {
+    const a = inner + ((outer - inner) * i) / rows;
+    const z = inner + ((outer - inner) * (i + 1)) / rows;
+    for (let k = 0; k < cols; k++) {
+      b.add(strip(c, edge(a), edge(z), k / cols, (k + 1) / cols), stoneMat, ex.tile[(i + k) % 2], { y: Y.base });
+    }
+    if (i > 0) b.add(ringStrip(c, a, 0.022), 'matte', ex.grid, { y: Y.base + 0.001 });
+  }
+
+  // Subtle radial coordinate hairlines dividing the ledger floor
+  const radials = Math.max(8, Math.round(cols / 2));
+  for (let i = 0; i < radials; i++) {
+    const a = angleAt(c, inner, (i + 0.5) / radials);
+    const pts = [polar(a, inner + 0.02), polar(a, outer - 0.02)];
+    b.add(ribbon(pts, 0.018), 'metal', ex.brass, { y: Y.base + 0.0016 });
+  }
+
+  // Sweeping bullish equity-curve & moving-average ribbons inlaid flat into the courtyard floor
+  const room = outer - inner;
+  const mid = inner + room * 0.5;
+  const amp = Math.min(0.18, room * 0.12);
+  const equityR: Radius = (u) => mid + Math.sin(u * TAU * 3 + 0.4) * amp + Math.sin(u * TAU * 7 - 0.8) * (amp * 0.32);
+  const avgR: Radius = (u) => mid + Math.sin(u * TAU * 3 + 0.12) * (amp * 0.62);
+  b.add(strip(c, (u) => equityR(u) - 0.018, (u) => equityR(u) + 0.018), bullMat, ex.bull, { y: Y.path + 0.0012, gain: loft ? 1 : 0.62 });
+  b.add(strip(c, (u) => avgR(u) - 0.011, (u) => avgR(u) + 0.011), 'metal', ex.brass, { y: Y.path + 0.0016 });
+
+  // Crisp concentric brass ticker inlay rings (also feed the Loft light wave)
+  for (const r of inlayRadii(c.d)) b.add(ringStrip(c, r, 0.028), 'metal', ex.brass, { y: Y.line });
+
+  // Outer promenade with architectural stone surface, slate-emerald curb, brass ticker rails & bar mosaic
+  const { half } = PROMENADE;
+  const rim = half - 0.048;
+  b.add(lane(c, -half, half), 'satin', ex.edge, { y: Y.path - 0.0006 });
+  b.add(lane(c, 0.05 - half, half - 0.05), stoneMat, ex.path, { y: Y.path + 0.0012 });
+  for (const s of [-1, 1]) b.add(lane(c, s * rim - 0.011, s * rim + 0.011), 'metal', ex.brass, { y: Y.line });
+  onLane(c, 0.56, (i) => {
+    const barLen = [0.1, 0.18, 0.14, 0.24, 0.28][i % 5];
+    const bullish = i % 3 !== 1;
+    b.add(
+      new THREE.PlaneGeometry(0.028, barLen).rotateX(-Math.PI / 2),
+      bullish ? bullMat : 'metal',
+      bullish ? ex.bull : ex.brass,
+      { y: Y.line + 0.0008, gain: loft ? 1 : 0.72 },
+    );
+  });
+
+  // Side crossings matching the promenade with inlaid candlestick bar ticks
+  onWalkways(c, (len) => {
+    b.box('satin', ex.edge, 1.06, 0.003, len, { y: Y.path - 0.0006, z: len / 2 });
+    b.box(stoneMat, ex.path, 0.92, 0.003, len, { y: Y.path + 0.0012, z: len / 2 });
+    for (const s of [-1, 1]) b.box('metal', ex.brass, 0.022, 0.003, len, { x: s * 0.48, y: Y.line, z: len / 2 });
+    const n = Math.max(2, Math.round(len / 0.56));
+    for (let i = 0; i < n; i++) {
+      const barLen = [0.12, 0.2, 0.16, 0.26][i % 4];
+      const bullish = i % 2 === 0;
+      b.add(
+        new THREE.PlaneGeometry(barLen, 0.028).rotateX(-Math.PI / 2),
+        bullish ? bullMat : 'metal',
+        bullish ? ex.bull : ex.brass,
+        { y: Y.line + 0.0008, z: ((i + 0.5) * len) / n, gain: loft ? 1 : 0.72 },
+      );
+    }
+  });
+
+  // Courtyard pods: trading huddle lounges, curved 3D ticker skyline pit & sculpted allocation dial pedestals
+  atrium.pods.forEach((pod, i) => onPod(c, pod, () => {
+    if (pod.kind === 'huddle') marketHuddle(c, seed + i * 7);
+    else if (pod.kind === 'feature') marketTickerFeature(c, pod, accent);
+    else marketDialPod(c, pod, accent);
+  }));
+
+  // Brass exchange ticker bollards flanking every crossing
+  onPosts(c, () => marketBollard(b, ex, loft, 1));
+
+  // Ascending illuminated bar-lantern totems at tree positions (low profile < 1.06m)
+  for (const t of atrium.trees) onPod(c, t, () => marketTotem(b, ex, loft));
+}
+
+/** A machined slate-and-brass exchange ticker bollard with luminous emerald/gold ring (max r <= 0.12, h <= 0.56). */
+function marketBollard(b: Batch, ex: (typeof EXCHANGE)['loft'], loft: boolean, scale: number): void {
+  b.at({ s: scale }, () => {
+    b.cyl('satin', ex.band, 0.1, 0.118, 0.08, { y: 0.04 }, 8);
+    b.cyl('metal', ex.brass, 0.052, 0.064, 0.28, { y: 0.22 }, 8);
+    b.cyl('glow', ex.lantern, 0.05, 0.05, 0.12, { y: 0.42, gain: loft ? 1.15 : 1.5 }, 8);
+    for (const y of [0.365, 0.475]) b.torus('metal', ex.brass, 0.066, 0.009, { y, rx: Math.PI / 2 }, TAU, 16);
+    b.cyl('metal', ex.brass, 0.03, 0.078, 0.055, { y: 0.515 }, 8);
+    b.ball('metal', ex.brass, 0.02, { y: 0.555 }, 10);
+  });
+}
+
+/** Three-tier ascending illuminated bar-lantern totem on a carved slate & brass disc (max r <= 0.34, h <= 0.88). */
+function marketTotem(b: Batch, ex: (typeof EXCHANGE)['loft'], loft: boolean): void {
+  const bullMat: MatKey = loft ? 'satin' : 'glow';
+  b.cyl('satin', ex.band, 0.33, 0.35, 0.06, { y: 0.03 }, 32);
+  b.torus('metal', ex.brass, 0.335, 0.012, { y: 0.06, rx: Math.PI / 2 }, TAU, 32);
+  b.add(sector(0.22, 0.245, 0, TAU, 28), bullMat, ex.bull, { y: 0.063, gain: loft ? 1 : 0.85 });
+  const specs = [
+    { x: -0.11, z: 0.08, h: 0.42, col: ex.bar[1] },
+    { x: 0.11, z: 0.08, h: 0.58, col: ex.bar[2] },
+    { x: 0, z: -0.1, h: 0.76, col: ex.bull },
+  ];
+  for (const s of specs) {
+    b.box('satin', ex.edge, 0.11, 0.04, 0.11, { x: s.x, y: 0.08, z: s.z }, 0.006);
+    b.box(loft ? 'satin' : 'glass', s.col, 0.082, s.h, 0.082, { x: s.x, y: 0.08 + s.h / 2, z: s.z });
+    b.box('glow', ex.lantern, 0.022, s.h * 0.86, 0.088, { x: s.x, y: 0.08 + s.h / 2, z: s.z, gain: loft ? 1.05 : 1.35 });
+    b.box('metal', ex.brass, 0.098, 0.024, 0.098, { x: s.x, y: 0.08 + s.h + 0.012, z: s.z }, 0.004);
+  }
+}
+
+/** Long feature pod: curved slate-and-brass ticker pit with a 7-bar ascending 3D market relief & brass trend arc. */
+function marketTickerFeature(c: Court, pod: AtriumPod, accent: string): void {
+  const { b, loft } = c;
+  const ex = EXCHANGE[loft ? 'loft' : 'obsidian'];
+  const bullMat: MatKey = loft ? 'satin' : 'glow';
+
+  const shore: Shore = (a) => [Math.sin(a) * pod.long * 0.92, Math.cos(a) * pod.room * 0.84];
+  b.add(basin(shore, [[1, Y.base], [0.95, 0.058], [0.89, 0.078], [0.85, 0.072]], pod.r), 'satin', ex.band);
+  b.add(basin(shore, [[0.85, 0.072], [0.55, 0.07], [0.001, 0.068]], pod.r), loft ? 'matte' : 'satin', ex.tile[0]);
+
+  // Brass & emerald inlaid perimeter ticker ribbons on the plinth terrace
+  for (const [k, mat, col] of [[0.78, 'metal', ex.brass], [0.64, bullMat, ex.bull]] as [number, MatKey, string][]) {
+    const pts = Array.from({ length: 49 }, (_, i) => {
+      const [sx, sz] = shore((i / 48) * TAU);
+      const t = (sx * k) / pod.r;
+      return new THREE.Vector3(Math.sin(t) * (pod.r + sz * k), 0, Math.cos(t) * (pod.r + sz * k) - pod.r);
+    });
+    b.add(ribbon(pts, 0.018), mat, col, { y: 0.074, gain: loft ? 1 : 0.85 });
+  }
+
+  // 7 ascending sculptural crystal & brass market bars curving along the pit centerline
+  const barHeights = [0.16, 0.25, 0.21, 0.34, 0.3, 0.44, 0.54];
+  const halfSpan = Math.min(pod.long - pod.room * 0.72, pod.long * 0.62);
+  const peaks: THREE.Vector3[] = [];
+  const baseY = 0.072;
+
+  barHeights.forEach((h, i) => {
+    const u = (i / (barHeights.length - 1)) * 2 - 1;
+    const ang = (u * halfSpan) / pod.r;
+    const bx = Math.sin(ang) * pod.r;
+    const bz = Math.cos(ang) * pod.r - pod.r;
+    const barCol = i === barHeights.length - 1 ? accent : ex.bar[Math.min(3, Math.floor((i * 4) / barHeights.length))];
+    b.at({ x: bx, z: bz, ry: ang }, () => {
+      b.box('metal', ex.brass, 0.132, 0.024, 0.132, { y: baseY + 0.012 }, 0.004);
+      b.box(loft ? 'satin' : 'glass', barCol, 0.104, h, 0.104, { y: baseY + 0.024 + h / 2 });
+      b.box('metal', ex.brass, 0.118, 0.022, 0.118, { y: baseY + 0.024 + h + 0.011 }, 0.004);
+      b.box(bullMat, i === barHeights.length - 1 ? ex.gold : ex.bull, 0.082, 0.01, 0.082, { y: baseY + 0.024 + h + 0.026, gain: loft ? 1 : 1.1 });
+    });
+    peaks.push(new THREE.Vector3(bx, baseY + 0.024 + h + 0.068, bz));
+  });
+
+  // Sculpted brass trendline linking every bar peak cleanly across the pit
+  const up = new THREE.Vector3(0, 1, 0);
+  const dir = new THREE.Vector3();
+  const q = new THREE.Quaternion();
+  for (let i = 0; i < peaks.length; i++) {
+    const p = peaks[i];
+    b.ball('metal', ex.brass, 0.024, { x: p.x, y: p.y, z: p.z }, 10);
+    if (i < peaks.length - 1) {
+      const next = peaks[i + 1];
+      dir.subVectors(next, p);
+      const len = dir.length();
+      const rod = new THREE.CylinderGeometry(0.01, 0.01, len, 6);
+      q.setFromUnitVectors(up, dir.clone().divideScalar(len));
+      rod.applyQuaternion(q);
+      rod.translate((p.x + next.x) / 2, (p.y + next.y) / 2, (p.z + next.z) / 2);
+      b.add(rod, 'metal', ex.brass);
+    }
+  }
+}
+
+/** Compact allocation dial pod: stepped slate plinth, 4-sector pie dial inlay & 3-bar crystal cluster (h <= 0.72). */
+function marketDialPod(c: Court, pod: AtriumPod, accent: string): void {
+  const { b, loft } = c;
+  const ex = EXCHANGE[loft ? 'loft' : 'obsidian'];
+  const bullMat: MatKey = loft ? 'satin' : 'glow';
+  const R = Math.min(pod.room * 0.86, 0.82);
+
+  b.cyl('satin', ex.band, R, R + 0.03, 0.064, { y: 0.032 }, 40);
+  b.cyl(loft ? 'matte' : 'satin', ex.tile[0], R * 0.9, R * 0.9, 0.02, { y: 0.07 }, 40);
+  b.torus('metal', ex.brass, R * 0.92, 0.013, { y: 0.078, rx: Math.PI / 2 }, TAU, 40);
+
+  // Inlaid 4-sector allocation dial around the central bar cluster
+  const slices: [number, number, MatKey, string][] = [
+    [0, Math.PI * 0.52, bullMat, ex.bull],
+    [Math.PI * 0.56, Math.PI * 0.44, 'satin', accent],
+    [Math.PI * 1.04, Math.PI * 0.46, 'metal', ex.brass],
+    [Math.PI * 1.54, Math.PI * 0.42, 'satin', loft ? ex.band : ex.bar[0]],
+  ];
+  for (const [start, span, mat, col] of slices) {
+    b.add(sector(R * 0.52, R * 0.78, start + span / 2, span, 20), mat, col, { y: 0.083, gain: loft ? 1 : 0.85 });
+  }
+  b.add(sector(R * 0.48, R * 0.51, 0, TAU, 36), 'metal', ex.brass, { y: 0.084 });
+
+  // Central sculpted 3-column ascending cluster + tilted brass ticker ring
+  const mini = [
+    { x: -0.14, h: 0.24, col: ex.bar[1] },
+    { x: 0, h: 0.38, col: ex.bar[2] },
+    { x: 0.14, h: 0.52, col: accent },
+  ];
+  for (const m of mini) {
+    b.box(loft ? 'satin' : 'glass', m.col, 0.1, m.h, 0.1, { x: m.x, y: 0.08 + m.h / 2 });
+    b.box('metal', ex.brass, 0.114, 0.022, 0.114, { x: m.x, y: 0.08 + m.h + 0.011 }, 0.004);
+  }
+  b.torus('metal', ex.brass, 0.31, 0.012, { y: 0.36, rx: Math.PI / 2 + 0.36 }, TAU, 36);
+}
+
+/** Trading lounge huddle pod: circular slate & brass rug, analyst table with 3D mini chart prism & club benches. */
+function marketHuddle(c: Court, seed: number): void {
+  const { b, kit, loft, accent } = c;
+  const ex = EXCHANGE[loft ? 'loft' : 'obsidian'];
+  const bullMat: MatKey = loft ? 'satin' : 'glow';
+
+  b.cyl('fabric', ex.band, HUDDLE_RADIUS, HUDDLE_RADIUS, 0.02, { y: 0.01 }, 48);
+  b.add(sector(HUDDLE_RADIUS - 0.075, HUDDLE_RADIUS - 0.035, 0, TAU, 48), 'metal', ex.brass, { y: 0.021 });
+  b.add(sector(0.76, 0.79, 0, TAU, 40), bullMat, ex.bull, { y: 0.021, gain: loft ? 1 : 0.7 });
+
+  roundTable(b, kit, 0.44, 0.58);
+  // Tabletop miniature 3D market ticker cube + brass ledger notebook
+  b.cyl('metal', ex.brass, 0.11, 0.125, 0.022, { y: 0.591 }, 24);
+  for (const [x, h, col] of [[-0.048, 0.055, ex.bar[1]], [0, 0.085, ex.bull], [0.048, 0.118, accent]] as [number, number, string][]) {
+    b.box(loft ? 'satin' : 'glow', col, 0.032, h, 0.032, { x, y: 0.602 + h / 2, gain: loft ? 1 : 1.05 });
+  }
+  b.torus('metal', ex.brass, 0.112, 0.008, { y: 0.64, rx: Math.PI / 2 + 0.25 }, TAU, 24);
+  b.box('matte', '#f6efe0', 0.15, 0.014, 0.21, { x: -0.22, y: 0.588, z: 0.12, ry: 0.35 });
+  if (seed % 2) mug(b, 0.22, 0.58, -0.16, loft ? '#2b8a5b' : '#4a6b7c');
+
+  benches(b, () => {
+    b.box('fabric', ex.seat, 0.96, 0.1, 0.4, { y: SEAT_HEIGHT - 0.05 }, 0.04);
+    b.box('wood', ex.wood, 1.0, 0.045, 0.42, { y: SEAT_HEIGHT - 0.115 }, 0.012);
+    b.box('fabric', shade(ex.seat, 1.08), 0.92, 0.21, 0.08, { y: 0.555, z: -0.2, rx: -0.12 }, 0.034);
+    b.box('metal', ex.brass, 0.94, 0.016, 0.03, { y: 0.665, z: -0.215, rx: -0.12 }, 0.005);
+    for (const x of [-0.42, 0.42]) {
+      b.box('metal', ex.brass, 0.04, SEAT_HEIGHT - 0.12, 0.34, { x, y: (SEAT_HEIGHT - 0.12) / 2 }, 0.01);
+    }
+    b.box(bullMat, ex.bull, 0.84, 0.01, 0.012, { y: SEAT_HEIGHT - 0.13, z: 0.2, gain: loft ? 1 : 0.85 });
+  });
+}
+
 // ------------------------------------------------------------------ voice (Acoustic Language Courtyard)
 const ACOUSTIC = {
   loft: {
@@ -885,7 +1171,7 @@ function plainAtrium(c: Court): void {
 }
 
 // ------------------------------------------------------------------ all themes
-const FLOORS: Record<AtriumTheme, (c: Court) => void> = { golf: golfCourse, scales: marbleCourt, orrery: celestialFloor, voice: soundwaveCourt, beacon: plainAtrium };
+const FLOORS: Record<AtriumTheme, (c: Court) => void> = { golf: golfCourse, scales: marbleCourt, orrery: celestialFloor, chart: marketCourt, voice: soundwaveCourt, beacon: plainAtrium };
 
 /** The floor ends a little below the edge of the promenade. */
 const courtRadii = (d: DeckLayout): [number, number] => [d.ring.r + 0.78, d.atrium!.promenade.r - PROMENADE.half + 0.02];
@@ -898,6 +1184,7 @@ function inlayRadii(d: DeckLayout): number[] {
     case 'golf': return [];
     case 'scales': return [ringR - MEDALLION, ringR + MEDALLION, r0 + 0.16, r1 - 0.16];
     case 'orrery': return [ringR - ORBIT, ringR + ORBIT, (r0 + ringR - ORBIT) / 2, (r1 + ringR + ORBIT) / 2, r0, r1];
+    case 'chart': return [r0 + 0.16, r0 + (r1 - r0) * 0.34, ringR, r0 + (r1 - r0) * 0.66, r1 - 0.16];
     case 'voice': return [r0 + 0.14, r0 + (r1 - r0) * 0.36, ringR, r0 + (r1 - r0) * 0.64, r1 - 0.14];
     default: return [ringR - 0.36, ringR + 0.36];
   }
@@ -939,6 +1226,12 @@ export function islandRug(b: Batch, theme: AtriumTheme, loft: boolean, accent: s
     const sky = SKY[loft ? 'loft' : 'obsidian'];
     band(a, z, 'satin', sky.band);
     for (const k of [0.3, 0.55, 0.8]) band(a + (z - a) * k, a + (z - a) * k + 0.016, k === 0.55 && !loft ? 'glow' : 'metal', k === 0.55 && !loft ? sky.cool : sky.warm, 0.002, 0.6);
+  } else if (theme === 'chart') {
+    const ex = EXCHANGE[loft ? 'loft' : 'obsidian'];
+    band(a, z, 'satin', ex.band);
+    for (const k of [0.2, 0.5, 0.8]) {
+      band(a + (z - a) * k, a + (z - a) * k + 0.018, k === 0.5 && !loft ? 'glow' : 'metal', k === 0.5 && !loft ? ex.bull : ex.brass, 0.002, 0.65);
+    }
   } else if (theme === 'voice') {
     const ac = ACOUSTIC[loft ? 'loft' : 'obsidian'];
     band(a, z, 'satin', ac.band);
@@ -985,6 +1278,18 @@ export function islandProp(b: Batch, theme: AtriumTheme, loft: boolean, accent: 
       b.torus('metal', sky.warm, 0.235, 0.011, {}, TAU, 40);
       b.torus(loft ? 'satin' : 'glow', sky.cool, 0.203, 0.005, { rx: Math.PI / 2, gain: 0.9 }, TAU, 40);
     });
+  } else if (theme === 'chart') {
+    // A sculpted desktop candlestick & ticker monument on a slate-and-brass stand
+    const ex = EXCHANGE[loft ? 'loft' : 'obsidian'];
+    b.cyl('satin', ex.band, 0.18, 0.21, 0.04, { y: 0.02 }, 28);
+    b.torus('metal', ex.brass, 0.19, 0.01, { y: 0.042, rx: Math.PI / 2 }, TAU, 28);
+    b.cyl('wood', ex.wood, 0.05, 0.075, 0.4, { y: 0.24 }, 16);
+    b.box('metal', ex.brass, 0.34, 0.024, 0.14, { y: 0.45 }, 0.006);
+    const bars: [number, number, string][] = [[-0.11, 0.09, ex.bar[0]], [-0.055, 0.14, ex.bar[1]], [0, 0.12, ex.bar[2]], [0.055, 0.2, ex.bull], [0.11, 0.27, accent]];
+    for (const [x, h, col] of bars) {
+      b.box(loft ? 'satin' : 'glass', col, 0.04, h, 0.04, { x, y: 0.462 + h / 2 });
+      b.box('metal', ex.brass, 0.046, 0.012, 0.046, { x, y: 0.462 + h + 0.006 }, 0.002);
+    }
   } else if (theme === 'voice') {
     // A sculpted studio condenser microphone on a brass & acoustic stand
     const ac = ACOUSTIC[loft ? 'loft' : 'obsidian'];
