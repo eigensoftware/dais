@@ -322,7 +322,7 @@ export class World implements Stage {
     const layout = this.layout;
     if (!layout) return null;
     if (s.type === 'dais' || s.type === 'task') {
-      return { shot: { target: new THREE.Vector3(0, layout.hubY + 1.15, 0), azimuth: -0.3, polar: 1.1, distance: 15.5, span: 4.1 } };
+      return { shot: { target: new THREE.Vector3(0, layout.hubY + 1.45, 0), azimuth: -0.3, polar: 1.08, distance: 16.2, span: 4.6 } };
     }
     if (s.type === 'gong') {
       if (!this.gong) return null;
