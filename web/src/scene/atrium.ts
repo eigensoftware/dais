@@ -9,7 +9,7 @@ import { rng } from './textures';
 /**
  * The courtyard between the monument and the departments of a large deck. The layout says where the promenade, the
  * crossings, the pods, the trees and the posts are, and a theme says what they look like: a golf course, a marble court,
- * a celestial floor, a market exchange hall, an acoustic language courtyard, a stadium arena, or the plain atrium. People walk at y = 0,
+ * a celestial floor, a recording studio, a market exchange hall, an acoustic language courtyard, a stadium arena, or the plain atrium. People walk at y = 0,
  * so everything on a path is flat. Only a pod, a tree or a post stands up.
  */
 
@@ -598,6 +598,326 @@ function armillary(c: Court, pod: AtriumPod, seed: number): void {
     b.torus('metal', sky.warm, 0.3, 0.013, {}, TAU, 44);
     b.torus('metal', sky.warm, 0.3, 0.009, { ry: Math.PI / 2 }, TAU, 44);
     b.torus('metal', sky.warm, 0.31, 0.016, { rx: Math.PI / 2 }, TAU, 44);
+  });
+}
+
+// ------------------------------------------------------------------ music (Recording Studio Courtyard)
+const STUDIO = {
+  loft: {
+    floor: ['#d9bc94', '#cba97e'],
+    seam: '#9e7c54',
+    band: '#2b2428',
+    carpet: ['#7d3730', '#6d2f29'],
+    path: '#f2e8d8',
+    edge: WALNUT,
+    brass: BRASS,
+    amber: '#e5922c',
+    vu: '#3a9c63',
+    tube: '#ffd480',
+    vinyl: '#1e1b22',
+    seat: '#8a4431',
+    wood: WALNUT,
+    grille: '#523b2c',
+  },
+  obsidian: {
+    floor: ['#191620', '#201c2a'],
+    seam: '#0f0d15',
+    band: '#120f1a',
+    carpet: ['#2a1829', '#341e33'],
+    path: '#221d2d',
+    edge: '#3c3145',
+    brass: '#d4b36a',
+    amber: '#ffaa44',
+    vu: '#3be08c',
+    tube: '#ffd47a',
+    vinyl: '#100e16',
+    seat: '#452333',
+    wood: '#463128',
+    grille: '#2a2233',
+  },
+};
+
+function studioCourt(c: Court): void {
+  const { b, loft, r0, r1, cols, atrium, seed, accent } = c;
+  const st = STUDIO[loft ? 'loft' : 'obsidian'];
+  const amberMat: MatKey = loft ? 'satin' : 'glow';
+  const vuMat: MatKey = loft ? 'satin' : 'glow';
+  const floorMat: MatKey = loft ? 'wood' : 'satin';
+  const edge = (at: number) => () => at;
+
+  // Inner and outer dark acoustic isolation framing channels
+  const trim = 0.16;
+  b.add(strip(c, edge(r0), edge(r0 + trim)), 'satin', st.band, { y: Y.base });
+  b.add(strip(c, edge(r1 - trim), edge(r1)), 'satin', st.band, { y: Y.base });
+
+  const inner = r0 + trim;
+  const outer = r1 - trim;
+  const grooveHalf = Math.min(0.46, Math.max(0.24, (outer - inner) * 0.23));
+  const bandIn = Math.max(inner + 0.1, atrium.ringR - grooveHalf);
+  const bandOut = Math.min(outer - 0.1, atrium.ringR + grooveHalf);
+
+  // Live-room hardwood parquet zones inside & outside the central vinyl-groove acoustic runner
+  for (const [a, z] of [[inner, bandIn], [bandOut, outer]]) {
+    if (z - a < 0.08) continue;
+    const rows = Math.max(1, Math.round((z - a) / 0.68));
+    for (let i = 0; i < rows; i++) {
+      const p = a + ((z - a) * i) / rows;
+      const q = a + ((z - a) * (i + 1)) / rows;
+      for (let k = 0; k < cols; k++) {
+        b.add(strip(c, edge(p), edge(q), k / cols, (k + 1) / cols), floorMat, st.floor[(i + k) % 2], { y: Y.base });
+      }
+      if (i > 0) b.add(ringStrip(c, p, 0.018), 'matte', st.seam, { y: Y.base + 0.001 });
+    }
+  }
+
+  // Concentric studio acoustic carpet / vinyl-groove tracking ring around the middle of the courtyard
+  const grooves = 3;
+  for (let i = 0; i < grooves; i++) {
+    const p = bandIn + ((bandOut - bandIn) * i) / grooves;
+    const q = bandIn + ((bandOut - bandIn) * (i + 1)) / grooves;
+    b.add(strip(c, edge(p), edge(q)), loft ? 'fabric' : 'satin', st.carpet[i % 2], { y: Y.base });
+    if (i > 0) b.add(ringStrip(c, p, 0.018), amberMat, st.amber, { y: Y.path + 0.001, gain: loft ? 1 : 0.6 });
+  }
+
+  // Subtle radial studio measure-bar / timecode fret ticks across the groove ring
+  const measures = Math.max(12, Math.round((TAU * atrium.ringR) / 1.4));
+  for (let i = 0; i < measures; i++) {
+    const a = angleAt(c, atrium.ringR, (i + 0.5) / measures);
+    const pts = [polar(a, bandIn + 0.03), polar(a, bandOut - 0.03)];
+    const major = i % 4 === 0;
+    b.add(ribbon(pts, major ? 0.026 : 0.015), major ? amberMat : 'metal', major ? st.amber : st.brass, {
+      y: Y.path + 0.0015,
+      gain: loft ? 1 : 0.65,
+    });
+  }
+
+  // Crisp concentric brass inlay rings (also feed the Loft light wave)
+  for (const r of inlayRadii(c.d)) b.add(ringStrip(c, r, 0.028), 'metal', st.brass, { y: Y.line });
+
+  // Outer studio corridor promenade with walnut curb, brass cable-channel rails & VU-meter bar ticks
+  const { half } = PROMENADE;
+  const rim = half - 0.048;
+  b.add(lane(c, -half, half), loft ? 'wood' : 'satin', st.edge, { y: Y.path - 0.0006 });
+  b.add(lane(c, 0.05 - half, half - 0.05), loft ? 'matte' : 'satin', st.path, { y: Y.path + 0.0012 });
+  for (const s of [-1, 1]) b.add(lane(c, s * rim - 0.011, s * rim + 0.011), 'metal', st.brass, { y: Y.line });
+  onLane(c, 0.52, (i) => {
+    const barLen = [0.1, 0.18, 0.26, 0.22, 0.14, 0.28][i % 6];
+    const peak = i % 6 === 5;
+    const mid = i % 3 === 1;
+    b.add(
+      new THREE.PlaneGeometry(0.026, barLen).rotateX(-Math.PI / 2),
+      peak ? amberMat : mid ? vuMat : 'metal',
+      peak ? st.amber : mid ? st.vu : st.brass,
+      { y: Y.line + 0.0008, gain: loft ? 1 : 0.72 },
+    );
+  });
+
+  // Side crossings matching the studio corridor with inlaid equalizer bars
+  onWalkways(c, (len) => {
+    b.box(loft ? 'wood' : 'satin', st.edge, 1.06, 0.003, len, { y: Y.path - 0.0006, z: len / 2 });
+    b.box(loft ? 'matte' : 'satin', st.path, 0.92, 0.003, len, { y: Y.path + 0.0012, z: len / 2 });
+    for (const s of [-1, 1]) b.box('metal', st.brass, 0.022, 0.003, len, { x: s * 0.48, y: Y.line, z: len / 2 });
+    const n = Math.max(2, Math.round(len / 0.52));
+    for (let i = 0; i < n; i++) {
+      const barLen = [0.14, 0.24, 0.18, 0.28][i % 4];
+      const peak = i % 4 === 3;
+      b.add(
+        new THREE.PlaneGeometry(barLen, 0.026).rotateX(-Math.PI / 2),
+        peak ? amberMat : 'metal',
+        peak ? st.amber : st.brass,
+        { y: Y.line + 0.0008, z: ((i + 0.5) * len) / n, gain: loft ? 1 : 0.72 },
+      );
+    }
+  });
+
+  // Courtyard pods: producer's listening lounges, curved analog mixing console island & vintage amp/vinyl pods
+  atrium.pods.forEach((pod, i) => onPod(c, pod, () => {
+    if (pod.kind === 'huddle') studioLoungeHuddle(c, seed + i * 7);
+    else if (pod.kind === 'feature') studioConsolePit(c, pod, accent);
+    else studioAmpVinylPod(c, pod, accent);
+  }));
+
+  // Warm "ON AIR" amber studio bollards flanking every crossing
+  onPosts(c, () => studioOnAirBollard(b, st, loft, 1));
+
+  // Low-profile studio acoustic diffuser & reference monitor totems at tree positions (max height < 1.06m)
+  for (const t of atrium.trees) onPod(c, t, () => studioMonitorTotem(b, st, loft));
+}
+
+/** Compact studio "ON AIR" warm-amber lantern bollard with acoustic louver rings (max r <= 0.125, h <= 0.56). */
+function studioOnAirBollard(b: Batch, st: (typeof STUDIO)['loft'], loft: boolean, scale: number): void {
+  b.at({ s: scale }, () => {
+    b.cyl('satin', st.band, 0.1, 0.118, 0.08, { y: 0.04 }, 16);
+    b.cyl('metal', st.brass, 0.05, 0.062, 0.27, { y: 0.215 }, 14);
+    b.cyl('glow', st.tube, 0.052, 0.052, 0.13, { y: 0.415, gain: loft ? 1.15 : 1.55 }, 16);
+    for (const y of [0.358, 0.415, 0.472]) b.torus('metal', st.brass, 0.068, 0.008, { y, rx: Math.PI / 2 }, TAU, 18);
+    b.cyl('satin', st.band, 0.038, 0.088, 0.052, { y: 0.515 }, 16);
+    b.ball('metal', st.brass, 0.02, { y: 0.555 }, 10);
+  });
+}
+
+/** Low-profile wooden acoustic diffuser column crowned by a studio reference monitor (max r <= 0.35, h <= 0.92). */
+function studioMonitorTotem(b: Batch, st: (typeof STUDIO)['loft'], loft: boolean): void {
+  const amberMat: MatKey = loft ? 'satin' : 'glow';
+  b.cyl('satin', st.band, 0.33, 0.35, 0.06, { y: 0.03 }, 32);
+  b.torus('metal', st.brass, 0.335, 0.012, { y: 0.06, rx: Math.PI / 2 }, TAU, 32);
+  b.add(sector(0.21, 0.238, 0, TAU, 28), amberMat, st.amber, { y: 0.063, gain: loft ? 1 : 0.85 });
+
+  // Stepped wooden quadratic-residue acoustic diffuser spine around a walnut pedestal
+  b.box('wood', st.wood, 0.16, 0.52, 0.16, { y: 0.32 }, 0.012);
+  const slats = [
+    { x: -0.12, z: 0.04, h: 0.42 },
+    { x: 0.12, z: 0.04, h: 0.48 },
+    { x: -0.06, z: -0.12, h: 0.36 },
+    { x: 0.06, z: -0.12, h: 0.45 },
+  ];
+  for (const s of slats) {
+    b.box('wood', loft ? '#c9a06c' : '#5a4033', 0.055, s.h, 0.055, { x: s.x, y: 0.06 + s.h / 2, z: s.z }, 0.006);
+    b.box('metal', st.brass, 0.06, 0.014, 0.06, { x: s.x, y: 0.06 + s.h + 0.007, z: s.z }, 0.002);
+  }
+
+  // Dual-faced studio reference monitor head (top y <= 0.90)
+  b.box('metal', st.brass, 0.24, 0.022, 0.2, { y: 0.59 }, 0.004);
+  b.box('satin', st.band, 0.23, 0.28, 0.18, { y: 0.74 }, 0.016);
+  for (const sz of [-1, 1]) {
+    b.torus('metal', st.brass, 0.064, 0.008, { y: 0.695, z: sz * 0.092 }, TAU, 20);
+    b.cyl('satin', st.grille, 0.048, 0.056, 0.014, { y: 0.695, z: sz * 0.088, rx: Math.PI / 2 }, 16);
+    b.ball('glow', st.tube, 0.024, { y: 0.815, z: sz * 0.09, gain: loft ? 1.15 : 1.5 }, 10);
+  }
+}
+
+/** Long feature pod: curved recording-studio live-room rug, analog mixing console desk & twin studio monitor wedges. */
+function studioConsolePit(c: Court, pod: AtriumPod, accent: string): void {
+  const { b, loft } = c;
+  const st = STUDIO[loft ? 'loft' : 'obsidian'];
+  const amberMat: MatKey = loft ? 'satin' : 'glow';
+  const vuMat: MatKey = loft ? 'satin' : 'glow';
+
+  const shore: Shore = (a) => [Math.sin(a) * pod.long * 0.94, Math.cos(a) * pod.room * 0.85];
+  b.add(basin(shore, [[1, Y.base], [0.95, 0.056], [0.89, 0.072], [0.85, 0.064]], pod.r), 'satin', st.band);
+  b.add(basin(shore, [[0.85, 0.064], [0.52, 0.062], [0.001, 0.06]], pod.r), loft ? 'fabric' : 'satin', st.carpet[0]);
+
+  // Brass & amber-glow acoustic perimeter inlays on the studio stage island
+  for (const [k, mat, col] of [[0.78, 'metal', st.brass], [0.64, amberMat, st.amber]] as [number, MatKey, string][]) {
+    const pts = Array.from({ length: 49 }, (_, i) => {
+      const [sx, sz] = shore((i / 48) * TAU);
+      const t = (sx * k) / pod.r;
+      return new THREE.Vector3(Math.sin(t) * (pod.r + sz * k), 0, Math.cos(t) * (pod.r + sz * k) - pod.r);
+    });
+    b.add(ribbon(pts, 0.018), mat, col, { y: 0.066, gain: loft ? 1 : 0.85 });
+  }
+
+  // Central sculpted analog recording mixing console with sloped fader deck & glowing VU meter bridge (h <= 0.72)
+  const consoleW = Math.min(pod.long * 0.68, 1.32);
+  const baseY = 0.064;
+  // Console pedestal & walnut side cheeks
+  b.box('satin', st.band, consoleW * 0.86, 0.34, 0.36, { y: baseY + 0.17 }, 0.014);
+  for (const s of [-1, 1]) {
+    b.box('wood', st.wood, 0.065, 0.44, 0.56, { x: s * (consoleW * 0.5 - 0.02), y: baseY + 0.24 }, 0.016);
+    b.box('metal', st.brass, 0.072, 0.018, 0.57, { x: s * (consoleW * 0.5 - 0.02), y: baseY + 0.46 }, 0.004);
+  }
+  // Sloped console control surface with fader tracks & staggered fader caps
+  b.at({ y: baseY + 0.43, z: 0.03, rx: 0.22 }, () => {
+    b.box('satin', loft ? '#3a343a' : '#1b1824', consoleW - 0.1, 0.05, 0.46, {}, 0.01);
+    const channels = 7;
+    for (let i = 0; i < channels; i++) {
+      const fx = ((i / (channels - 1)) - 0.5) * (consoleW - 0.26);
+      const faderZ = 0.04 + Math.sin(i * 1.15) * 0.075;
+      b.box('matte', st.vinyl, 0.012, 0.008, 0.22, { x: fx, y: 0.028, z: 0.05 });
+      b.box('metal', i === 3 ? accent : st.brass, 0.042, 0.024, 0.026, { x: fx, y: 0.038, z: faderZ }, 0.004);
+      // Small rotary EQ pots above each fader
+      for (const qz of [-0.1, -0.16]) {
+        b.cyl('metal', st.brass, 0.014, 0.016, 0.018, { x: fx, y: 0.034, z: qz }, 8);
+      }
+    }
+  });
+  // Overhead glowing VU meter bridge along the rear edge of the mixing console
+  b.box('satin', st.band, consoleW - 0.1, 0.14, 0.12, { y: baseY + 0.56, z: -0.18 }, 0.012);
+  b.box('metal', st.brass, consoleW - 0.08, 0.018, 0.13, { y: baseY + 0.635, z: -0.18 }, 0.004);
+  for (let i = 0; i < 6; i++) {
+    const mx = ((i / 5) - 0.5) * (consoleW - 0.28);
+    b.box('glow', i % 3 === 2 ? st.vu : st.tube, 0.11, 0.068, 0.016, { x: mx, y: baseY + 0.56, z: -0.116, gain: loft ? 1.15 : 1.45 });
+  }
+
+  // Pair of angled studio reference monitor wedges flanking both curved ends of the island
+  const span = Math.min(pod.long - pod.room * 0.78, pod.long * 0.56);
+  for (const s of [-1, 1]) {
+    const ang = (s * span) / pod.r;
+    const mx = Math.sin(ang) * pod.r;
+    const mz = Math.cos(ang) * pod.r - pod.r;
+    b.at({ x: mx, z: mz, ry: ang - s * 1.15 }, () => {
+      b.cyl('metal', st.brass, 0.04, 0.09, 0.22, { y: baseY + 0.11 }, 14);
+      b.box('wood', st.wood, 0.26, 0.34, 0.22, { y: baseY + 0.38 }, 0.016);
+      b.box('satin', st.band, 0.22, 0.3, 0.018, { y: baseY + 0.38, z: 0.106 }, 0.004);
+      b.torus('metal', st.brass, 0.072, 0.009, { y: baseY + 0.32, z: 0.116 }, TAU, 20);
+      b.cyl('satin', st.grille, 0.055, 0.065, 0.014, { y: baseY + 0.32, z: 0.112, rx: Math.PI / 2 }, 16);
+      b.ball(vuMat, st.amber, 0.024, { y: baseY + 0.46, z: 0.114, gain: loft ? 1.1 : 1.4 }, 10);
+    });
+  }
+}
+
+/** Compact pod: circular vinyl-record stage dais topped with a mini vintage tube amplifier & glowing vacuum tubes (h <= 0.76). */
+function studioAmpVinylPod(c: Court, pod: AtriumPod, accent: string): void {
+  const { b, loft } = c;
+  const st = STUDIO[loft ? 'loft' : 'obsidian'];
+  const amberMat: MatKey = loft ? 'satin' : 'glow';
+  const R = Math.min(pod.room * 0.86, 0.82);
+
+  b.cyl('satin', st.band, R, R + 0.03, 0.064, { y: 0.032 }, 40);
+  // Flat oversized vinyl record floor graphic inlaid on top of the circular dais
+  b.cyl('gloss', st.vinyl, R * 0.9, R * 0.9, 0.02, { y: 0.07 }, 40);
+  b.torus('metal', st.brass, R * 0.92, 0.013, { y: 0.078, rx: Math.PI / 2 }, TAU, 40);
+  for (const k of [0.76, 0.64, 0.52]) {
+    b.add(sector(R * k, R * k + 0.014, 0, TAU, 36), 'metal', st.brass, { y: 0.082 });
+  }
+  b.add(sector(R * 0.34, R * 0.46, 0, TAU, 32), amberMat, accent, { y: 0.083, gain: loft ? 1 : 0.85 });
+
+  // Miniature boutique combo tube amp stack centered on the vinyl dais (top y <= 0.74)
+  b.box('satin', loft ? '#c9ad84' : '#241e2e', 0.46, 0.36, 0.28, { y: 0.26 }, 0.018);
+  b.box('fabric', st.grille, 0.38, 0.26, 0.018, { y: 0.25, z: 0.136 }, 0.004);
+  b.torus('metal', st.brass, 0.095, 0.009, { y: 0.25, z: 0.146 }, TAU, 24);
+  b.box('wood', st.wood, 0.42, 0.14, 0.22, { y: 0.51 }, 0.012);
+  b.box('metal', st.brass, 0.36, 0.068, 0.014, { y: 0.51, z: 0.11 }, 0.004);
+  for (const tx of [-0.11, 0, 0.11]) {
+    b.cyl('metal', st.brass, 0.024, 0.026, 0.028, { x: tx, y: 0.594 }, 12);
+    b.cyl('glow', st.tube, 0.016, 0.018, 0.09, { x: tx, y: 0.65, gain: loft ? 1.15 : 1.5 }, 12);
+    b.ball('glass', loft ? '#f4e6d2' : '#9ed4f0', 0.024, { x: tx, y: 0.695 }, 10);
+  }
+}
+
+/** Producer's listening lounge huddle pod: circular acoustic rug, turntable listening table & tufted studio sofas. */
+function studioLoungeHuddle(c: Court, seed: number): void {
+  const { b, kit, loft, accent } = c;
+  const st = STUDIO[loft ? 'loft' : 'obsidian'];
+  const amberMat: MatKey = loft ? 'satin' : 'glow';
+
+  b.cyl('fabric', st.carpet[0], HUDDLE_RADIUS, HUDDLE_RADIUS, 0.02, { y: 0.01 }, 48);
+  b.add(sector(HUDDLE_RADIUS - 0.075, HUDDLE_RADIUS - 0.035, 0, TAU, 48), 'metal', st.brass, { y: 0.021 });
+  b.add(sector(0.75, 0.785, 0, TAU, 40), amberMat, st.amber, { y: 0.021, gain: loft ? 1 : 0.75 });
+
+  roundTable(b, kit, 0.44, 0.58);
+  // Tabletop miniature vinyl turntable (walnut plinth, black vinyl LP, accent label, brass tonearm)
+  b.box('wood', st.wood, 0.32, 0.034, 0.26, { x: -0.02, y: 0.597, z: 0.02, ry: 0.18 }, 0.006);
+  b.cyl('gloss', st.vinyl, 0.105, 0.105, 0.012, { x: -0.04, y: 0.62, z: 0.02 }, 24);
+  b.cyl('satin', accent, 0.038, 0.038, 0.014, { x: -0.04, y: 0.622, z: 0.02 }, 16);
+  b.cyl('metal', st.brass, 0.008, 0.008, 0.16, { x: 0.09, y: 0.635, z: 0.02, rx: Math.PI / 2, ry: -0.25 }, 8);
+  // Studio headphones resting beside the turntable
+  b.torus('satin', st.band, 0.068, 0.012, { x: 0.22, y: 0.596, z: -0.1, rx: Math.PI / 2 }, Math.PI, 16);
+  for (const s of [-1, 1]) b.cyl('metal', st.brass, 0.032, 0.032, 0.026, { x: 0.22 + s * 0.068, y: 0.598, z: -0.1, rz: Math.PI / 2 }, 12);
+  if (seed % 2) mug(b, -0.24, 0.58, -0.15, loft ? '#c96a48' : '#5e4b6b');
+
+  benches(b, () => {
+    b.box('fabric', st.seat, 0.96, 0.1, 0.4, { y: SEAT_HEIGHT - 0.05 }, 0.04);
+    b.box('wood', st.wood, 1.0, 0.045, 0.42, { y: SEAT_HEIGHT - 0.115 }, 0.012);
+    // Low acoustic slat-wall backrest with brass cap rail (top <= 0.67)
+    for (let i = -4; i <= 4; i++) {
+      b.box(i % 2 === 0 ? 'wood' : 'metal', i % 2 === 0 ? st.wood : st.brass, 0.045, 0.21, 0.032, { x: i * 0.105, y: 0.555, z: -0.205, rx: -0.12 }, 0.008);
+    }
+    b.box('metal', st.brass, 0.94, 0.018, 0.038, { y: 0.665, z: -0.218, rx: -0.12 }, 0.006);
+    for (const x of [-0.42, 0.42]) {
+      b.box('metal', st.brass, 0.042, SEAT_HEIGHT - 0.12, 0.34, { x, y: (SEAT_HEIGHT - 0.12) / 2 }, 0.01);
+    }
+    b.box(amberMat, st.amber, 0.84, 0.01, 0.012, { y: SEAT_HEIGHT - 0.13, z: 0.2, gain: loft ? 1 : 0.85 });
   });
 }
 
@@ -1454,6 +1774,7 @@ const FLOORS: Record<AtriumTheme, (c: Court) => void> = {
   golf: golfCourse,
   scales: marbleCourt,
   orrery: celestialFloor,
+  music: studioCourt,
   chart: marketCourt,
   voice: soundwaveCourt,
   arena: arenaCourt,
@@ -1471,6 +1792,7 @@ function inlayRadii(d: DeckLayout): number[] {
     case 'golf': return [];
     case 'scales': return [ringR - MEDALLION, ringR + MEDALLION, r0 + 0.16, r1 - 0.16];
     case 'orrery': return [ringR - ORBIT, ringR + ORBIT, (r0 + ringR - ORBIT) / 2, (r1 + ringR + ORBIT) / 2, r0, r1];
+    case 'music': return [r0 + 0.16, Math.max(r0 + 0.26, ringR - 0.46), Math.min(r1 - 0.26, ringR + 0.46), r1 - 0.16];
     case 'chart': return [r0 + 0.16, r0 + (r1 - r0) * 0.34, ringR, r0 + (r1 - r0) * 0.66, r1 - 0.16];
     case 'voice': return [r0 + 0.14, r0 + (r1 - r0) * 0.36, ringR, r0 + (r1 - r0) * 0.64, r1 - 0.14];
     case 'arena': return [r0 + 0.16, Math.max(r0 + 0.26, ringR - 0.46), Math.min(r1 - 0.26, ringR + 0.46), r1 - 0.16];
@@ -1514,6 +1836,13 @@ export function islandRug(b: Batch, theme: AtriumTheme, loft: boolean, accent: s
     const sky = SKY[loft ? 'loft' : 'obsidian'];
     band(a, z, 'satin', sky.band);
     for (const k of [0.3, 0.55, 0.8]) band(a + (z - a) * k, a + (z - a) * k + 0.016, k === 0.55 && !loft ? 'glow' : 'metal', k === 0.55 && !loft ? sky.cool : sky.warm, 0.002, 0.6);
+  } else if (theme === 'music') {
+    const st = STUDIO[loft ? 'loft' : 'obsidian'];
+    band(a, z, loft ? 'fabric' : 'satin', st.carpet[0]);
+    band(a + (z - a) * 0.22, a + (z - a) * 0.78, 'satin', st.band, 0.001);
+    for (const k of [0.22, 0.5, 0.78]) {
+      band(a + (z - a) * k, a + (z - a) * k + 0.018, k === 0.5 && !loft ? 'glow' : 'metal', k === 0.5 && !loft ? st.amber : st.brass, 0.002, 0.7);
+    }
   } else if (theme === 'chart') {
     const ex = EXCHANGE[loft ? 'loft' : 'obsidian'];
     band(a, z, 'satin', ex.band);
@@ -1573,6 +1902,20 @@ export function islandProp(b: Batch, theme: AtriumTheme, loft: boolean, accent: 
       b.torus('metal', sky.warm, 0.235, 0.011, {}, TAU, 40);
       b.torus(loft ? 'satin' : 'glow', sky.cool, 0.203, 0.005, { rx: Math.PI / 2, gain: 0.9 }, TAU, 40);
     });
+  } else if (theme === 'music') {
+    // A walnut studio turntable & warm tube preamp console on a brass-trimmed plinth
+    const st = STUDIO[loft ? 'loft' : 'obsidian'];
+    b.box('wood', st.wood, 0.42, 0.48, 0.34, { y: 0.24 }, 0.016);
+    b.box('metal', st.brass, 0.44, 0.018, 0.36, { y: 0.485 }, 0.004);
+    b.cyl('metal', st.brass, 0.135, 0.142, 0.022, { x: -0.04, y: 0.506, z: 0.01 }, 28);
+    b.cyl('gloss', st.vinyl, 0.128, 0.128, 0.01, { x: -0.04, y: 0.52, z: 0.01 }, 28);
+    b.cyl('satin', accent, 0.044, 0.044, 0.012, { x: -0.04, y: 0.523, z: 0.01 }, 18);
+    b.cyl('metal', st.brass, 0.009, 0.009, 0.2, { x: 0.11, y: 0.545, z: 0.02, rx: Math.PI / 2, ry: -0.26 }, 8);
+    for (const tx of [-0.1, 0.02, 0.14]) {
+      b.cyl('metal', st.brass, 0.022, 0.025, 0.024, { x: tx, y: 0.506, z: -0.11 }, 12);
+      b.cyl('glow', st.tube, 0.014, 0.016, 0.085, { x: tx, y: 0.56, z: -0.11, gain: loft ? 1.15 : 1.5 }, 12);
+      b.ball('glass', loft ? '#f4e6d2' : '#9ed4f0', 0.022, { x: tx, y: 0.602, z: -0.11 }, 10);
+    }
   } else if (theme === 'chart') {
     // A sculpted desktop candlestick & ticker monument on a slate-and-brass stand
     const ex = EXCHANGE[loft ? 'loft' : 'obsidian'];

@@ -507,12 +507,13 @@ export function buildLargeProjects(now: number): DemoProject[] {
   return [...sundial, ...meridian, ...extraMeridian, ...atlas];
 }
 
-/** Seven companies with the same six departments and a command island, one for each courtyard (`?demo=atriums`). */
+/** Eight companies with the same six departments and a command island, one for each courtyard (`?demo=atriums`). */
 export const atriumCompanies: { name: string; look?: CompanyBranding }[] = [
   // Nothing in this name says golf, so it shows the override.
   { name: 'Juniper Works', look: { emblem: 'golf' } },
   { name: 'Harbor Counsel' },
   { name: 'Nexus Agents' },
+  { name: 'Velvet Chord' },
   { name: 'Summit Capital' },
   { name: 'Lingua Acoustic' },
   { name: 'Apex Arena' },

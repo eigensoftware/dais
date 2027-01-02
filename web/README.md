@@ -38,9 +38,9 @@ A large company deck has an atrium between the monument and the departments. The
 | Key | Values |
 |---|---|
 | `emblem` | `golf`, `scales`, `orrery`, `film`, `music`, `chart`, `voice`, `arena`, `beacon` |
-| `atrium` | `golf` (fairway), `scales` (marble courtyard), `orrery` (star chart), `chart` (market exchange), `voice` (acoustic courtyard), `arena` (stadium arena), `beacon` (the default) |
+| `atrium` | `golf` (fairway), `scales` (marble courtyard), `orrery` (star chart), `music` (recording studio), `chart` (market exchange), `voice` (acoustic courtyard), `arena` (stadium arena), `beacon` (the default) |
 
-With `emblem` only, the atrium follows the emblem. `film` and `music` use the `beacon` atrium. The lint of `goal.json` gives a warning for an unknown value, and the map ignores that value. The snapshot field `branding` has the result.
+With `emblem` only, the atrium follows the emblem. `film` uses the `beacon` atrium. The lint of `goal.json` gives a warning for an unknown value, and the map ignores that value. The snapshot field `branding` has the result.
 
 A project can report business numbers in `metrics.items`. The entries with `headline: true` come first on the map. The delta is green for good news and amber for bad news: `src/model/metrics.ts` also reads the label, because fewer open tickets is good. The field `stats_today` has the runs, tokens and cost of the day. An older server sends neither, and the views leave them out.
 
