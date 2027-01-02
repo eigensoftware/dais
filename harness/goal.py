@@ -43,7 +43,7 @@ VALID_SEMANTICS = {"window", "cumulative", "gauge"}
 VALID_OPS = {">=", "<=", ">", "<", "=="}
 # Looks of a company deck in the 3D HQ. The same lists are in web/src/model/emblem.ts.
 VALID_EMBLEMS = ("golf", "scales", "orrery", "film", "music", "chart", "voice", "arena", "beacon")
-VALID_ATRIUMS = ("golf", "scales", "orrery", "chart", "voice", "arena", "beacon")
+VALID_ATRIUMS = ("golf", "scales", "orrery", "music", "chart", "voice", "arena", "beacon")
 BRANDING = {"emblem": VALID_EMBLEMS, "atrium": VALID_ATRIUMS}
 DEFAULT_STALE_HOURS = 48
 DEFAULT_WINDOW_DAYS = 14

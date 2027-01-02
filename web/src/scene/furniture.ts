@@ -429,6 +429,8 @@ const TABLES: Record<AtriumTheme, {
   scales: { loft: { top: ['satin', '#f6efe2'], legs: WALNUT, blotter: '#7c2f2a' }, obsidian: { glass: '#e9dcc0', core: '#2b2220', light: '#e0b565' } },
   // The console of an observatory: blue enamel and brass
   orrery: { loft: { top: ['gloss', '#2c4a6b'], legs: BRASS, blotter: '#1d3550' }, obsidian: { glass: '#9fdcff', core: '#101d33', light: '#43c9f2' } },
+  // A recording-studio console desk: walnut & brass with warm studio burgundy felt
+  music: { loft: { top: ['wood', WALNUT], legs: BRASS, blotter: '#7d3730' }, obsidian: { glass: '#ffd494', core: '#1a1420', light: '#ffaa44' } },
   // An exchange trading desk: slate stone and emerald leather on brass
   chart: { loft: { top: ['satin', '#2b3939'], legs: BRASS, blotter: '#1f6249' }, obsidian: { glass: '#7cf2c4', core: '#0f1e24', light: '#34e09b' } },
   // An acoustic studio desk: travertine stone and teal felt on walnut

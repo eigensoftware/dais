@@ -566,55 +566,284 @@ function reelShape(): THREE.BufferGeometry {
   return new THREE.ExtrudeGeometry(s, { depth: 0.04, bevelEnabled: false, curveSegments: 10 }).translate(0, 0, -0.02);
 }
 
-// ------------------------------------------------------------------ music (Sculptural Chord / Soundwave Monolith)
+// ------------------------------------------------------------------ music (Sculpted Guitar, Boutique Tube Amp & Chord-Strum Encore)
+/** Double-cutaway electric/acoustic guitar body silhouette centered around x = 0, y = 0..0.86. */
+function guitarBodyShape(): THREE.Shape {
+  const s = new THREE.Shape();
+  s.moveTo(0, 0);
+  s.bezierCurveTo(0.24, 0, 0.37, 0.12, 0.36, 0.32);
+  s.bezierCurveTo(0.35, 0.43, 0.22, 0.47, 0.22, 0.54);
+  s.bezierCurveTo(0.22, 0.62, 0.31, 0.68, 0.28, 0.8);
+  s.bezierCurveTo(0.26, 0.86, 0.19, 0.84, 0.15, 0.77);
+  s.bezierCurveTo(0.12, 0.73, 0.09, 0.74, 0.075, 0.76);
+  s.lineTo(-0.075, 0.76);
+  s.bezierCurveTo(-0.09, 0.74, -0.12, 0.74, -0.16, 0.81);
+  s.bezierCurveTo(-0.2, 0.89, -0.28, 0.89, -0.31, 0.78);
+  s.bezierCurveTo(-0.34, 0.66, -0.22, 0.62, -0.22, 0.54);
+  s.bezierCurveTo(-0.22, 0.47, -0.35, 0.43, -0.36, 0.32);
+  s.bezierCurveTo(-0.37, 0.12, -0.24, 0, 0, 0);
+  return s;
+}
+
 function buildMusicMonument(kit: Kit, accent: string, status: THREE.MeshBasicMaterial, loft: boolean): Monument {
   const group = new THREE.Group();
+  const brass = loft ? BRASS : '#d4b36a';
+  const stageSlate = loft ? '#2b2428' : '#15121d';
+  const cabCol = loft ? '#c9ad84' : '#1d1a26';
+  const grilleCol = loft ? '#523b2c' : '#2b2434';
+  const woodCol = loft ? WALNUT : '#3d2820';
+  const bodyCol = loft ? '#8f3a29' : '#3a2238';
+  const pickCol = loft ? '#f5ead6' : '#c9b492';
+  const fretCol = loft ? '#231917' : '#100d15';
+  const amber = loft ? '#e5922c' : '#ffaa44';
+  const filamentCol = loft ? '#ffd27a' : '#ffbe55';
+  const foot = 0.36;
+
   const b = new Batch();
   addBaseSteps(b, loft, true);
-  b.box(loft ? 'wood' : 'satin', loft ? WALNUT : '#263448', 0.34, 2.25, 0.12, { y: 1.36 }, 0.04);
-  for (const x of [-0.09, 0, 0.09]) {
-    b.cyl('metal', loft ? BRASS : '#d9e3f0', 0.008, 0.008, 2.1, { x, y: 1.36, z: 0.07 }, 8);
+
+  // Circular acoustic recording-stage dais with inlaid vinyl groove rings & brass bevel rim
+  b.cyl('satin', stageSlate, 0.84, 0.9, 0.12, { y: 0.3 }, 56);
+  b.torus('metal', brass, 0.85, 0.02, { y: foot, rx: Math.PI / 2 }, TAU, 56);
+  b.add(sector(0.68, 0.71, 0, TAU, 48), 'metal', brass, { y: foot + 0.003 });
+  b.add(sector(0.56, 0.585, 0, TAU, 48), loft ? 'satin' : 'glow', amber, { y: foot + 0.004, gain: loft ? 1 : 1.05 });
+  b.add(sector(0.42, 0.44, 0, TAU, 44), 'metal', brass, { y: foot + 0.003 });
+
+  // Boutique Tube Amplifier Stack anchored on the rear stage deck (z = -0.28)
+  const ampZ = -0.28;
+  // Lower 2x12 speaker cabinet (y = 0.36..1.08)
+  b.box('satin', cabCol, 0.96, 0.72, 0.42, { y: foot + 0.36, z: ampZ }, 0.028);
+  for (const sx of [-1, 1]) for (const sy of [foot + 0.04, foot + 0.68]) for (const sz of [-0.19, 0.19]) {
+    b.box('metal', brass, 0.068, 0.068, 0.068, { x: sx * 0.46, y: sy, z: ampZ + sz }, 0.012);
   }
-  for (let i = 0; i < 6; i++) {
-    b.box('metal', loft ? BRASS : '#8d9cb2', 0.35, 0.016, 0.016, { y: 0.55 + i * 0.32, z: 0.062 });
+  // Recessed woven grille cloth, brass piping frame & dual speaker cone silhouettes
+  b.box('fabric', grilleCol, 0.82, 0.56, 0.024, { y: foot + 0.36, z: ampZ + 0.204 }, 0.006);
+  for (const sy of [-0.29, 0.29]) b.box('metal', brass, 0.86, 0.022, 0.026, { y: foot + 0.36 + sy, z: ampZ + 0.208 }, 0.004);
+  for (const sx of [-0.42, 0.42]) b.box('metal', brass, 0.022, 0.6, 0.026, { x: sx, y: foot + 0.36, z: ampZ + 0.208 }, 0.004);
+  for (const sx of [-0.2, 0.2]) {
+    b.torus('metal', brass, 0.165, 0.012, { x: sx, y: foot + 0.36, z: ampZ + 0.214 }, TAU, 28);
+    b.cyl('satin', stageSlate, 0.056, 0.072, 0.018, { x: sx, y: foot + 0.36, z: ampZ + 0.212, rx: Math.PI / 2 }, 18);
   }
+  b.box('metal', brass, 0.2, 0.048, 0.02, { y: foot + 0.58, z: ampZ + 0.218 }, 0.006);
+
+  // Upper open-top walnut & brass tube amplifier head (y = 1.08..1.44)
+  const headY = foot + 0.72;
+  b.box('wood', woodCol, 0.88, 0.34, 0.34, { y: headY + 0.17, z: ampZ }, 0.02);
+  b.box('metal', brass, 0.84, 0.024, 0.3, { y: headY + 0.35, z: ampZ }, 0.006);
+  // Front brass control panel, 5 rotary tone knobs & glowing amber pilot jewel
+  b.box('metal', brass, 0.78, 0.16, 0.018, { y: headY + 0.17, z: ampZ + 0.172 }, 0.004);
+  for (let i = 0; i < 5; i++) {
+    b.cyl('satin', stageSlate, 0.026, 0.03, 0.032, { x: -0.26 + i * 0.12, y: headY + 0.16, z: ampZ + 0.188, rx: Math.PI / 2 }, 14);
+    b.cyl('metal', brass, 0.012, 0.012, 0.036, { x: -0.26 + i * 0.12, y: headY + 0.16, z: ampZ + 0.188, rx: Math.PI / 2 }, 10);
+  }
+  b.ball('glow', amber, 0.024, { x: 0.32, y: headY + 0.16, z: ampZ + 0.186, gain: loft ? 1.15 : 1.5 }, 12);
+
+  // Side protective brass tube cage rails & 4 glass vacuum tube envelopes on the amp head deck
+  const tubeXs = [-0.24, -0.08, 0.08, 0.24];
+  const tubeDeckY = headY + 0.36;
+  for (const sx of [-0.38, 0.38]) {
+    for (const sz of [-0.1, 0.1]) {
+      b.cyl('metal', brass, 0.012, 0.014, 0.24, { x: sx, y: tubeDeckY + 0.12, z: ampZ + sz }, 8);
+    }
+    b.cyl('metal', brass, 0.012, 0.012, 0.22, { x: sx, y: tubeDeckY + 0.24, z: ampZ, rx: Math.PI / 2 }, 8);
+  }
+  for (const tx of tubeXs) {
+    b.cyl('metal', brass, 0.044, 0.048, 0.042, { x: tx, y: tubeDeckY + 0.02, z: ampZ }, 16);
+    b.cyl('glass', loft ? '#f4e6d2' : '#9ed4f0', 0.036, 0.038, 0.17, { x: tx, y: tubeDeckY + 0.125, z: ampZ }, 16);
+    b.ball('glass', loft ? '#f4e6d2' : '#9ed4f0', 0.036, { x: tx, y: tubeDeckY + 0.21, z: ampZ }, 14);
+  }
+
+  // Sculpted brass A-frame guitar stand on the front stage deck (z = +0.20)
+  const standZ = 0.2;
+  for (const sx of [-1, 1]) {
+    b.cyl('metal', brass, 0.016, 0.02, 0.44, { x: sx * 0.18, y: foot + 0.21, z: standZ - 0.02, rz: sx * 0.18 }, 10);
+    b.cyl('metal', brass, 0.014, 0.018, 0.42, { x: sx * 0.14, y: foot + 0.2, z: standZ - 0.11, rx: -0.34 }, 10);
+    // Cushioned lower cradle arms supporting the guitar body
+    b.cyl('metal', brass, 0.015, 0.015, 0.18, { x: sx * 0.15, y: foot + 0.18, z: standZ + 0.04, rx: Math.PI / 2 }, 10);
+    b.ball('satin', stageSlate, 0.024, { x: sx * 0.15, y: foot + 0.18, z: standZ + 0.13 }, 10);
+  }
+  b.cyl('metal', brass, 0.013, 0.013, 0.28, { y: foot + 0.36, z: standZ - 0.06, rz: Math.PI / 2 }, 8);
   group.add(b.build(kit.mats));
 
+  // Live-status VU meter strip along the upper amp faceplate
+  const vuStrip = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.028, 0.018), status);
+  vuStrip.position.set(0, headY + 0.295, ampZ + 0.174);
+  group.add(vuStrip);
+
+  // Animated glowing vacuum-tube filament cores (surge warmly during overdrive & chord strum)
+  const tubes = new THREE.Group();
+  tubes.position.set(0, tubeDeckY + 0.04, ampZ);
+  const filamentMat = new THREE.MeshBasicMaterial({ color: loft ? new THREE.Color(filamentCol) : kit.glow(filamentCol, 1.35) });
+  const filamentGeo = new THREE.CylinderGeometry(0.014, 0.018, 0.13, 12).translate(0, 0.065, 0);
+  const filaments: THREE.Mesh[] = [];
+  for (const tx of tubeXs) {
+    const core = new THREE.Mesh(filamentGeo, filamentMat);
+    core.position.x = tx;
+    tubes.add(core);
+    filaments.push(core);
+  }
+  group.add(tubes);
+
+  // Hero Guitar Sculpture (cradled on the front A-frame stand at y = foot + 0.18 = 0.54, z = 0.20)
+  const guitar = new THREE.Group();
+  const guitarBaseY = foot + 0.18;
+  guitar.position.set(0, guitarBaseY, standZ + 0.02);
+  const gb = new Batch();
+  const bodyGeo = new THREE.ExtrudeGeometry(guitarBodyShape(), {
+    depth: 0.084,
+    bevelEnabled: true,
+    bevelThickness: 0.016,
+    bevelSize: 0.014,
+    bevelSegments: 2,
+    curveSegments: 16,
+  }).translate(0, 0, -0.042);
+  gb.add(bodyGeo, loft ? 'gloss' : 'satin', bodyCol);
+  // Stylized pickguard, bridge, stopbar tailpiece, dual brass humbuckers & volume/tone knobs
+  gb.box('satin', pickCol, 0.16, 0.34, 0.012, { x: 0.16, y: 0.38, z: 0.058, rz: -0.14 }, 0.008);
+  gb.box('metal', brass, 0.18, 0.032, 0.024, { y: 0.2, z: 0.064 }, 0.006);
+  gb.box('metal', brass, 0.19, 0.034, 0.028, { y: 0.29, z: 0.066 }, 0.006);
+  for (const py of [0.41, 0.65]) {
+    gb.box('metal', brass, 0.185, 0.076, 0.024, { y: py, z: 0.064 }, 0.008);
+    gb.box('satin', fretCol, 0.145, 0.04, 0.028, { y: py, z: 0.066 }, 0.004);
+  }
+  for (const [kx, ky] of [[0.18, 0.24], [0.24, 0.35], [0.15, 0.14]] as const) {
+    gb.cyl('metal', brass, 0.024, 0.028, 0.026, { x: kx, y: ky, z: 0.068, rx: Math.PI / 2 }, 12);
+  }
+  gb.cyl('metal', brass, 0.012, 0.012, 0.032, { x: -0.17, y: 0.63, z: 0.066, rx: Math.PI / 2 }, 10);
+
+  // Tapered neck, dark fretboard, 10 brass frets, position inlay dots & brass nut
+  gb.box('wood', woodCol, 0.125, 1.24, 0.054, { y: 1.36, z: 0.012 }, 0.016);
+  gb.box('satin', fretCol, 0.132, 1.22, 0.018, { y: 1.37, z: 0.046 }, 0.004);
+  for (let i = 0; i < 10; i++) {
+    const fy = 0.84 + i * 0.114;
+    gb.box('metal', brass, 0.134, 0.01, 0.012, { y: fy, z: 0.058 });
+    if (i === 1 || i === 3 || i === 5 || i === 7) {
+      gb.cyl('satin', pickCol, 0.015, 0.015, 0.006, { y: fy + 0.057, z: 0.056, rx: Math.PI / 2 }, 10);
+    }
+  }
+  gb.box('metal', brass, 0.136, 0.02, 0.022, { y: 1.98, z: 0.06 }, 0.004);
+
+  // Sculpted angled headstock with 6 brass tuning pegs (3 per side)
+  gb.at({ y: 1.98, z: 0.02, rx: -0.14 }, () => {
+    gb.box(loft ? 'gloss' : 'satin', bodyCol, 0.18, 0.34, 0.036, { y: 0.17 }, 0.014);
+    gb.box('metal', brass, 0.06, 0.12, 0.04, { y: 0.15 }, 0.006);
+    for (const s of [-1, 1]) for (let i = 0; i < 3; i++) {
+      const py = 0.08 + i * 0.095;
+      gb.cyl('metal', brass, 0.012, 0.012, 0.04, { x: s * 0.052, y: py, z: 0.026, rx: Math.PI / 2 }, 8);
+      gb.cyl('metal', brass, 0.009, 0.009, 0.065, { x: s * 0.11, y: py, rz: Math.PI / 2 }, 8);
+      gb.box('metal', brass, 0.034, 0.048, 0.018, { x: s * 0.145, y: py }, 0.006);
+    }
+  });
+  guitar.add(gb.build(kit.mats));
+
+  // Live-status glowing rosette inlay seated cleanly between the bridge & neck pickups
+  const bodyCrest = new THREE.Mesh(new THREE.TorusGeometry(0.072, 0.011, 8, 28), status);
+  bodyCrest.position.set(0, 0.53, 0.06);
+  guitar.add(bodyCrest);
+
+  // Six individually animated guitar strings spanning bridge (y = 0.29) -> nut (y = 1.98)
+  const stringXs = [-0.045, -0.027, -0.009, 0.009, 0.027, 0.045];
+  const stringMat = new THREE.MeshBasicMaterial({ color: loft ? '#ecd084' : '#ffe6a3' });
+  const strings: THREE.Mesh[] = stringXs.map((sx, i) => {
+    const r = 0.0052 - i * 0.00042;
+    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 1.69, 6), stringMat);
+    mesh.position.set(sx, 1.135, 0.072);
+    guitar.add(mesh);
+    return mesh;
+  });
+  group.add(guitar);
+
+  // Floating harmonic soundwave rings orbiting around the upper guitar neck & tube amp
   const rings: THREE.Mesh[] = [];
   const wave = new THREE.Group();
-  wave.position.y = 1.75;
+  const waveBaseY = 1.92;
+  wave.position.y = waveBaseY;
   for (let i = 0; i < 3; i++) {
-    const r = new THREE.Mesh(new THREE.TorusGeometry(0.36 + i * 0.18, 0.014, 8, 42), status);
-    r.rotation.x = Math.PI / 2 + (i - 1) * 0.25;
+    const r = new THREE.Mesh(new THREE.TorusGeometry(0.44 + i * 0.18, 0.014, 8, 42), status);
+    r.rotation.x = Math.PI / 2 + (i - 1) * 0.26;
     wave.add(r);
     rings.push(r);
   }
   group.add(wave);
 
-  // A chord: waves go out from the strings, one after the other.
+  // Signature celebration: Chord-Strum Encore!
+  // Tubes warm up & flare amber, all 6 strings strum sequentially low-to-high with damped oscillation,
+  // guitar lifts in an encore bow while twin golden/accent soundwave hoops and a stage ripple radiate outward.
   const shine = new Shine(group, kit, loft);
-  const waves = [shine.gold, accent, shine.gold, accent].map((c, i) => shine.hoop(c, i % 2 ? 0.01 : 0.016));
-  const strum = shine.flare([[0, 1.1, 0.1], [0, 1.75, 0.1], [0, 2.3, 0.1]], 1.3);
+  const tubeFlares = shine.flare(
+    [...tubeXs.map((tx): [number, number, number] => [tx, tubeDeckY + 0.12, ampZ]), [0, 1.07, standZ + 0.1]],
+    1.55,
+    amber,
+  );
+  const strumFlare = shine.flare([[0, 0.43, 0.1], [0, 0.63, 0.1], [0, 1.05, 0.1]], 1.45, accent, guitar);
+  const waveGold = shine.hoop(shine.gold, 0.02);
+  const waveAccent = shine.hoop(accent, 0.016);
+  const stageRipple = shine.ripple(amber, 0.11);
+  stageRipple.obj.position.y = foot + 0.012;
 
   return {
     group,
-    seconds: 3.2,
+    seconds: 3.6,
     tick(time, level, pulse, hover, show) {
       const p = show ?? 0;
-      const loud = swell(p, 0, 0.12, 0.6, 0.95);
-      wave.rotation.y = time * 0.45 + ramp(p, 0, 0.95) * TAU;
+      const speed = 1 + level * 0.45;
+      const overdrive = show === null ? 0 : swell(p, 0.04, 0.2, 0.68, 0.94);
+      const encoreLift = show === null
+        ? 0
+        : keys(p, [[0, 0], [0.16, -0.025], [0.42, 0.16], [0.72, 0.13], [0.98, 0]]);
+      const encoreSway = show === null
+        ? 0
+        : keys(p, [[0, 0], [0.16, -0.16], [0.46, 0.22], [0.74, -0.08], [0.98, 0]]);
+      const encoreTilt = show === null
+        ? 0
+        : keys(p, [[0, 0], [0.16, -0.06], [0.44, 0.1], [0.76, 0.05], [0.98, 0]]);
+
+      // Subtle idle resonance + heroic encore lift & bow
+      guitar.position.y = guitarBaseY + Math.sin(time * 1.4) * 0.008 + encoreLift;
+      guitar.rotation.set(encoreTilt, encoreSway, Math.sin(time * 1.2) * 0.012);
+      guitar.scale.setScalar(1 + hover * 0.05 + overdrive * 0.04);
+
+      // Vacuum tube filament pulse & celebration overdrive surge
+      filaments.forEach((core, i) => {
+        const idleGlow = 1 + Math.sin(time * 2.6 + i * 0.9) * 0.06 + level * (pulse - 0.7) * 0.28;
+        const boost = overdrive * (0.42 + Math.sin(p * 42 - i * 0.8) * 0.1);
+        core.scale.set(1 + boost * 0.6, idleGlow + boost, 1 + boost * 0.6);
+      });
+
+      // Staggered 6-string low-to-high chord strum cascade with damped harmonic vibration
+      strings.forEach((str, i) => {
+        const start = 0.18 + i * 0.042;
+        if (show === null || p <= start) {
+          str.position.x = stringXs[i];
+          str.scale.set(1, 1, 1);
+          return;
+        }
+        const env = swell(p, start, start + 0.03, start + 0.16, Math.min(0.96, start + 0.56));
+        const vib = Math.sin((p - start) * 110) * env;
+        str.position.x = stringXs[i] + vib * 0.024;
+        str.scale.set(1 + env * 0.85, 1, 1 + env * 0.45);
+      });
+
+      // Floating harmonic soundwave crown
+      wave.position.y = waveBaseY + Math.sin(time * 1.5) * 0.035 + encoreLift * 0.45;
+      wave.rotation.y = time * 0.45 * speed + ramp(p, 0.02, 0.96) * TAU * 2;
       rings.forEach((r, i) => {
-        const s = 0.94 + Math.sin(time * 2.2 - i * 0.7) * 0.08 + level * (pulse - 0.7) * 0.3 + hover * 0.1;
-        r.scale.setScalar(s + loud * Math.sin(p * 32 - i * 1.3) * 0.14);
+        const s = 0.95 + Math.sin(time * 2.2 - i * 0.7) * 0.07 + level * (pulse - 0.7) * 0.3 + hover * 0.1;
+        const chord = overdrive * (0.14 + Math.sin(p * 34 - i * 1.2) * 0.1);
+        r.scale.setScalar(s + chord);
       });
+
       if (show === null) return shine.rest();
-      strum.set(loud * (0.5 + Math.sin(p * 32) * 0.2));
-      waves.forEach((w, i) => {
-        const from = 0.04 + i * 0.15;
-        w.obj.position.y = 1.75 + Math.sin(i * 2.1) * 0.22;
-        w.obj.scale.setScalar(mix(0.3, 1.95, ramp(p, from - 0.1, from + 0.44)));
-        w.set(swell(p, from, from + 0.07, from + 0.18, from + 0.44) * 0.95);
-      });
+      tubeFlares.set(overdrive * (0.85 + Math.sin(p * 36) * 0.1));
+      strumFlare.set(swell(p, 0.18, 0.32, 0.56, 0.86) * (0.78 + Math.sin(p * 48) * 0.15));
+      waveGold.obj.position.y = 1.15 + encoreLift * 0.5;
+      waveGold.obj.scale.setScalar(mix(0.32, 1.85, ramp(p, 0.24, 0.78)));
+      waveGold.set(swell(p, 0.24, 0.32, 0.56, 0.78) * 0.95);
+      waveAccent.obj.position.y = 1.72 + encoreLift * 0.5;
+      waveAccent.obj.scale.setScalar(mix(0.3, 1.92, ramp(p, 0.38, 0.9)));
+      waveAccent.set(swell(p, 0.38, 0.46, 0.68, 0.9) * 0.9);
+      stageRipple.obj.scale.setScalar(mix(0.22, 1.44, ramp(p, 0.28, 0.88)));
+      stageRipple.set(swell(p, 0.28, 0.38, 0.68, 0.88) * 0.88);
     },
   };
 }

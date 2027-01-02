@@ -409,4 +409,50 @@ describe('the celebration of each monument', () => {
       assert.ok(Math.abs(flame.position.y - restFlameY) < 1e-9, `${look}: cauldron flame did not reset`);
     }
   });
+
+  it('overdrives the music tube amp, strums all 6 guitar strings in sequence, lifts the guitar, and resets cleanly', () => {
+    for (const look of ['obsidian', 'loft']) {
+      const music = build('music', look);
+      const tubes = music.group.children.find((o) => o.isGroup && Math.abs(o.position.z + 0.28) < 1e-9 && o.children.length === 4);
+      const guitar = music.group.children.find((o) => o.isGroup && Math.abs(o.position.y - 0.54) < 1e-9);
+      const wave = music.group.children.find((o) => o.isGroup && Math.abs(o.position.y - 1.92) < 1e-9);
+      assert.ok(tubes, `${look}: expected 4-tube amplifier filament group`);
+      assert.ok(guitar, `${look}: expected guitar sculpture group`);
+      assert.ok(wave, `${look}: expected harmonic soundwave ring group`);
+
+      const strings = guitar.children.filter((o) => o.isMesh && o.geometry.type === 'CylinderGeometry');
+      assert.equal(strings.length, 6, `${look}: expected 6 individual animated guitar strings`);
+
+      music.tick(5, 0, 0.7, 0, null);
+      const restGuitarY = guitar.position.y;
+      const restTubeScale = tubes.children[0].scale.y;
+      const restStringXs = strings.map((s) => s.position.x);
+
+      // Early tube overdrive warm-up & pre-strum windup
+      music.tick(5, 0, 0.7, 0, 0.16);
+      assert.ok(tubes.children[0].scale.y > restTubeScale + 0.2, `${look}: vacuum tubes did not surge during overdrive`);
+      assert.ok(guitar.position.y < restGuitarY - 0.01, `${look}: guitar did not dip for strum windup`);
+
+      // Staggered chord strum: at p = 0.24 low string (0) is already plucked while high string (5) is still at rest
+      music.tick(5, 0, 0.7, 0, 0.24);
+      assert.ok(strings[0].scale.x > 1.2, `${look}: low E string did not pluck early in strum`);
+      assert.ok(Math.abs(strings[5].position.x - restStringXs[5]) < 1e-9 && strings[5].scale.x === 1, `${look}: high E string plucked too early`);
+
+      // Peak encore: all 6 strings vibrating, guitar lifted & bowed, soundwave hoops & stage ripple active
+      music.tick(5, 0, 0.7, 0, 0.45);
+      strings.forEach((s, i) => assert.ok(s.scale.x > 1.15, `${look}: string ${i} not vibrating at encore peak`));
+      assert.ok(guitar.position.y > restGuitarY + 0.12, `${look}: guitar did not lift for encore bow`);
+      const visibleLights = music.group.children.filter((o) => (o.isMesh || o.isPoints) && o.visible && o.renderOrder === 4);
+      assert.ok(visibleLights.length >= 3, `${look}: expected soundwave hoops, tube flares, and stage ripple active at peak`);
+
+      // Clean reset when celebration finishes
+      music.tick(5, 0, 0.7, 0, null);
+      assert.ok(Math.abs(guitar.position.y - restGuitarY) < 1e-9, `${look}: guitar did not reset`);
+      assert.ok(Math.abs(tubes.children[0].scale.y - restTubeScale) < 1e-9, `${look}: tubes did not reset`);
+      strings.forEach((s, i) => {
+        assert.ok(Math.abs(s.position.x - restStringXs[i]) < 1e-9, `${look}: string ${i} x did not reset`);
+        assert.equal(s.scale.x, 1, `${look}: string ${i} scale did not reset`);
+      });
+    }
+  });
 });
